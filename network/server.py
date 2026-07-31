@@ -1,0 +1,230 @@
+"""
+network/server.py — Сервер мультиплеера (хост).
+WebSocket сервер на asyncio + websockets.
+"""
+import asyncio
+import json
+import threading
+import time
+import websockets
+from network.protocol import (
+    MessageType, encode, decode,
+    make_player_update
+)
+
+
+class GameServer:
+    """
+    WebSocket сервер для мультиплеера.
+    Хостит игру, синхронизирует всех клиентов.
+    """
+
+    def __init__(self, game, host='0.0.0.0', port=7777):
+        self.game = game
+        self.host = host
+        self.port = port
+
+        self.clients = {}       # websocket -> {'id': str, 'nickname': str, ...}
+        self.player_states = {} # player_id -> {x, y, angle, hp, ...}
+
+        self.running = False
+        self._thread = None
+        self._loop = None
+        self._server = None
+
+        # Частота синхронизации
+        self.sync_interval = 0.05  # 20 тиков/сек
+        self._sync_timer = 0.0
+
+    def start(self):
+        """Запустить сервер в отдельном потоке."""
+        self.running = True
+        self._thread = threading.Thread(target=self._run_server, daemon=True)
+        self._thread.start()
+        print(f"[Server] Запущен на {self.host}:{self.port}")
+
+    def stop(self):
+        """Остановить сервер."""
+        self.running = False
+        if self._loop:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._thread:
+            self._thread.join(timeout=3)
+        print("[Server] Остановлен")
+
+    def _run_server(self):
+        """Запуск asyncio loop в потоке."""
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._serve())
+
+    async def _serve(self):
+        """Основной серверный цикл."""
+        self._server = await websockets.serve(
+            self._handle_client, self.host, self.port,
+            max_size=10 * 1024 * 1024,  # 10MB макс сообщение
+        )
+        print(f"[Server] Слушаю {self.host}:{self.port}")
+
+        # Фоновая синхронизация
+        sync_task = asyncio.ensure_future(self._sync_loop())
+
+        while self.running:
+            await asyncio.sleep(0.1)
+
+        sync_task.cancel()
+        self._server.close()
+        await self._server.wait_closed()
+
+    async def _handle_client(self, websocket, path=None):
+        """Обработка одного клиента."""
+        client_id = f"player_{id(websocket) % 10000}"
+        self.clients[websocket] = {
+            'id': client_id,
+            'nickname': 'Unknown',
+            'connected_at': time.time(),
+        }
+        print(f"[Server] Подключился: {client_id}")
+
+        try:
+            # Отправляем рукопожатие
+            ack = encode(MessageType.HANDSHAKE_ACK, {
+                'id': client_id,
+                'players': list(self.player_states.keys()),
+            })
+            await websocket.send(ack)
+
+            # Отправляем текущее состояние мира
+            await self._send_world_sync(websocket)
+
+            # Оповещаем всех о новом игроке
+            join_msg = encode(MessageType.PLAYER_JOIN, {
+                'id': client_id,
+            })
+            await self._broadcast(join_msg, exclude=websocket)
+
+            # Слушаем сообщения
+            async for raw in websocket:
+                await self._process_message(websocket, raw)
+
+        except websockets.exceptions.ConnectionClosed:
+            pass
+        except Exception as e:
+            print(f"[Server] Ошибка клиента {client_id}: {e}")
+        finally:
+            # Отключение
+            leave_msg = encode(MessageType.PLAYER_LEAVE, {'id': client_id})
+            await self._broadcast(leave_msg, exclude=websocket)
+            self.clients.pop(websocket, None)
+            self.player_states.pop(client_id, None)
+            print(f"[Server] Отключился: {client_id}")
+
+    async def _process_message(self, websocket, raw):
+        """Обработать сообщение от клиента."""
+        msg_type, data, ts = decode(raw)
+        client = self.clients.get(websocket, {})
+        client_id = client.get('id', '')
+
+        if msg_type == MessageType.HANDSHAKE:
+            client['nickname'] = data.get('nickname', 'Unknown')
+
+        elif msg_type == MessageType.PLAYER_UPDATE:
+            self.player_states[client_id] = data
+            # Ретранслируем всем остальным
+            await self._broadcast(raw, exclude=websocket)
+
+        elif msg_type == MessageType.BUILD:
+            # Применяем постройку на сервере
+            self._apply_build(data)
+            # Ретранслируем
+            await self._broadcast(raw, exclude=websocket)
+
+        elif msg_type == MessageType.DEMOLISH:
+            self._apply_demolish(data)
+            await self._broadcast(raw, exclude=websocket)
+
+        elif msg_type == MessageType.SHOOT:
+            self._apply_shoot(data)
+            await self._broadcast(raw, exclude=websocket)
+
+        elif msg_type == MessageType.CHAT:
+            data['nick'] = client.get('nickname', 'Unknown')
+            chat_msg = encode(MessageType.CHAT, data)
+            await self._broadcast(chat_msg)
+
+        elif msg_type == MessageType.PING:
+            pong = encode(MessageType.PONG, {'t': data.get('t', 0)})
+            await websocket.send(pong)
+
+    async def _broadcast(self, message, exclude=None):
+        """Отправить сообщение всем клиентам."""
+        disconnected = []
+        for ws in self.clients:
+            if ws == exclude:
+                continue
+            try:
+                await ws.send(message)
+            except websockets.exceptions.ConnectionClosed:
+                disconnected.append(ws)
+
+        for ws in disconnected:
+            self.clients.pop(ws, None)
+
+    async def _send_world_sync(self, websocket):
+        """Отправить полное состояние мира новому клиенту."""
+        if self.game.grid is None:
+            return
+
+        world_data = {
+            'grid': self.game.grid.to_dict(),
+            'buildings': [b.to_dict() for b in self.game.grid.all_buildings],
+            'pollution': self.game.pollution.to_dict(),
+            'research': self.game.research.to_dict(),
+        }
+        msg = encode(MessageType.WORLD_SYNC, world_data)
+        await websocket.send(msg)
+
+    async def _sync_loop(self):
+        """Периодическая синхронизация: кусаки, загрязнение."""
+        while self.running:
+            await asyncio.sleep(1.0)
+
+            if self.game.biters:
+                biter_data = {
+                    'biters': [
+                        {'x': round(b.x, 1), 'y': round(b.y, 1),
+                         'hp': round(b.health, 1), 'type': b.size_type}
+                        for b in self.game.biters.biters[:100]  # Лимит
+                    ],
+                    'evolution': round(self.game.pollution.evolution, 4),
+                }
+                msg = encode(MessageType.BITER_SYNC, biter_data)
+                await self._broadcast(msg)
+
+    def _apply_build(self, data):
+        """Применить постройку от клиента."""
+        from core.game import BUILDING_CLASSES
+        item_type = data.get('item')
+        tx, ty = data.get('tx', 0), data.get('ty', 0)
+        rotation = data.get('r', 0)
+
+        if item_type in BUILDING_CLASSES:
+            building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+            self.game.grid.place_building(building, tx, ty)
+
+    def _apply_demolish(self, data):
+        tx, ty = data.get('tx', 0), data.get('ty', 0)
+        self.game.grid.remove_building(tx, ty)
+
+    def _apply_shoot(self, data):
+        import math
+        bullet_data = {
+            'x': data['x'], 'y': data['y'],
+            'angle': data['a'],
+            'damage': 8, 'speed': 600,
+            'owner': data.get('id', 'remote'),
+        }
+        self.game.combat.fire_bullet(bullet_data)
+
+    def get_player_count(self) -> int:
+        return len(self.clients)

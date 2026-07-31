@@ -1,0 +1,4 @@
+pygame-ce
+noise
+websockets
+msgpack

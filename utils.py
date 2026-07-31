@@ -1,0 +1,462 @@
+"""
+utils.py — Общие утилиты: математика, хелперы, Безье-кривые, перлин и т.д.
+"""
+import math
+import random
+import pygame
+import os
+from config import TILE_SIZE, CHUNK_SIZE
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Fira_Code_v6.2", "ttf")
+
+FONT_PATHS = {
+    'regular': os.path.join(FONT_DIR, "FiraCode-Regular.ttf"),
+    'bold': os.path.join(FONT_DIR, "FiraCode-Bold.ttf"),
+    'medium': os.path.join(FONT_DIR, "FiraCode-Medium.ttf"),
+    'semibold': os.path.join(FONT_DIR, "FiraCode-SemiBold.ttf"),
+    'light': os.path.join(FONT_DIR, "FiraCode-Light.ttf"),
+    'retina': os.path.join(FONT_DIR, "FiraCode-Retina.ttf"),
+}
+
+# Кэш загруженных шрифтов
+_font_cache = {}
+
+def world_to_tile(wx, wy):
+    """Мировые координаты (пиксели) -> координаты тайла."""
+    return int(wx // TILE_SIZE), int(wy // TILE_SIZE)
+
+
+def tile_to_world(tx, ty):
+    """Координаты тайла -> левый верхний угол в мировых пикселях."""
+    return tx * TILE_SIZE, ty * TILE_SIZE
+
+
+def tile_to_world_center(tx, ty):
+    """Координаты тайла -> центр в мировых пикселях."""
+    return tx * TILE_SIZE + TILE_SIZE // 2, ty * TILE_SIZE + TILE_SIZE // 2
+
+
+def tile_to_chunk(tx, ty):
+    """Координаты тайла -> координаты чанка."""
+    return tx // CHUNK_SIZE, ty // CHUNK_SIZE
+
+
+def chunk_to_tile(cx, cy):
+    """Координаты чанка -> координаты левого верхнего тайла."""
+    return cx * CHUNK_SIZE, cy * CHUNK_SIZE
+
+
+def distance(x1, y1, x2, y2):
+    """Евклидово расстояние."""
+    return math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
+
+
+def distance_sq(x1, y1, x2, y2):
+    """Квадрат расстояния (для сравнений без sqrt)."""
+    return (x2 - x1) ** 2 + (y2 - y1) ** 2
+
+
+def distance_tile(tx1, ty1, tx2, ty2):
+    """Расстояние между тайлами (в тайлах)."""
+    return math.sqrt((tx2 - tx1) ** 2 + (ty2 - ty1) ** 2)
+
+
+def manhattan_distance(x1, y1, x2, y2):
+    """Манхэттенское расстояние."""
+    return abs(x2 - x1) + abs(y2 - y1)
+
+
+def clamp(value, min_val, max_val):
+    """Ограничить значение в пределах."""
+    return max(min_val, min(max_val, value))
+
+
+def lerp(a, b, t):
+    """Линейная интерполяция."""
+    return a + (b - a) * t
+
+
+def normalize(x, y):
+    """Нормализовать вектор."""
+    length = math.sqrt(x * x + y * y)
+    if length == 0:
+        return 0.0, 0.0
+    return x / length, y / length
+
+
+def angle_to(x1, y1, x2, y2):
+    """Угол от точки 1 к точке 2 в радианах."""
+    return math.atan2(y2 - y1, x2 - x1)
+
+
+def direction_vector(angle):
+    """Вектор направления из угла (радианы)."""
+    return math.cos(angle), math.sin(angle)
+
+
+def point_in_rect(px, py, rx, ry, rw, rh):
+    """Проверка: точка внутри прямоугольника."""
+    return rx <= px < rx + rw and ry <= py < ry + rh
+
+
+def rect_overlap(r1, r2):
+    """Проверка пересечения двух pygame.Rect."""
+    return r1.colliderect(r2)
+
+
+# ============================================================
+# КРИВАЯ БЕЗЬЕ ДЛЯ ПРОВОДОВ ЛЭП
+# ============================================================
+def catenary_points(x1, y1, x2, y2, sag=15, segments=12):
+    """
+    Генерирует точки провисающей кривой (катенарной/цепной линии)
+    между двумя точками для визуализации проводов ЛЭП.
+
+    sag: величина провисания в пикселях
+    segments: количество сегментов
+    """
+    points = []
+    dx = x2 - x1
+    dy = y2 - y1
+    length = math.sqrt(dx * dx + dy * dy)
+
+    for i in range(segments + 1):
+        t = i / segments
+        # Линейная интерполяция
+        x = x1 + dx * t
+        y = y1 + dy * t
+        # Добавляем провисание (парабола)
+        sag_amount = sag * (4 * t * (1 - t))
+        # Провисание всегда вниз (по оси Y)
+        y += sag_amount
+        points.append((int(x), int(y)))
+
+    return points
+
+
+def bezier_quadratic(p0, p1, p2, segments=10):
+    """Квадратичная кривая Безье через 3 точки."""
+    points = []
+    for i in range(segments + 1):
+        t = i / segments
+        t2 = t * t
+        mt = 1 - t
+        mt2 = mt * mt
+        x = mt2 * p0[0] + 2 * mt * t * p1[0] + t2 * p2[0]
+        y = mt2 * p0[1] + 2 * mt * t * p1[1] + t2 * p2[1]
+        points.append((int(x), int(y)))
+    return points
+
+
+# ============================================================
+# ПРОСТОЙ ШУМ ПЕРЛИНА (для генерации мира без внешних зависимостей)
+# ============================================================
+class SimpleNoise:
+    """Простая реализация шума для генерации мира.
+    Используется как fallback, если модуль noise не установлен."""
+
+    def __init__(self, seed=None):
+        if seed is not None:
+            random.seed(seed)
+        self.perm = list(range(256))
+        random.shuffle(self.perm)
+        self.perm += self.perm  # Удваиваем для обработки переполнения
+
+    def _fade(self, t):
+        return t * t * t * (t * (t * 6 - 15) + 10)
+
+    def _grad(self, hash_val, x, y):
+        h = hash_val & 3
+        if h == 0:
+            return x + y
+        elif h == 1:
+            return -x + y
+        elif h == 2:
+            return x - y
+        else:
+            return -x - y
+
+    def noise2d(self, x, y):
+        """Возвращает значение шума в диапазоне примерно [-1, 1]."""
+        X = int(math.floor(x)) & 255
+        Y = int(math.floor(y)) & 255
+        x -= math.floor(x)
+        y -= math.floor(y)
+        u = self._fade(x)
+        v = self._fade(y)
+        A = self.perm[X] + Y
+        B = self.perm[X + 1] + Y
+        return lerp(
+            lerp(self._grad(self.perm[A], x, y),
+                 self._grad(self.perm[B], x - 1, y), u),
+            lerp(self._grad(self.perm[A + 1], x, y - 1),
+                 self._grad(self.perm[B + 1], x - 1, y - 1), u),
+            v
+        )
+
+    def octave_noise(self, x, y, octaves=4, persistence=0.5, lacunarity=2.0):
+        """Шум с октавами для более натуральных форм."""
+        total = 0.0
+        amplitude = 1.0
+        frequency = 1.0
+        max_val = 0.0
+        for _ in range(octaves):
+            total += self.noise2d(x * frequency, y * frequency) * amplitude
+            max_val += amplitude
+            amplitude *= persistence
+            frequency *= lacunarity
+        return total / max_val
+
+
+# ============================================================
+# ПУЛЛ ОБЪЕКТОВ (Object Pool) для оптимизации
+# ============================================================
+class ObjectPool:
+    """Пул объектов для переиспользования (пули, частицы и т.д.)."""
+
+    def __init__(self, factory, initial_size=50):
+        self._factory = factory
+        self._pool = [factory() for _ in range(initial_size)]
+        self._active = []
+
+    def acquire(self):
+        """Получить объект из пула."""
+        if self._pool:
+            obj = self._pool.pop()
+        else:
+            obj = self._factory()
+        self._active.append(obj)
+        return obj
+
+    def release(self, obj):
+        """Вернуть объект в пул."""
+        if obj in self._active:
+            self._active.remove(obj)
+            self._pool.append(obj)
+
+    def get_active(self):
+        """Получить список активных объектов."""
+        return self._active
+
+    def release_all(self):
+        """Вернуть все объекты в пул."""
+        self._pool.extend(self._active)
+        self._active.clear()
+
+
+# ============================================================
+# SPATIAL HASH для оптимизации коллизий
+# ============================================================
+class SpatialHash:
+    """Пространственный хэш для быстрого поиска объектов по координатам."""
+
+    def __init__(self, cell_size=64):
+        self.cell_size = cell_size
+        self.cells = {}
+
+    def _key(self, x, y):
+        return (int(x // self.cell_size), int(y // self.cell_size))
+
+    def clear(self):
+        self.cells.clear()
+
+    def insert(self, obj, x, y):
+        """Вставить объект в хэш."""
+        key = self._key(x, y)
+        if key not in self.cells:
+            self.cells[key] = []
+        self.cells[key].append(obj)
+
+    def insert_rect(self, obj, x, y, w, h):
+        """Вставить объект, покрывающий прямоугольную область."""
+        x1, y1 = self._key(x, y)
+        x2, y2 = self._key(x + w, y + h)
+        for cx in range(x1, x2 + 1):
+            for cy in range(y1, y2 + 1):
+                key = (cx, cy)
+                if key not in self.cells:
+                    self.cells[key] = []
+                self.cells[key].append(obj)
+
+    def query(self, x, y):
+        """Получить все объекты в ячейке."""
+        key = self._key(x, y)
+        return self.cells.get(key, [])
+
+    def query_radius(self, x, y, radius):
+        """Получить все объекты в радиусе."""
+        results = set()
+        x1, y1 = self._key(x - radius, y - radius)
+        x2, y2 = self._key(x + radius, y + radius)
+        r_sq = radius * radius
+        for cx in range(x1, x2 + 1):
+            for cy in range(y1, y2 + 1):
+                for obj in self.cells.get((cx, cy), []):
+                    if hasattr(obj, 'x') and hasattr(obj, 'y'):
+                        if distance_sq(x, y, obj.x, obj.y) <= r_sq:
+                            results.add(obj)
+                    else:
+                        results.add(obj)
+        return list(results)
+
+    def query_rect(self, x, y, w, h):
+        """Получить все объекты в прямоугольнике."""
+        results = set()
+        x1, y1 = self._key(x, y)
+        x2, y2 = self._key(x + w, y + h)
+        for cx in range(x1, x2 + 1):
+            for cy in range(y1, y2 + 1):
+                for obj in self.cells.get((cx, cy), []):
+                    results.add(obj)
+        return list(results)
+
+
+# ============================================================
+# ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ОТРИСОВКИ
+# ============================================================
+def draw_rect_with_border(surface, color, rect, border_color=None, border_width=1):
+    """Нарисовать прямоугольник с опциональной рамкой."""
+    pygame.draw.rect(surface, color, rect)
+    if border_color:
+        pygame.draw.rect(surface, border_color, rect, border_width)
+
+
+def draw_progress_bar(surface, x, y, w, h, progress, color_fill, color_bg=(30, 30, 30)):
+    """Нарисовать полоску прогресса."""
+    pygame.draw.rect(surface, color_bg, (x, y, w, h))
+    fill_width = int(w * clamp(progress, 0, 1))
+    if fill_width > 0:
+        pygame.draw.rect(surface, color_fill, (x, y, fill_width, h))
+    pygame.draw.rect(surface, (80, 80, 80), (x, y, w, h), 1)
+
+
+def draw_text(surface, text, x, y, font, color=(220, 215, 200), anchor="topleft"):
+    """Нарисовать текст с якорем."""
+    rendered = font.render(str(text), True, color)
+    rect = rendered.get_rect()
+    setattr(rect, anchor, (x, y))
+    surface.blit(rendered, rect)
+    return rect
+
+
+def create_font(size, bold=False):
+    """Создать шрифт с автоматическим масштабированием."""
+    from config import UI_SCALE
+    scaled_size = max(8, int(size * UI_SCALE))
+
+    key = (scaled_size, bold)
+    if key in _font_cache:
+        return _font_cache[key]
+
+    font = None
+    if bold:
+        path = FONT_PATHS.get('bold')
+    else:
+        path = FONT_PATHS.get('regular')
+
+    if path and os.path.exists(path):
+        try:
+            font = pygame.font.Font(path, scaled_size)
+        except Exception as e:
+            print(f"[Font] Не удалось загрузить {path}: {e}")
+
+    if font is None:
+        try:
+            font = pygame.font.SysFont("consolas", scaled_size, bold=bold)
+        except Exception:
+            font = pygame.font.Font(None, scaled_size)
+            font.set_bold(bold)
+
+    _font_cache[key] = font
+    return font
+
+
+def scale_ui(value):
+    """Масштабировать любое UI значение (размеры кнопок, слотов и т.д.)."""
+    from config import UI_SCALE
+    return int(value * UI_SCALE)
+
+
+# ============================================================
+# ПРОСТОЙ A* ПАТФАЙНДИНГ (для кусак)
+# ============================================================
+def astar(start, goal, walkable_fn, max_iterations=1000):
+    """
+    A* поиск пути на сетке.
+
+    start: (tx, ty) — начальная позиция
+    goal: (tx, ty) — цель
+    walkable_fn: функция (tx, ty) -> bool, проходима ли клетка
+    max_iterations: максимум итераций (защита от зависания)
+
+    Возвращает: список [(tx, ty), ...] путь, или None если не найден.
+    """
+    import heapq
+
+    open_set = []
+    heapq.heappush(open_set, (0, start))
+    came_from = {}
+    g_score = {start: 0}
+    f_score = {start: manhattan_distance(start[0], start[1], goal[0], goal[1])}
+    closed_set = set()
+    iterations = 0
+
+    while open_set and iterations < max_iterations:
+        iterations += 1
+        _, current = heapq.heappop(open_set)
+
+        if current == goal:
+            # Восстанавливаем путь
+            path = [current]
+            while current in came_from:
+                current = came_from[current]
+                path.append(current)
+            path.reverse()
+            return path
+
+        closed_set.add(current)
+        cx, cy = current
+
+        # 4 направления (можно добавить диагонали)
+        for dx, dy in [(0, -1), (1, 0), (0, 1), (-1, 0)]:
+            neighbor = (cx + dx, cy + dy)
+            if neighbor in closed_set:
+                continue
+            if not walkable_fn(neighbor[0], neighbor[1]):
+                continue
+
+            tentative_g = g_score[current] + 1
+
+            if tentative_g < g_score.get(neighbor, float('inf')):
+                came_from[neighbor] = current
+                g_score[neighbor] = tentative_g
+                f = tentative_g + manhattan_distance(
+                    neighbor[0], neighbor[1], goal[0], goal[1]
+                )
+                f_score[neighbor] = f
+                heapq.heappush(open_set, (f, neighbor))
+
+    return None  # Путь не найден
+
+
+def astar_simplified(start, goal, walkable_fn, max_iterations=500):
+    """
+    Упрощённый A* для больших расстояний:
+    ищет путь с шагом в 4 тайла для скорости, потом интерполирует.
+    """
+    step = 4
+    s = (start[0] // step, start[1] // step)
+    g = (goal[0] // step, goal[1] // step)
+
+    def coarse_walkable(tx, ty):
+        rx, ry = tx * step, ty * step
+        return walkable_fn(rx, ry)
+
+    coarse_path = astar(s, g, coarse_walkable, max_iterations)
+    if coarse_path is None:
+        return None
+
+    # Расширяем грубый путь обратно
+    fine_path = []
+    for px, py in coarse_path:
+        fine_path.append((px * step, py * step))
+    return fine_path

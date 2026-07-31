@@ -1,0 +1,324 @@
+"""
+network/client.py — Клиент мультиплеера.
+Подключается к серверу, отправляет действия, получает обновления.
+"""
+import asyncio
+import threading
+import time
+import websockets
+from network.protocol import (
+    MessageType, encode, decode,
+    make_player_update, make_build, make_demolish,
+    make_shoot, make_chat
+)
+
+
+class RemotePlayer:
+    """Удалённый игрок (другие игроки на сервере)."""
+
+    def __init__(self, player_id: str):
+        self.id = player_id
+        self.nickname = "Remote"
+        self.x = 0.0
+        self.y = 0.0
+        self.angle = 0.0
+        self.health = 200.0
+        self.alive = True
+        self.in_vehicle = False
+        self._lerp_x = 0.0
+        self._lerp_y = 0.0
+        self._lerp_speed = 10.0
+
+    def update_from_data(self, data: dict):
+        self._lerp_x = data.get('x', self.x)
+        self._lerp_y = data.get('y', self.y)
+        self.angle = data.get('a', self.angle)
+        self.health = data.get('hp', self.health)
+        self.in_vehicle = data.get('v', False)
+
+    def update(self, dt):
+        # Интерполяция для плавности
+        t = min(1.0, self._lerp_speed * dt)
+        self.x += (self._lerp_x - self.x) * t
+        self.y += (self._lerp_y - self.y) * t
+
+    def render(self, surface, camera):
+        import pygame
+        from config import Colors
+        import math
+
+        sx, sy = camera.world_to_screen(self.x, self.y)
+        isx, isy = int(sx), int(sy)
+        r = max(3, int(10 * camera.zoom))
+
+        # Тело (другой цвет)
+        pygame.draw.circle(surface, (60, 60, 180), (isx, isy), r)
+        pygame.draw.circle(surface, (80, 80, 220), (isx, isy), r, 2)
+
+        # Направление
+        line_len = r + int(5 * camera.zoom)
+        end_x = int(isx + math.cos(self.angle) * line_len)
+        end_y = int(isy + math.sin(self.angle) * line_len)
+        pygame.draw.line(surface, Colors.YELLOW_WARN,
+                         (isx, isy), (end_x, end_y), max(1, int(2 * camera.zoom)))
+
+        # Ник
+        if camera.zoom > 0.4:
+            from utils import create_font, draw_text
+            font = create_font(max(8, int(10 * camera.zoom)))
+            draw_text(surface, self.nickname, isx, isy - r - 14,
+                      font, (150, 150, 255), anchor="center")
+
+
+class GameClient:
+    """
+    WebSocket клиент мультиплеера.
+    """
+
+    def __init__(self, game):
+        self.game = game
+        self.player_id = None
+        self.connected = False
+        self.remote_players = {}  # id -> RemotePlayer
+
+        self._thread = None
+        self._loop = None
+        self._ws = None
+        self._send_queue = []
+        self._recv_queue = []  # Потокобезопасная очередь полученных сообщений
+
+        # Частота отправки позиции
+        self._send_timer = 0.0
+        self._send_interval = 0.05  # 20 Гц
+
+        # Пинг
+        self.ping = 0
+        self._ping_timer = 0.0
+        self._ping_sent_at = 0.0
+
+    def connect(self, host: str, port: int = 7777):
+        """Подключиться к серверу."""
+        uri = f"ws://{host}:{port}"
+        self._thread = threading.Thread(
+            target=self._run_client, args=(uri,), daemon=True
+        )
+        self._thread.start()
+        print(f"[Client] Подключаюсь к {uri}...")
+
+    def disconnect(self):
+        self.connected = False
+        if self._loop:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._thread:
+            self._thread.join(timeout=3)
+
+    def _run_client(self, uri):
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._client_loop(uri))
+
+    async def _client_loop(self, uri):
+        try:
+            async with websockets.connect(
+                uri, max_size=10 * 1024 * 1024
+            ) as ws:
+                self._ws = ws
+                self.connected = True
+                print("[Client] Подключён!")
+
+                # Отправляем рукопожатие
+                nickname = self.game.settings.get('nickname', 'Engineer')
+                handshake = encode(MessageType.HANDSHAKE, {
+                    'nickname': nickname,
+                })
+                await ws.send(handshake)
+
+                # Запускаем параллельные задачи
+                recv_task = asyncio.ensure_future(self._receive_loop(ws))
+                send_task = asyncio.ensure_future(self._send_loop(ws))
+
+                done, pending = await asyncio.wait(
+                    [recv_task, send_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+
+        except Exception as e:
+            print(f"[Client] Ошибка: {e}")
+        finally:
+            self.connected = False
+            self._ws = None
+            print("[Client] Отключён")
+
+    async def _receive_loop(self, ws):
+        """Получение сообщений от сервера."""
+        async for raw in ws:
+            self._recv_queue.append(raw)
+
+    async def _send_loop(self, ws):
+        """Отправка сообщений на сервер."""
+        while self.connected:
+            while self._send_queue:
+                msg = self._send_queue.pop(0)
+                try:
+                    await ws.send(msg)
+                except Exception:
+                    break
+            await asyncio.sleep(0.01)
+
+    def update(self, dt):
+        """Вызывается из основного потока каждый кадр."""
+        if not self.connected:
+            return
+
+        # Обрабатываем полученные сообщения
+        while self._recv_queue:
+            raw = self._recv_queue.pop(0)
+            self._process_message(raw)
+
+        # Отправляем позицию
+        self._send_timer += dt
+        if self._send_timer >= self._send_interval:
+            self._send_timer = 0.0
+            self._send_player_state()
+
+        # Пинг
+        self._ping_timer += dt
+        if self._ping_timer >= 2.0:
+            self._ping_timer = 0.0
+            self._ping_sent_at = time.time()
+            self._send_queue.append(
+                encode(MessageType.PING, {'t': self._ping_sent_at})
+            )
+
+        # Обновляем удалённых игроков
+        for rp in self.remote_players.values():
+            rp.update(dt)
+
+    def _process_message(self, raw):
+        """Обработать полученное сообщение."""
+        msg_type, data, ts = decode(raw)
+
+        if msg_type == MessageType.HANDSHAKE_ACK:
+            self.player_id = data.get('id')
+            print(f"[Client] Мой ID: {self.player_id}")
+
+        elif msg_type == MessageType.PLAYER_UPDATE:
+            pid = data.get('id')
+            if pid and pid != self.player_id:
+                if pid not in self.remote_players:
+                    self.remote_players[pid] = RemotePlayer(pid)
+                self.remote_players[pid].update_from_data(data)
+
+        elif msg_type == MessageType.PLAYER_JOIN:
+            pid = data.get('id')
+            if pid and pid != self.player_id:
+                self.remote_players[pid] = RemotePlayer(pid)
+                print(f"[Client] Игрок присоединился: {pid}")
+
+        elif msg_type == MessageType.PLAYER_LEAVE:
+            pid = data.get('id')
+            self.remote_players.pop(pid, None)
+            print(f"[Client] Игрок вышел: {pid}")
+
+        elif msg_type == MessageType.BUILD:
+            self._apply_remote_build(data)
+
+        elif msg_type == MessageType.DEMOLISH:
+            self._apply_remote_demolish(data)
+
+        elif msg_type == MessageType.SHOOT:
+            self._apply_remote_shoot(data)
+
+        elif msg_type == MessageType.CHAT:
+            nick = data.get('nick', 'Unknown')
+            text = data.get('text', '')
+            if hasattr(self.game, '_chat'):
+                self.game._chat.add_message(nick, text)
+
+        elif msg_type == MessageType.WORLD_SYNC:
+            self._apply_world_sync(data)
+
+        elif msg_type == MessageType.BITER_SYNC:
+            self._apply_biter_sync(data)
+
+        elif msg_type == MessageType.PONG:
+            sent = data.get('t', 0)
+            self.ping = int((time.time() - sent) * 1000)
+
+    def _send_player_state(self):
+        if self.player_id is None or self.game.player is None:
+            return
+        p = self.game.player
+        msg = make_player_update(
+            self.player_id, p.x, p.y, p.angle, p.health,
+            p.in_vehicle is not None
+        )
+        self._send_queue.append(msg)
+
+    def send_build(self, item_type, tx, ty, rotation):
+        if self.player_id:
+            msg = make_build(self.player_id, item_type, tx, ty, rotation)
+            self._send_queue.append(msg)
+
+    def send_demolish(self, tx, ty):
+        if self.player_id:
+            msg = make_demolish(self.player_id, tx, ty)
+            self._send_queue.append(msg)
+
+    def send_shoot(self, x, y, angle, weapon):
+        if self.player_id:
+            msg = make_shoot(self.player_id, x, y, angle, weapon)
+            self._send_queue.append(msg)
+
+    def send_chat(self, text):
+        if self.player_id:
+            nick = self.game.settings.get('nickname', 'Engineer')
+            msg = make_chat(self.player_id, nick, text)
+            self._send_queue.append(msg)
+
+    def _apply_remote_build(self, data):
+        from core.game import BUILDING_CLASSES
+        item_type = data.get('item')
+        tx, ty = data.get('tx', 0), data.get('ty', 0)
+        rotation = data.get('r', 0)
+        if item_type in BUILDING_CLASSES:
+            building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+            self.game.grid.place_building(building, tx, ty)
+
+    def _apply_remote_demolish(self, data):
+        tx, ty = data.get('tx', 0), data.get('ty', 0)
+        self.game.grid.remove_building(tx, ty)
+
+    def _apply_remote_shoot(self, data):
+        import math
+        bullet_data = {
+            'x': data['x'], 'y': data['y'],
+            'angle': data['a'],
+            'damage': 8, 'speed': 600,
+            'owner': 'remote',
+        }
+        self.game.combat.fire_bullet(bullet_data)
+
+    def _apply_world_sync(self, data):
+        """Применить полную синхронизацию мира."""
+        print("[Client] Получена синхронизация мира")
+        # Загружаем здания
+        if 'buildings' in data:
+            from save.save_system import SaveSystem
+            saver = SaveSystem()
+            saver._load_buildings(data['buildings'], self.game)
+        if 'research' in data:
+            self.game.research.load_from_dict(data['research'])
+
+    def _apply_biter_sync(self, data):
+        """Синхронизация кусак."""
+        if self.game.pollution:
+            self.game.pollution.evolution = data.get('evolution',
+                                                      self.game.pollution.evolution)
+
+    def render_remote_players(self, surface, camera):
+        """Отрисовка удалённых игроков."""
+        for rp in self.remote_players.values():
+            rp.render(surface, camera)

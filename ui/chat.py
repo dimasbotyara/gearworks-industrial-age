@@ -1,0 +1,90 @@
+"""
+ui/chat.py — Чат мультиплеера.
+"""
+import pygame
+from config import Colors
+from utils import draw_text, create_font
+
+
+class Chat:
+    """Чат для мультиплеера."""
+
+    def __init__(self, game):
+        self.game = game
+        self.font = create_font(13)
+        self.messages = []  # [(nickname, text, timestamp)]
+        self.max_messages = 50
+        self.visible_messages = 8
+        self.is_open = False
+        self.input_text = ""
+        self.fade_timer = 0.0
+        self.fade_duration = 8.0
+
+    def add_message(self, nickname: str, text: str):
+        import time
+        self.messages.append((nickname, text, time.time()))
+        if len(self.messages) > self.max_messages:
+            self.messages.pop(0)
+        self.fade_timer = 0.0
+
+    def open(self, input_manager):
+        self.is_open = True
+        self.input_text = ""
+        input_manager.start_text_input("", self._on_submit)
+
+    def _on_submit(self, text):
+        if text.strip():
+            nick = self.game.settings.get('nickname', 'Engineer')
+            self.add_message(nick, text.strip())
+            # Отправляем по сети
+            if hasattr(self.game, 'network_client') and self.game.network_client:
+                self.game.network_client.send_chat(text.strip())
+        self.is_open = False
+
+    def update(self, dt):
+        self.fade_timer += dt
+
+    def render(self, surface: pygame.Surface):
+        sw, sh = surface.get_size()
+        x = 10
+        y = sh - 200
+        line_h = 18
+
+        # Показываем последние сообщения (с затуханием)
+        import time
+        now = time.time()
+        visible = self.messages[-self.visible_messages:]
+
+        for i, (nick, text, ts) in enumerate(visible):
+            age = now - ts
+            if not self.is_open and age > self.fade_duration:
+                continue
+
+            alpha = 255
+            if not self.is_open and age > self.fade_duration - 2:
+                alpha = int(255 * (self.fade_duration - age) / 2)
+                alpha = max(0, min(255, alpha))
+
+            msg_y = y + i * line_h
+            nick_color = (*Colors.UI_HIGHLIGHT[:3],)
+            text_color = (*Colors.UI_TEXT[:3],)
+
+            if alpha < 255:
+                # Полупрозрачный текст через отдельную поверхность
+                msg_surf = self.font.render(f"<{nick}> {text}", True, text_color)
+                msg_surf.set_alpha(alpha)
+                surface.blit(msg_surf, (x, msg_y))
+            else:
+                draw_text(surface, f"<{nick}> {text}",
+                          x, msg_y, self.font, text_color)
+
+        # Поле ввода
+        if self.is_open:
+            input_y = y + self.visible_messages * line_h + 5
+            input_rect = pygame.Rect(x, input_y, 400, 24)
+            pygame.draw.rect(surface, Colors.UI_BG, input_rect)
+            pygame.draw.rect(surface, Colors.UI_BORDER, input_rect, 1)
+
+            inp = self.game.input
+            draw_text(surface, f"> {inp.text_buffer}_",
+                      x + 4, input_y + 3, self.font, Colors.UI_TEXT)

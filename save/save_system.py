@@ -1,0 +1,166 @@
+"""
+save/save_system.py — Сохранение/загрузка мира в JSON.
+"""
+import json
+import os
+import time
+
+
+SAVE_DIR = "saves"
+
+
+class SaveSystem:
+    """Сохранение и загрузка полного состояния мира."""
+
+    def __init__(self):
+        os.makedirs(SAVE_DIR, exist_ok=True)
+
+    def save(self, filename: str, game) -> bool:
+        """Сохранить всё состояние мира."""
+        try:
+            data = {
+                'version': 1,
+                'timestamp': time.time(),
+                'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
+                'player': game.player.to_dict(),
+                'grid': game.grid.to_dict(),
+                'buildings': [b.to_dict() for b in game.grid.all_buildings],
+                'trees': game.tree_manager.to_dict(),
+                'pollution': game.pollution.to_dict(),
+                'power': game.power_grid.to_dict(),
+                'research': game.research.to_dict(),
+                'biters': game.biters.to_dict(),
+                'vehicles': game.vehicles.to_dict(),
+                'combat_stats': game.combat.get_stats(),
+            }
+
+            if game.rocket_silo:
+                data['rocket_silo'] = game.rocket_silo.to_dict()
+
+            filepath = os.path.join(SAVE_DIR, filename)
+            with open(filepath, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=None, ensure_ascii=False)
+
+            print(f"[Save] Сохранено: {filepath}")
+            return True
+        except Exception as e:
+            print(f"[Save] Ошибка сохранения: {e}")
+            return False
+
+    def load(self, filename: str, game) -> bool:
+        """Загрузить состояние мира."""
+        filepath = os.path.join(SAVE_DIR, filename)
+        if not os.path.exists(filepath):
+            print(f"[Save] Файл не найден: {filepath}")
+            return False
+
+        try:
+            with open(filepath, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+
+            # Инициализируем мир заново
+            from world.grid import Grid
+            from world.trees import TreeManager
+            from world.pollution import PollutionSystem
+            from systems.power_grid import PowerGrid
+            from systems.fluid_system import FluidSystem
+            from systems.combat import CombatSystem
+            from systems.biters import BiterManager
+            from systems.research import ResearchSystem
+            from systems.crafting import CraftingSystem
+            from entities.player import Player
+            from entities.vehicles import VehicleManager
+
+            game.grid = Grid(game.settings)
+            game.grid.load_from_dict(data.get('grid', {}))
+
+            # Восстанавливаем здания
+            self._load_buildings(data.get('buildings', []), game)
+
+            # Игрок
+            pd = data.get('player', {})
+            game.player = Player(pd.get('x', 512), pd.get('y', 512),
+                                 pd.get('nickname', 'Engineer'))
+            game.player.load_from_dict(pd)
+
+            # Системы
+            game.tree_manager = TreeManager(game.grid)
+            game.tree_manager.load_from_dict(data.get('trees', []))
+
+            game.pollution = PollutionSystem(game.grid)
+            game.pollution.load_from_dict(data.get('pollution', {}))
+
+            game.power_grid = PowerGrid(game.grid)
+            # Регистрируем столбы
+            from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+            for b in game.grid.all_buildings:
+                if isinstance(b, (SmallPowerPole, BigPowerPole, Substation)):
+                    game.power_grid.poles.append(b)
+            game.power_grid.load_connections(data.get('power', {}))
+
+            game.fluid_system = FluidSystem(game.grid)
+            game.combat = CombatSystem()
+            game.biters = BiterManager(game.grid, game.pollution)
+            game.biters.load_from_dict(data.get('biters', {}))
+            game.research = ResearchSystem()
+            game.research.load_from_dict(data.get('research', {}))
+            game.crafting = CraftingSystem(game.research)
+            game.vehicles = VehicleManager()
+            game.vehicles.load_from_dict(data.get('vehicles', []))
+
+            # Ракетная шахта
+            from buildings.rocket_silo import RocketSilo
+            for b in game.grid.all_buildings:
+                if isinstance(b, RocketSilo):
+                    game.rocket_silo = b
+                    break
+
+            game.camera.snap_to(game.player.x, game.player.y)
+            game.world_meta = {'seed': data.get('seed', 0)}
+
+            print(f"[Save] Загружено: {filepath}")
+            return True
+        except Exception as e:
+            print(f"[Save] Ошибка загрузки: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def _load_buildings(self, buildings_data: list, game):
+        """Восстановить здания из сохранения."""
+        from core.game import BUILDING_CLASSES
+        from config import Direction
+
+        for bd in buildings_data:
+            item_type = bd.get('type')
+            tx = bd.get('tx', 0)
+            ty = bd.get('ty', 0)
+            rotation = bd.get('rotation', Direction.NORTH)
+
+            if item_type in BUILDING_CLASSES:
+                building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+                building.load_from_dict(bd)
+                game.grid.place_building(building, tx, ty)
+
+                if hasattr(building, 'pollution_rate') and building.pollution_rate > 0:
+                    game.pollution.register_source(building)
+
+    def get_save_list(self) -> list:
+        """Список файлов сохранений."""
+        saves = []
+        for f in os.listdir(SAVE_DIR):
+            if f.endswith('.json'):
+                path = os.path.join(SAVE_DIR, f)
+                stat = os.stat(path)
+                saves.append({
+                    'filename': f,
+                    'size': stat.st_size,
+                    'modified': stat.st_mtime,
+                })
+        saves.sort(key=lambda s: s['modified'], reverse=True)
+        return saves
+
+    def delete_save(self, filename: str):
+        path = os.path.join(SAVE_DIR, filename)
+        if os.path.exists(path):
+            os.remove(path)
