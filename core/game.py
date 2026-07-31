@@ -156,6 +156,10 @@ class Game:
         # Метаданные мира
         self.world_meta = None
 
+        # Состояние строительства
+        self.last_built_tile = None
+        self.last_demolished_tile = None
+
         # Таймеры обновлений
         self._building_update_timer = 0.0
         self._building_update_interval = 0.1
@@ -330,23 +334,25 @@ class Game:
         if hotbar is not None:
             self._handle_hotbar(hotbar)
 
-        # ЛКМ — постройка
-        if inp.mouse_left_pressed and inp.build_item:
-            self._handle_build()
+        # ЛКМ — постройка (включая drag-to-build)
+        if inp.mouse_left and inp.build_item:
+            is_drag = not inp.mouse_left_pressed
+            self._handle_build(is_drag=is_drag)
+        else:
+            self.last_built_tile = None
 
         # ЛКМ — клик по UI здания
         if inp.mouse_left_pressed and self.building_ui.visible:
             self.building_ui.handle_input(inp)
 
         # ПКМ — снос / ручная добыча
-        if inp.mouse_right_pressed:
-            self._handle_right_click()
-        elif inp.mouse_right:
-            # Зажата ПКМ — продолжаем добычу
-            pass
+        if inp.mouse_right:
+            is_drag = not inp.mouse_right_pressed
+            self._handle_right_click(is_drag=is_drag)
         else:
-            if self.player.mining_target:
+            if getattr(self, 'player', None) and getattr(self.player, 'mining_target', None):
                 self.player.stop_mining()
+            self.last_demolished_tile = None
 
         # Tab — переключение дебага
         if inp.is_action('debug'):
@@ -415,12 +421,33 @@ class Game:
                 elif self.player.inventory.has_item(item):
                     self.input.select_building(item)
 
-    def _handle_build(self):
-        """Постройка здания."""
+    def _handle_build(self, is_drag=False):
+        """Постройка здания. is_drag указывает, что это перетаскивание (чтобы не спамить ошибками)."""
         inp = self.input
         item_type = inp.build_item
         tx = inp.build_ghost_tx
         ty = inp.build_ghost_ty
+
+        # Защита от спама при перетаскивании по одной и той же клетке
+        if is_drag and getattr(self, 'last_built_tile', None) == (tx, ty):
+            return
+
+        # Авто-поворот конвейеров при перетаскивании
+        if is_drag and getattr(self, 'last_built_tile', None) and item_type in (ItemType.CONVEYOR, ItemType.CONVEYOR_FAST):
+            last_tx, last_ty = self.last_built_tile
+            dx = tx - last_tx
+            dy = ty - last_ty
+            
+            # Меняем поворот только если мы сдвинулись ровно на 1 клетку по одной оси
+            if abs(dx) + abs(dy) == 1:
+                if dx > 0: inp.build_rotation = Direction.EAST
+                elif dx < 0: inp.build_rotation = Direction.WEST
+                elif dy > 0: inp.build_rotation = Direction.SOUTH
+                elif dy < 0: inp.build_rotation = Direction.NORTH
+            elif abs(dx) > 1 or abs(dy) > 1:
+                # Если курсор прыгнул, не меняем направление
+                pass
+
         rotation = inp.build_rotation
 
         if item_type not in BUILDING_CLASSES:
@@ -428,13 +455,15 @@ class Game:
 
         # Проверяем наличие в инвентаре
         if not self.player.inventory.has_item(item_type):
-            self.sound.play('ui_error')
+            if not is_drag:
+                self.sound.play('ui_error')
             return
 
         # Проверяем возможность установки
         can, reason = self.grid.can_place_building(tx, ty, item_type, rotation)
         if not can:
-            self.sound.play('ui_error')
+            if not is_drag:
+                self.sound.play('ui_error')
             return
 
         # Создаём здание
@@ -443,6 +472,7 @@ class Game:
         if self.grid.place_building(building, tx, ty):
             self.player.inventory.remove_item(item_type, 1)
             self.sound.play('build_place')
+            self.last_built_tile = (tx, ty)
 
             # Регистрируем в подсистемах
             if hasattr(building, 'pollution_rate') and building.pollution_rate > 0:
@@ -470,15 +500,23 @@ class Game:
             if self.network_client:
                 self.network_client.send_build(item_type, tx, ty, rotation)
 
-    def _handle_right_click(self):
+    def _handle_right_click(self, is_drag=False):
         """ПКМ — снос или добыча."""
         tx, ty = self.input.mouse_tile
+
+        # Защита от спама при перетаскивании (снос)
+        if getattr(self, 'last_demolished_tile', None) == (tx, ty):
+            return
 
         # Попытка сноса здания
         building = self.grid.get_building_at(tx, ty)
         if building:
+            if self.player.mining_target:
+                self.player.stop_mining()
+                
             removed = self.grid.remove_building(tx, ty)
             if removed:
+                self.last_demolished_tile = (tx, ty)
                 # Возвращаем предмет в инвентарь
                 self.player.inventory.add_item(removed.item_type, 1)
                 self.sound.play('build_demolish')
@@ -507,7 +545,11 @@ class Game:
         # Ручная добыча ресурса с тайла
         tile = self.grid.get_tile(tx, ty)
         if tile and tile.is_resource() and tile.resource_amount > 0:
-            self.player.start_mining(tile)
+            if not is_drag or self.player.mining_target != tile:
+                self.player.start_mining(tile)
+        else:
+            if self.player.mining_target:
+                self.player.stop_mining()
             return
 
         # Рубка дерева

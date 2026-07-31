@@ -10,7 +10,7 @@ import pygame
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 720
 FPS_TARGET = 60
-WINDOW_TITLE = "PyFactorio — Industrial Revolution"
+WINDOW_TITLE = "Gearworks: Industrial Age"
 
 # ============================================================
 # ТАЙЛЫ И СЕТКА
@@ -432,6 +432,8 @@ DEFAULT_SETTINGS = {
     "max_biters_rendered": 200,
     "target_fps": 60,
     "low_quality_mode": False,
+    "language": "en",
+    "first_launch": True,
 }
 
 # ============================================================

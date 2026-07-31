@@ -3,8 +3,9 @@ ui/menu.py — Главное меню: Одиночная, Мультиплее
 Выбор ника, настройки графики/звука/оптимизации.
 """
 import pygame
-from config import Colors, SCREEN_WIDTH, SCREEN_HEIGHT, DEFAULT_SETTINGS
+from config import Colors, SCREEN_WIDTH, SCREEN_HEIGHT, DEFAULT_SETTINGS, WINDOW_TITLE
 from utils import draw_text, create_font, draw_rect_with_border, scale_ui
+from core.translations import t, set_language
 
 
 class Button:
@@ -91,7 +92,14 @@ class MainMenu:
 
     def __init__(self, game):
         self.game = game
-        self.screen = 'main'  # main, settings, nickname
+        # Устанавливаем текущий язык
+        set_language(s.get('language', 'en'))
+
+        # Экран при старте
+        if s.get('first_launch', False):
+            self.screen = 'language_select'
+        else:
+            self.screen = 'main'
 
         font_large = create_font(36, bold=True)
         font_medium = create_font(22)
@@ -107,40 +115,47 @@ class MainMenu:
 
         self.buttons_main = [
             Button(cx - btn_w // 2, start_y, btn_w, btn_h,
-                   "Одиночная игра", font_medium, 'start'),
+                   t("menu_singleplayer"), font_medium, 'start'),
             Button(cx - btn_w // 2, start_y + scale_ui(70), btn_w, btn_h,
-                   "Мультиплеер (Лобби)", font_medium, 'multiplayer'),
+                   t("menu_multiplayer"), font_medium, 'multiplayer'),
             Button(cx - btn_w // 2, start_y + scale_ui(140), btn_w, btn_h,
-                   "Настройки", font_medium, 'settings'),
+                   t("menu_settings"), font_medium, 'settings'),
             Button(cx - btn_w // 2, start_y + scale_ui(210), btn_w, btn_h,
-                   "Загрузить игру", font_medium, 'load'),
+                   t("menu_load"), font_medium, 'load'),
             Button(cx - btn_w // 2, start_y + scale_ui(280), btn_w, btn_h,
-                   "Выход", font_medium, 'quit'),
+                   t("menu_quit"), font_medium, 'quit'),
         ]
 
         # Настройки
-        s = self.game.settings
         slider_x = cx - scale_ui(120)
         slider_w = scale_ui(240)
         slider_h = scale_ui(16)
         sy = 200
         self.sliders = [
             Slider(slider_x, sy, slider_w, slider_h,
-                   "Общая громкость", s.get('master_volume', 0.7), font_small),
+                   t("settings_master_vol"), s.get('master_volume', 0.7), font_small),
             Slider(slider_x, sy + 60, slider_w, slider_h,
-                   "Музыка", s.get('music_volume', 0.5), font_small),
+                   t("settings_music_vol"), s.get('music_volume', 0.5), font_small),
             Slider(slider_x, sy + 120, slider_w, slider_h,
-                   "Эффекты", s.get('sfx_volume', 0.8), font_small),
+                   t("settings_sfx_vol"), s.get('sfx_volume', 0.8), font_small),
             Slider(slider_x, sy + 180, slider_w, slider_h,
-                   "Частицы", s.get('particle_density', 1.0), font_small),
+                   t("settings_particles"), s.get('particle_density', 1.0), font_small),
         ]
         self.buttons_settings = [
-            Button(cx - btn_w // 2, sy + 280, btn_w, btn_h,
-                   "Низкое качество (dv9700)", font_small, 'toggle_lowq'),
-            Button(cx - btn_w // 2, sy + 340, btn_w, btn_h,
-                   "Выбрать ник", font_medium, 'nickname'),
-            Button(cx - btn_w // 2, sy + 410, btn_w, btn_h,
-                   "Назад", font_medium, 'back'),
+            Button(cx - btn_w // 2, sy + 240, btn_w, btn_h,
+                   "", font_small, 'toggle_lang'),
+            Button(cx - btn_w // 2, sy + 300, btn_w, btn_h,
+                   "", font_small, 'toggle_lowq'),
+            Button(cx - btn_w // 2, sy + 360, btn_w, btn_h,
+                   t("settings_nickname"), font_medium, 'nickname'),
+            Button(cx - btn_w // 2, sy + 430, btn_w, btn_h,
+                   t("settings_back"), font_medium, 'back'),
+        ]
+
+        # Выбор языка
+        self.buttons_lang = [
+            Button(cx - btn_w // 2, sy + 50, btn_w, btn_h, t("lang_en"), font_medium, 'en'),
+            Button(cx - btn_w // 2, sy + 120, btn_w, btn_h, t("lang_ru"), font_medium, 'ru'),
         ]
 
         # Ник
@@ -154,7 +169,19 @@ class MainMenu:
         mouse_pos = inp.mouse_screen
         clicked = inp.mouse_left_pressed
 
-        if self.screen == 'main':
+        if self.screen == 'language_select':
+            for btn in self.buttons_lang:
+                result = btn.update(mouse_pos, clicked)
+                if result:
+                    self.game.settings['language'] = result
+                    self.game.settings['first_launch'] = False
+                    set_language(result)
+                    self._update_texts()
+                    self._apply_settings()
+                    self.screen = 'main'
+                    return None
+
+        elif self.screen == 'main':
             for btn in self.buttons_main:
                 result = btn.update(mouse_pos, clicked)
                 if result:
@@ -174,6 +201,12 @@ class MainMenu:
                     self.screen = 'main'
                 elif result == 'toggle_lowq':
                     self.game.settings['low_quality_mode'] = not self.game.settings.get('low_quality_mode', False)
+                elif result == 'toggle_lang':
+                    lang = self.game.settings.get('language', 'en')
+                    new_lang = 'ru' if lang == 'en' else 'en'
+                    self.game.settings['language'] = new_lang
+                    set_language(new_lang)
+                    self._update_texts()
                 elif result == 'nickname':
                     self.nickname_editing = True
                     inp.start_text_input(self.nickname, self._on_nickname_set)
@@ -186,6 +219,19 @@ class MainMenu:
                 self.screen = 'main'
 
         return None
+
+    def _update_texts(self):
+        self.buttons_main[0].text = t("menu_singleplayer")
+        self.buttons_main[1].text = t("menu_multiplayer")
+        self.buttons_main[2].text = t("menu_settings")
+        self.buttons_main[3].text = t("menu_load")
+        self.buttons_main[4].text = t("menu_quit")
+        self.sliders[0].label = t("settings_master_vol")
+        self.sliders[1].label = t("settings_music_vol")
+        self.sliders[2].label = t("settings_sfx_vol")
+        self.sliders[3].label = t("settings_particles")
+        self.buttons_settings[2].text = t("settings_nickname")
+        self.buttons_settings[3].text = t("settings_back")
 
     def _on_nickname_set(self, text):
         self.nickname = text[:20] if text else "Engineer"
@@ -215,6 +261,8 @@ class MainMenu:
             self._render_main(surface)
         elif self.screen == 'settings':
             self._render_settings(surface)
+        elif self.screen == 'language_select':
+            self._render_language_select(surface)
 
     def _draw_background(self, surface):
         """Анимированный индустриальный фон."""
@@ -238,11 +286,11 @@ class MainMenu:
     def _render_main(self, surface):
         sw = surface.get_width()
         # Заголовок
-        draw_text(surface, "PyFactorio", sw // 2, 100,
+        draw_text(surface, "Gearworks", sw // 2, 100,
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-        draw_text(surface, "Industrial Revolution", sw // 2, 145,
+        draw_text(surface, "Industrial Age", sw // 2, 145,
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
-        draw_text(surface, f"Ник: {self.nickname}", sw // 2, 200,
+        draw_text(surface, f"{self.nickname}", sw // 2, 200,
                   self.font_small, Colors.ORANGE_GLOW, anchor="center")
 
         for btn in self.buttons_main:
@@ -255,21 +303,33 @@ class MainMenu:
 
     def _render_settings(self, surface):
         sw = surface.get_width()
-        draw_text(surface, "Настройки", sw // 2, 100,
+        draw_text(surface, t("settings_title"), sw // 2, 100,
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
 
         # Ник
         nick_color = Colors.YELLOW_WARN if self.nickname_editing else Colors.UI_TEXT
-        draw_text(surface, f"Ник: {self.nickname}", sw // 2, 155,
+        draw_text(surface, f"{self.nickname}", sw // 2, 155,
                   self.font_medium, nick_color, anchor="center")
 
         for slider in self.sliders:
             slider.render(surface)
 
+        # Статус языка
+        lang = self.game.settings.get('language', 'en')
+        self.buttons_settings[0].text = f"{t('settings_language')}: {t('lang_' + lang)}"
+
         # Статус низкого качества
         lq = self.game.settings.get('low_quality_mode', False)
-        lq_text = "ВКЛ" if lq else "ВЫКЛ"
-        self.buttons_settings[0].text = f"Низкое качество: {lq_text}"
+        lq_text = t("settings_on") if lq else t("settings_off")
+        self.buttons_settings[1].text = f"{t('settings_low_quality')}: {lq_text}"
 
         for btn in self.buttons_settings:
+            btn.render(surface)
+
+    def _render_language_select(self, surface):
+        sw = surface.get_width()
+        draw_text(surface, t("lang_select_title"), sw // 2, 180,
+                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+                  
+        for btn in self.buttons_lang:
             btn.render(surface)
