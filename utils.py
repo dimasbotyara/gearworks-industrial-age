@@ -6,7 +6,7 @@ import random
 import pygame
 import os
 from config import TILE_SIZE, CHUNK_SIZE
-FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Fira_Code_v6.2", "ttf")
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts")
 
 FONT_PATHS = {
     'regular': os.path.join(FONT_DIR, "FiraCode-Regular.ttf"),
