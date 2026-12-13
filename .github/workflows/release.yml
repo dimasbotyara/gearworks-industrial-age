@@ -19,6 +19,8 @@ jobs:
           - os: windows-latest
             platform: windows-x86_64
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
