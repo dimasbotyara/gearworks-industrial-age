@@ -27,6 +27,10 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 | Main menu | Inventory and hand crafting |
 |:---:|:---:|
 | ![Main menu in Russian](docs/screenshots/menu.png) | ![Inventory and recipe list in Russian](docs/screenshots/inventory.png) |
+| **Settings** | **Assembler recipes** |
+| ![Settings screen](docs/screenshots/settings.png) | ![Assembler recipe selection](docs/screenshots/assembler.png) |
+| **Crafting queue** | |
+| ![Crafting queue in progress](docs/screenshots/crafting-queue.png) | |
 
 These are captures from the game in Russian. The factory layout in the first
 image was arranged for illustration; it is not a claim that the displayed
@@ -109,6 +113,32 @@ Older versions wrote `settings.json` and `saves/` in the working directory. To
 keep them, **copy them manually** to the locations above; the game does not
 move or overwrite old files automatically. The bundled Fira Code fonts are
 included in builds. Sounds are optional and currently absent.
+
+### 📷 Refresh the screenshots
+
+Install the [source dependencies](#run-from-source), then run:
+
+```bash
+python tools/capture_screenshots.py
+```
+
+This uses the actual game renderer with a dummy video and audio driver, without
+opening a window or reading/writing your user settings or saves. It generates a
+seeded world and a staged layout and renders six scenes at 1280×720: `menu`,
+`settings`, `gameplay`, `inventory`, `crafting-queue` and `assembler`. Existing
+files with those names in `docs/screenshots/` are **overwritten**. World scenes
+may take a little time to generate. To choose scenes, language, seed or a
+separate output folder:
+
+```bash
+python tools/capture_screenshots.py --scenes menu settings --language en --output-dir screenshots-en
+python tools/capture_screenshots.py --scenes gameplay assembler --seed 436857 --output-dir screenshots-demo
+python tools/capture_screenshots.py --help
+```
+
+The default seed is `436857`; another seed can make the staged layout impossible
+to place, in which case the script reports an error. English is partial in the
+game. To add a new situation, extend `SCENES` and `capture_scene` in the script.
 
 ## 🛠️ Development & releases
 
