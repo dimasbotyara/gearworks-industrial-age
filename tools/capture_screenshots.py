@@ -19,7 +19,7 @@ from core.game import BUILDING_CLASSES, Game, GameState
 from world.world_gen import WorldGenerator
 from systems.crafting import CraftingSystem
 
-SCENES = ('menu', 'settings', 'gameplay', 'inventory', 'crafting-queue', 'assembler')
+SCENES = ('menu', 'settings', 'language-select', 'gameplay', 'inventory', 'crafting-queue', 'assembler')
 WORLD_SCENES = {'gameplay', 'inventory', 'crafting-queue', 'assembler'}
 
 
@@ -85,9 +85,10 @@ def prepare_world(game, seed):
 
 def capture_scene(game, scene, assembler):
     """Select a game UI/state and render it using the normal game renderer."""
-    if scene in ('menu', 'settings'):
+    if scene in ('menu', 'settings', 'language-select'):
         game.state = GameState.MENU
-        game.menu.screen = 'main' if scene == 'menu' else 'settings'
+        game.menu.screen = {'menu': 'main', 'settings': 'settings',
+                            'language-select': 'language_select'}[scene]
         game.render()
         return
 

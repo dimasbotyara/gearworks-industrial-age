@@ -23,12 +23,12 @@ class ScreenshotToolTests(unittest.TestCase):
                        XDG_DATA_HOME=str(user_dir / 'data'), PYTHONUTF8='1')
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), '--output-dir', str(output),
-                 '--language', 'en', '--scenes', 'settings', 'crafting-queue', 'assembler'],
+                 '--language', 'en', '--scenes', 'settings', 'language-select', 'crafting-queue', 'assembler'],
                 cwd=tmp, env=env, capture_output=True, text=True, timeout=180,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual({p.name for p in output.iterdir()},
-                             {'settings.png', 'crafting-queue.png', 'assembler.png'})
+                             {'settings.png', 'language-select.png', 'crafting-queue.png', 'assembler.png'})
             for path in output.iterdir():
                 data = path.read_bytes()
                 self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n')
