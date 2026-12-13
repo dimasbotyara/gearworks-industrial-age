@@ -119,7 +119,6 @@ def catenary_points(x1, y1, x2, y2, sag=15, segments=12):
     points = []
     dx = x2 - x1
     dy = y2 - y1
-    length = math.sqrt(dx * dx + dy * dy)
 
     for i in range(segments + 1):
         t = i / segments

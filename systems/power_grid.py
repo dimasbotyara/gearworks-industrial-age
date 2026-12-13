@@ -199,7 +199,6 @@ class BigPowerPole(PowerPole):
         cy = isy + s // 2
 
         # Стальная решётчатая конструкция
-        pole_w = max(2, s // 4)
         pole_h = max(5, s)
         top_y = cy - pole_h // 2
 

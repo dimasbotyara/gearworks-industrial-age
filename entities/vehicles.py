@@ -431,7 +431,6 @@ class Car(Vehicle):
         pygame.draw.polygon(surface, (100, 150, 200), ws_corners)
 
         # Фары
-        fh_offset = max(1, int(3 * zoom))
         for sign in [-1, 1]:
             fx = int(front_mid[0] + sin_a * half_h * 0.7 * sign)
             fy = int(front_mid[1] - cos_a * half_h * 0.7 * sign)

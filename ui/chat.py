@@ -69,14 +69,19 @@ class Chat:
             nick_color = (*Colors.UI_HIGHLIGHT[:3],)
             text_color = (*Colors.UI_TEXT[:3],)
 
+            nick_str = f"<{nick}> "
             if alpha < 255:
                 # Полупрозрачный текст через отдельную поверхность
-                msg_surf = self.font.render(f"<{nick}> {text}", True, text_color)
-                msg_surf.set_alpha(alpha)
-                surface.blit(msg_surf, (x, msg_y))
+                nick_surf = self.font.render(nick_str, True, nick_color)
+                text_surf = self.font.render(text, True, text_color)
+                nick_surf.set_alpha(alpha)
+                text_surf.set_alpha(alpha)
+                surface.blit(nick_surf, (x, msg_y))
+                surface.blit(text_surf, (x + nick_surf.get_width(), msg_y))
             else:
-                draw_text(surface, f"<{nick}> {text}",
-                          x, msg_y, self.font, text_color)
+                draw_text(surface, nick_str, x, msg_y, self.font, nick_color)
+                nick_w = self.font.size(nick_str)[0]
+                draw_text(surface, text, x + nick_w, msg_y, self.font, text_color)
 
         # Поле ввода
         if self.is_open:

@@ -742,7 +742,7 @@ class Game:
             v.update(dt, self.input.keys, self.grid, self.input.mouse_world)
             # Давление кусак/деревьев
             enemies = self.biters.get_all_enemies()
-            crushed = v.check_crush(enemies, dt)
+            v.check_crush(enemies, dt)
             # Давление деревьев
             if self.tree_manager:
                 trees_nearby = self.tree_manager.get_trees_in_radius(
@@ -782,10 +782,7 @@ class Game:
         self.biters.update(dt)
 
         # Турели — сканирование и стрельба
-        self._turret_scan_timer += dt
-        if self._turret_scan_timer >= self._turret_scan_interval:
-            self._turret_scan_timer = 0.0
-            self._update_turrets()
+        self._update_turrets(dt)
 
         # Боёвка (пули, лазеры, взрывы)
         enemies = self.biters.get_all_enemies()
@@ -834,19 +831,51 @@ class Game:
 
                 # Лаборатории — синхронизируем с исследованием
                 if isinstance(building, Lab):
-                    if building.is_researching:
-                        current = self.research.get_current_research()
-                        if current:
+                    current = self.research.get_current_research()
+                    if current:
+                        # Назначаем исследование, не сбрасывая прогресс цикла,
+                        # если это то же самое исследование.
+                        if (building.current_research or {}).get('key') != current.get('key'):
                             building.set_research(current)
-                            # Потребление колб
-                            if building.consume_packs():
-                                for pack_type in current['cost']:
-                                    self.research.consume_pack(pack_type)
-                            self.research.add_progress(dt)
+                        else:
+                            building.current_research = current
 
-    def _update_turrets(self):
+                        # Определяем, какие типы колб ещё нужны (чтобы не
+                        # тратить пакеты, которые уже набраны).
+                        state = self.research.research_state.get(
+                            self.research.current_research, {}
+                        )
+                        consumed_packs = state.get('packs_consumed', {})
+                        needed_types = [
+                            p for p, needed in current['cost'].items()
+                            if consumed_packs.get(p, 0) < needed
+                        ]
+                        building._needed_pack_types = set(needed_types)
+
+                        # Потребляем колбы только когда лаборатория реально
+                        # завершила цикл (таймер внутри Lab.consume_packs).
+                        # Доп. проверка: исследование могло завершиться другой
+                        # лабораторией в этом же тике.
+                        if (building.is_researching
+                                and self.research.current_research is not None
+                                and needed_types
+                                and building.consume_packs(needed_types)):
+                            for pack_type in needed_types:
+                                self.research.consume_pack(pack_type)
+                    else:
+                        if building.current_research is not None:
+                            building.set_research(None)
+                        building.is_researching = False
+                        building._needed_pack_types = None
+
+    def _update_turrets(self, dt):
         """Обновление турелей: поиск целей и стрельба."""
-        enemies = [b for b in self.biters.biters if b.alive]
+        # Сканирование целей реже, чем стрельба (экономия CPU).
+        do_scan = False
+        self._turret_scan_timer += dt
+        if self._turret_scan_timer >= self._turret_scan_interval:
+            self._turret_scan_timer = 0.0
+            do_scan = True
 
         for building in self.grid.all_buildings:
             if not building.alive:
@@ -854,16 +883,17 @@ class Game:
 
             if isinstance(building, (GunTurret, LaserTurret, FlameTurret)):
                 # Поиск целей в радиусе
-                cx, cy = building.get_center_world()
-                nearby = self.biters.get_biters_in_range(
-                    cx, cy, building.turret_range
-                )
-                if nearby:
-                    building.find_target(nearby)
-                else:
-                    building.find_target([])
+                if do_scan:
+                    cx, cy = building.get_center_world()
+                    nearby = self.biters.get_biters_in_range(
+                        cx, cy, building.turret_range
+                    )
+                    if nearby:
+                        building.find_target(nearby)
+                    else:
+                        building.find_target([])
 
-                # Стрельба
+                # Стрельба (каждый кадр; кулдаун внутри самой турели)
                 shot = building.try_fire()
                 if shot:
                     shot_type = shot.get('type', 'bullet')
@@ -875,6 +905,11 @@ class Game:
                         self.sound.play('laser_shot')
                     elif shot_type == 'flame':
                         self.combat.fire_flame(shot)
+                        # Огненный урон по цели (масштабируем dt)
+                        if building.target and building.target.alive:
+                            building.target.take_damage(
+                                shot.get('damage', 0) * dt
+                            )
                     else:
                         self.combat.fire_bullet(shot)
 

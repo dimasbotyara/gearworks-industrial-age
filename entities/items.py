@@ -313,12 +313,15 @@ def craft_item(item_type: str, inventory) -> bool:
     if not inventory.has_items(recipe['ingredients']):
         return False
 
+    count = recipe.get('result_count', 1)
+    # Не тратим ингредиенты, если результат не поместится.
+    if inventory.can_add(item_type, count) < count:
+        return False
+
     # Забираем ингредиенты
     inventory.remove_items(recipe['ingredients'])
     # Добавляем результат
-    count = recipe.get('result_count', 1)
-    overflow = inventory.add_item(item_type, count)
-    # Если не поместилось — теряем (упрощённо)
+    inventory.add_item(item_type, count)
     return True
 
 

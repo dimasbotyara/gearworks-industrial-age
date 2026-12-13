@@ -176,7 +176,6 @@ def draw_gear(surface: pygame.Surface, center: Tuple[int, int],
               rotation: float = 0.0):
     """Шестерня (для механизмов)."""
     inner_r = int(radius * 0.6)
-    tooth_h = int(radius * 0.4)
 
     # Основной круг
     pygame.draw.circle(surface, color, center, inner_r)
