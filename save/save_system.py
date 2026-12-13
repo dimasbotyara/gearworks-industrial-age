@@ -24,6 +24,7 @@ class SaveSystem:
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
                 'player': game.player.to_dict(),
+                'craft_queue': game.crafting.to_dict(),
                 'grid': game.grid.to_dict(),
                 'buildings': [b.to_dict() for b in game.grid.all_buildings],
                 'trees': game.tree_manager.to_dict(),
@@ -75,6 +76,9 @@ class SaveSystem:
             game.grid = Grid(game.settings)
             game.grid.load_from_dict(data.get('grid', {}))
 
+            # Здания регистрируют источники загрязнения при восстановлении.
+            game.pollution = PollutionSystem(game.grid)
+
             # Восстанавливаем здания
             self._load_buildings(data.get('buildings', []), game)
 
@@ -88,7 +92,6 @@ class SaveSystem:
             game.tree_manager = TreeManager(game.grid)
             game.tree_manager.load_from_dict(data.get('trees', []))
 
-            game.pollution = PollutionSystem(game.grid)
             game.pollution.load_from_dict(data.get('pollution', {}))
 
             game.power_grid = PowerGrid(game.grid)
@@ -106,6 +109,7 @@ class SaveSystem:
             game.research = ResearchSystem()
             game.research.load_from_dict(data.get('research', {}))
             game.crafting = CraftingSystem(game.research)
+            game.crafting.load_from_dict(data.get('craft_queue', []))
             game.vehicles = VehicleManager()
             game.vehicles.load_from_dict(data.get('vehicles', []))
 

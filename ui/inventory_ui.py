@@ -1,292 +1,263 @@
-"""
-ui/inventory_ui.py — Полноэкранный UI инвентаря с крафтом.
-Слоты инвентаря, рецепты, экипировка.
-"""
+"""Inventory and hand-crafting screen."""
 import pygame
-from config import Colors, ItemType, RECIPES
-from utils import draw_text, create_font, draw_progress_bar, draw_rect_with_border
-from entities.items import (
-    get_item_name, get_item_icon, ITEM_ICON_COLORS,
-    get_hand_craftable
-)
-from utils import scale_ui
+
+from config import Colors, ItemType, BUILDING_SIZES
+from entities.items import get_item_name, get_item_icon
+from utils import create_font, draw_text, draw_progress_bar
+
+
+TEXT = {
+    'ru': {
+        'inventory': 'ИНВЕНТАРЬ', 'craft': 'РУЧНОЙ КРАФТ', 'equipment': 'Экипировка',
+        'weapon': 'Оружие', 'armor': 'Броня', 'empty': 'нет',
+        'all': 'Все рецепты', 'available': 'Доступные', 'details': 'Наведите на рецепт',
+        'ingredients': 'Ингредиенты:', 'time': 'Время', 'seconds': 'с',
+        'ready': 'ЛКМ: добавить в очередь', 'missing': 'Не хватает ингредиентов',
+        'queue': 'Очередь', 'no_queue': 'Очередь пуста', 'cancel': 'Отменить',
+        'blocked': 'Нет места для результата', 'cancel_failed': 'Нет места для возврата ингредиентов',
+        'hint': 'ЛКМ: выбрать / крафт   •   ПКМ: экипировать   •   I / Esc: закрыть',
+        'scroll': 'Колесо: прокрутка', 'no_recipes': 'Нет доступных рецептов',
+        'equip_failed': 'Нет места для прежней экипировки',
+    },
+    'en': {
+        'inventory': 'INVENTORY', 'craft': 'HAND CRAFTING', 'equipment': 'Equipment',
+        'weapon': 'Weapon', 'armor': 'Armor', 'empty': 'none',
+        'all': 'All recipes', 'available': 'Craftable', 'details': 'Hover over a recipe',
+        'ingredients': 'Ingredients:', 'time': 'Time', 'seconds': 's',
+        'ready': 'Left click: add to queue', 'missing': 'Missing ingredients',
+        'queue': 'Queue', 'no_queue': 'Queue is empty', 'cancel': 'Cancel',
+        'blocked': 'No room for the result', 'cancel_failed': 'No room to return ingredients',
+        'hint': 'Left click: select / craft   •   Right click: equip   •   I / Esc: close',
+        'scroll': 'Mouse wheel: scroll', 'no_recipes': 'No craftable recipes',
+        'equip_failed': 'No room for previous equipment',
+    },
+}
 
 
 class InventoryUI:
-    """Полноэкранный инвентарь с панелью крафта."""
-
     def __init__(self, game):
         self.game = game
         self.font = create_font(14)
-        self.font_small = create_font(11)
+        self.font_small = create_font(12)
         self.font_title = create_font(18, bold=True)
-
-        self.slot_size = scale_ui(44)
-        self.slot_gap = scale_ui(4)
-        self.cols = 10
-
-        # Скролл рецептов
         self.recipe_scroll = 0
-        self.recipes_per_page = 12
-
-        # Выбранный слот / предмет
+        self.only_craftable = False
         self.selected_slot = -1
         self.hovered_slot = -1
         self.hovered_recipe = -1
-        self.dragging_item = None
+        self.message = ''
 
-        # Вкладки крафта
-        self.craft_tabs = ["Все", "Логистика", "Производство", "Военное", "Наука"]
-        self.active_tab = 0
+    def text(self, key):
+        return TEXT.get(self.game.settings.get('language', 'en'), TEXT['en'])[key]
 
-    def handle_input(self, inp, player):
-        """Обработка ввода в инвентаре."""
-        mx, my = inp.mouse_screen
+    def _layout(self):
+        sw, sh = self.game.screen.get_size()
+        margin = 16
+        gap = 14
+        top = 48
+        bottom = sh - 40
+        left_w = (sw - margin * 2 - gap) // 2
+        right_x = margin + left_w + gap
+        right_w = sw - margin - right_x
+        cols = 8 if left_w >= 380 else 5
+        rows = (self.game.player.inventory.size + cols - 1) // cols
+        slot = max(20, min(44, (left_w - 24 - (cols - 1) * 4) // cols,
+                           (bottom - top - 120 - (rows - 1) * 4) // rows))
+        grid_x, grid_y = margin + 12, top + 42
+        craft_y = top + 78
+        detail_h = 112
+        queue_h = 62
+        list_h = max(28, bottom - craft_y - detail_h - queue_h - 18)
+        row_h = 30
+        per_page = max(1, list_h // row_h)
+        return {'left': pygame.Rect(margin, top, left_w, bottom - top),
+                'right': pygame.Rect(right_x, top, right_w, bottom - top),
+                'grid_x': grid_x, 'grid_y': grid_y, 'cols': cols, 'rows': rows, 'slot': slot,
+                'equipment_y': grid_y + rows * (slot + 4) + 10,
+                'filter': pygame.Rect(right_x + 12, top + 38, min(150, right_w - 24), 27),
+                'list': pygame.Rect(right_x + 12, craft_y, right_w - 24, per_page * row_h),
+                'row_h': row_h, 'per_page': per_page,
+                'detail': pygame.Rect(right_x + 12, bottom - detail_h - queue_h - 8, right_w - 24, detail_h),
+                'queue': pygame.Rect(right_x + 12, bottom - queue_h, right_w - 24, queue_h - 8),
+                'cancel': pygame.Rect(right_x + right_w - 94, bottom - queue_h + 5, 70, 24)}
 
-        # Клик по слоту инвентаря
-        if inp.mouse_left_pressed:
-            slot = self._get_slot_at(mx, my)
-            if slot >= 0:
-                self.selected_slot = slot
-                item = player.inventory.slots[slot]
-                if not item.is_empty():
-                    # Выбираем для постройки если это здание
-                    from config import BUILDING_SIZES
-                    if item.item_type in BUILDING_SIZES:
-                        inp.select_building(item.item_type)
+    def _recipes(self, player):
+        recipes = self.game.crafting.get_available_recipes(player.inventory, 'hand')
+        if self.only_craftable:
+            recipes = [recipe for recipe in recipes if recipe['can_craft']]
+        return recipes
 
-            # Клик по рецепту
-            recipe_idx = self._get_recipe_at(mx, my)
-            if recipe_idx >= 0:
-                craftable = self._get_filtered_recipes(player)
-                if recipe_idx < len(craftable):
-                    item_type = craftable[recipe_idx]['item_type']
-                    self.game.crafting.start_hand_craft(
-                        item_type, player.inventory
-                    )
-                    self.game.sound.play('ui_craft')
+    def _clamp_scroll(self, recipes, layout):
+        self.recipe_scroll = max(0, min(self.recipe_scroll, max(0, len(recipes) - layout['per_page'])))
 
-        # ПКМ — экипировать
-        if inp.mouse_right_pressed:
-            slot = self._get_slot_at(mx, my)
-            if slot >= 0:
-                item = player.inventory.slots[slot]
-                if not item.is_empty():
-                    self._try_equip(player, item.item_type, slot)
-
-        # Скролл рецептов
-        for event in pygame.event.get(pygame.MOUSEWHEEL):
-            self.recipe_scroll = max(0, self.recipe_scroll - event.y)
-
-        # Обновляем наведение
-        self.hovered_slot = self._get_slot_at(mx, my)
-        self.hovered_recipe = self._get_recipe_at(mx, my)
-
-    def _try_equip(self, player, item_type, slot):
-        """Экипировать предмет."""
-        if item_type in (ItemType.PISTOL, ItemType.RIFLE):
-            if player.weapon:
-                player.inventory.add_item(player.weapon, 1)
-            player.weapon = item_type
-            player.inventory.slots[slot].remove(1)
-        elif item_type in (ItemType.ARMOR_LIGHT, ItemType.ARMOR_HEAVY):
-            if player.armor:
-                player.inventory.add_item(player.armor, 1)
-            player.armor = item_type
-            player.inventory.slots[slot].remove(1)
-
-    def render(self, surface: pygame.Surface, player):
-        sw, sh = surface.get_size()
-
-        # Затемнение фона
-        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 160))
-        surface.blit(overlay, (0, 0))
-
-        # Панель инвентаря (левая)
-        inv_x = 40
-        inv_y = 60
-        self._render_inventory_grid(surface, inv_x, inv_y, player)
-
-        # Панель экипировки
-        equip_x = inv_x
-        equip_y = inv_y + (self.slot_size + self.slot_gap) * 5 + 30
-        self._render_equipment(surface, equip_x, equip_y, player)
-
-        # Панель крафта (правая)
-        craft_x = sw // 2 + 20
-        craft_y = 60
-        self._render_craft_panel(surface, craft_x, craft_y, player)
-
-        # Тултип
-        self._render_tooltip(surface, player)
-
-        # Подсказки
-        draw_text(surface, "ЛКМ: выбрать/крафтить | ПКМ: экипировать | I/ESC: закрыть",
-                  sw // 2, sh - 25, self.font_small, Colors.UI_TEXT_DIM,
-                  anchor="center")
-
-    def _render_inventory_grid(self, surface, x, y, player):
-        """Сетка слотов инвентаря."""
-        draw_text(surface, "Инвентарь", x, y - 22,
-                  self.font_title, Colors.UI_HIGHLIGHT)
-
-        inv = player.inventory
-        for i, slot in enumerate(inv.slots):
-            col = i % self.cols
-            row = i // self.cols
-            sx = x + col * (self.slot_size + self.slot_gap)
-            sy = y + row * (self.slot_size + self.slot_gap)
-
-            slot_rect = pygame.Rect(sx, sy, self.slot_size, self.slot_size)
-
-            # Фон
-            bg = Colors.UI_SLOT_FILLED if not slot.is_empty() else Colors.UI_SLOT_EMPTY
-            if i == self.hovered_slot:
-                bg = Colors.UI_BUTTON_HOVER
-            if i == self.selected_slot:
-                bg = Colors.UI_HIGHLIGHT
-            pygame.draw.rect(surface, bg, slot_rect)
-            pygame.draw.rect(surface, Colors.UI_BORDER, slot_rect, 1)
-
-            if not slot.is_empty():
-                # Иконка
-                icon = get_item_icon(slot.item_type, self.slot_size - 8)
-                surface.blit(icon, (sx + 4, sy + 4))
-                # Количество
-                draw_text(surface, str(slot.count),
-                          sx + self.slot_size - 3,
-                          sy + self.slot_size - 3,
-                          self.font_small, Colors.UI_TEXT,
-                          anchor="bottomright")
-
-    def _render_equipment(self, surface, x, y, player):
-        """Панель экипировки."""
-        draw_text(surface, "Экипировка", x, y - 22,
-                  self.font_title, Colors.UI_HIGHLIGHT)
-
-        slots_data = [
-            ("Оружие", player.weapon),
-            ("Броня", player.armor),
-        ]
-
-        for i, (label, item) in enumerate(slots_data):
-            sx = x + i * (self.slot_size + 60 + self.slot_gap)
-            sy = y
-
-            draw_text(surface, label, sx, sy - 14,
-                      self.font_small, Colors.UI_TEXT_DIM)
-
-            slot_rect = pygame.Rect(sx, sy, self.slot_size, self.slot_size)
-            bg = Colors.UI_SLOT_FILLED if item else Colors.UI_SLOT_EMPTY
-            pygame.draw.rect(surface, bg, slot_rect)
-            pygame.draw.rect(surface, Colors.UI_HIGHLIGHT, slot_rect, 2)
-
-            if item:
-                icon = get_item_icon(item, self.slot_size - 8)
-                surface.blit(icon, (sx + 4, sy + 4))
-                draw_text(surface, get_item_name(item),
-                          sx + self.slot_size + 5, sy + 12,
-                          self.font_small, Colors.UI_TEXT)
-
-    def _render_craft_panel(self, surface, x, y, player):
-        """Панель рецептов крафта."""
-        draw_text(surface, "Крафт", x, y - 22,
-                  self.font_title, Colors.UI_HIGHLIGHT)
-
-        craftable = self._get_filtered_recipes(player)
-
-        # Список рецептов
-        row_h = 36
-        visible = self.recipes_per_page
-        start = self.recipe_scroll
-
-        for i in range(start, min(start + visible, len(craftable))):
-            recipe_data = craftable[i]
-            item_type = recipe_data['item_type']
-            recipe = recipe_data['recipe']
-            can_craft = recipe_data['can_craft']
-
-            ry = y + (i - start) * row_h
-            row_rect = pygame.Rect(x, ry, 350, row_h - 2)
-
-            # Фон
-            bg = Colors.UI_SLOT_FILLED if can_craft else Colors.UI_SLOT_EMPTY
-            if i == self.hovered_recipe:
-                bg = Colors.UI_BUTTON_HOVER
-            pygame.draw.rect(surface, bg, row_rect)
-
-            # Иконка
-            icon = get_item_icon(item_type, 24)
-            surface.blit(icon, (x + 4, ry + 4))
-
-            # Название
-            name = get_item_name(item_type)
-            count = recipe.get('result_count', 1)
-            name_text = f"{name}" + (f" x{count}" if count > 1 else "")
-            text_color = Colors.UI_TEXT if can_craft else Colors.UI_TEXT_DIM
-            draw_text(surface, name_text, x + 32, ry + 4,
-                      self.font_small, text_color)
-
-            # Ингредиенты
-            ing_x = x + 32
-            ing_y = ry + 18
-            for ing_type, ing_count in recipe['ingredients'].items():
-                have = player.inventory.count_item(ing_type)
-                ing_color = Colors.UI_TEXT if have >= ing_count else Colors.RED_WARN
-                ing_name = get_item_name(ing_type)[:8]
-                draw_text(surface, f"{ing_name}:{have}/{ing_count}",
-                          ing_x, ing_y, self.font_small, ing_color)
-                ing_x += 90
-
-            pygame.draw.rect(surface, Colors.UI_BORDER, row_rect, 1)
-
-    def _get_filtered_recipes(self, player) -> list:
-        """Фильтрованные рецепты для крафта руками."""
-        return self.game.crafting.get_available_recipes(
-            player.inventory, "hand"
-        )
-
-    def _get_slot_at(self, mx, my) -> int:
-        """Найти слот инвентаря под курсором."""
-        inv_x, inv_y = 40, 60
+    def _slot_at(self, pos, layout):
         for i in range(self.game.player.inventory.size):
-            col = i % self.cols
-            row = i // self.cols
-            sx = inv_x + col * (self.slot_size + self.slot_gap)
-            sy = inv_y + row * (self.slot_size + self.slot_gap)
-            if sx <= mx < sx + self.slot_size and sy <= my < sy + self.slot_size:
+            x = layout['grid_x'] + i % layout['cols'] * (layout['slot'] + 4)
+            y = layout['grid_y'] + i // layout['cols'] * (layout['slot'] + 4)
+            if pygame.Rect(x, y, layout['slot'], layout['slot']).collidepoint(pos):
                 return i
         return -1
 
-    def _get_recipe_at(self, mx, my) -> int:
-        """Найти рецепт под курсором."""
-        sw = self.game.screen.get_width()
-        craft_x = sw // 2 + 20
-        craft_y = 60
-        row_h = 36
-        for i in range(self.recipes_per_page):
-            ry = craft_y + i * row_h
-            if craft_x <= mx < craft_x + 350 and ry <= my < ry + row_h:
-                return self.recipe_scroll + i
-        return -1
+    def _recipe_at(self, pos, layout, recipes):
+        if not layout['list'].collidepoint(pos):
+            return -1
+        index = self.recipe_scroll + (pos[1] - layout['list'].y) // layout['row_h']
+        return index if index < len(recipes) else -1
 
-    def _render_tooltip(self, surface, player):
-        """Тултип при наведении на слот."""
-        if self.hovered_slot >= 0:
+    def handle_input(self, inp, player):
+        layout = self._layout()
+        recipes = self._recipes(player)
+        self._clamp_scroll(recipes, layout)
+        pos = inp.mouse_screen
+        if layout['list'].collidepoint(pos):
+            self.recipe_scroll -= getattr(inp, 'mouse_wheel', 0)
+            self._clamp_scroll(recipes, layout)
+        self.hovered_slot = self._slot_at(pos, layout)
+        self.hovered_recipe = self._recipe_at(pos, layout, recipes)
+
+        if inp.mouse_left_pressed:
+            self.message = ''
+            if layout['filter'].collidepoint(pos):
+                self.only_craftable = not self.only_craftable
+                self.recipe_scroll = 0
+                self.hovered_recipe = -1
+            elif layout['cancel'].collidepoint(pos) and self.game.crafting.is_crafting:
+                if not self.game.crafting.cancel_craft(player.inventory):
+                    self.message = self.text('cancel_failed')
+            elif self.hovered_slot >= 0:
+                self.selected_slot = self.hovered_slot
+                item = player.inventory.slots[self.selected_slot]
+                if not item.is_empty() and item.item_type in BUILDING_SIZES:
+                    inp.select_building(item.item_type)
+            elif self.hovered_recipe >= 0:
+                item_type = recipes[self.hovered_recipe]['item_type']
+                success = self.game.crafting.start_hand_craft(item_type, player.inventory)
+                self.game.sound.play('ui_craft' if success else 'ui_error')
+                if not success:
+                    self.message = self.text('missing')
+        if inp.mouse_right_pressed and self.hovered_slot >= 0:
             slot = player.inventory.slots[self.hovered_slot]
             if not slot.is_empty():
-                mx, my = self.game.input.mouse_screen
-                name = get_item_name(slot.item_type)
-                tip_w = max(120, len(name) * 8 + 20)
-                tip_h = 30
-                tip_x = min(mx + 15, surface.get_width() - tip_w - 5)
-                tip_y = min(my + 15, surface.get_height() - tip_h - 5)
+                self._try_equip(player, slot.item_type, self.hovered_slot)
 
-                pygame.draw.rect(surface, Colors.UI_BG,
-                                 (tip_x, tip_y, tip_w, tip_h))
-                pygame.draw.rect(surface, Colors.UI_BORDER,
-                                 (tip_x, tip_y, tip_w, tip_h), 1)
-                draw_text(surface, f"{name} x{slot.count}",
-                          tip_x + 5, tip_y + 5,
-                          self.font_small, Colors.UI_TEXT)
+    def _try_equip(self, player, item_type, slot_index):
+        from copy import deepcopy
+        if item_type in (ItemType.PISTOL, ItemType.RIFLE):
+            attr = 'weapon'
+        elif item_type in (ItemType.ARMOR_LIGHT, ItemType.ARMOR_HEAVY):
+            attr = 'armor'
+        else:
+            return
+        previous = getattr(player, attr)
+        trial = deepcopy(player.inventory)
+        trial.slots[slot_index].remove(1)
+        if previous and trial.add_item(previous, 1):
+            self.message = self.text('equip_failed')
+            return
+        player.inventory.slots[slot_index].remove(1)
+        if previous:
+            player.inventory.add_item(previous, 1)
+        setattr(player, attr, item_type)
+        self.message = ''
+
+    def render(self, surface, player):
+        sw, sh = surface.get_size()
+        layout = self._layout()
+        recipes = self._recipes(player)
+        self._clamp_scroll(recipes, layout)
+        self.hovered_slot = self._slot_at(self.game.input.mouse_screen, layout)
+        self.hovered_recipe = self._recipe_at(self.game.input.mouse_screen, layout, recipes)
+        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay.fill((5, 8, 12, 205))
+        surface.blit(overlay, (0, 0))
+        for panel in (layout['left'], layout['right']):
+            pygame.draw.rect(surface, Colors.UI_BG, panel, border_radius=6)
+            pygame.draw.rect(surface, Colors.UI_BORDER, panel, 2, border_radius=6)
+        left, right = layout['left'], layout['right']
+        draw_text(surface, self.text('inventory'), left.x + 12, left.y + 10, self.font_title, Colors.UI_HIGHLIGHT)
+        draw_text(surface, self.text('craft'), right.x + 12, right.y + 10, self.font_title, Colors.UI_HIGHLIGHT)
+
+        for i, stack in enumerate(player.inventory.slots):
+            x = layout['grid_x'] + i % layout['cols'] * (layout['slot'] + 4)
+            y = layout['grid_y'] + i // layout['cols'] * (layout['slot'] + 4)
+            rect = pygame.Rect(x, y, layout['slot'], layout['slot'])
+            bg = Colors.UI_SLOT_FILLED if not stack.is_empty() else Colors.UI_SLOT_EMPTY
+            if i == self.hovered_slot:
+                bg = Colors.UI_BUTTON_HOVER
+            pygame.draw.rect(surface, bg, rect, border_radius=3)
+            pygame.draw.rect(surface, Colors.UI_HIGHLIGHT if i == self.selected_slot else Colors.UI_BORDER, rect, 1, border_radius=3)
+            if not stack.is_empty():
+                surface.blit(get_item_icon(stack.item_type, max(12, layout['slot'] - 8)), (x + 4, y + 4))
+                draw_text(surface, str(stack.count), rect.right - 2, rect.bottom - 2, self.font_small, Colors.UI_TEXT, anchor='bottomright')
+        y = layout['equipment_y']
+        draw_text(surface, self.text('equipment'), left.x + 12, y, self.font, Colors.UI_HIGHLIGHT)
+        for i, (label, item) in enumerate((('weapon', player.weapon), ('armor', player.armor))):
+            value = get_item_name(item) if item else self.text('empty')
+            draw_text(surface, f"{self.text(label)}: {value}", left.x + 12, y + 23 + i * 20, self.font_small, Colors.UI_TEXT)
+        if self.hovered_slot >= 0:
+            stack = player.inventory.slots[self.hovered_slot]
+            if not stack.is_empty():
+                draw_text(surface, f'{get_item_name(stack.item_type)} x{stack.count}', left.x + 12, min(y + 68, left.bottom - 20), self.font_small, Colors.YELLOW_WARN)
+
+        pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER, layout['filter'], border_radius=3)
+        draw_text(surface, self.text('available' if self.only_craftable else 'all'), layout['filter'].x + 6, layout['filter'].y + 5, self.font_small, Colors.UI_TEXT)
+        draw_text(surface, f"{min(self.recipe_scroll + 1, len(recipes))}–{min(self.recipe_scroll + layout['per_page'], len(recipes))} / {len(recipes)}", right.right - 12, layout['filter'].y + 6, self.font_small, Colors.UI_TEXT_DIM, anchor='topright')
+        if not recipes:
+            draw_text(surface, self.text('no_recipes'), layout['list'].x, layout['list'].y + 5, self.font_small, Colors.UI_TEXT_DIM)
+        for row, data in enumerate(recipes[self.recipe_scroll:self.recipe_scroll + layout['per_page']]):
+            index = self.recipe_scroll + row
+            rect = pygame.Rect(layout['list'].x, layout['list'].y + row * layout['row_h'], layout['list'].w, layout['row_h'] - 2)
+            bg = Colors.UI_BUTTON_HOVER if index == self.hovered_recipe else (Colors.UI_SLOT_FILLED if data['can_craft'] else Colors.UI_SLOT_EMPTY)
+            pygame.draw.rect(surface, bg, rect, border_radius=3)
+            surface.blit(get_item_icon(data['item_type'], 22), (rect.x + 4, rect.y + 3))
+            count = data['recipe'].get('result_count', 1)
+            name = get_item_name(data['item_type']) + (f' x{count}' if count > 1 else '')
+            old = surface.get_clip()
+            surface.set_clip(rect)
+            draw_text(surface, name, rect.x + 32, rect.y + 6, self.font_small, Colors.UI_TEXT if data['can_craft'] else Colors.UI_TEXT_DIM)
+            surface.set_clip(old)
+        self._render_details(surface, layout, recipes, player)
+        self._render_queue(surface, layout, player)
+        draw_text(surface, self.text('hint'), sw // 2, sh - 20, self.font_small, Colors.UI_TEXT_DIM, anchor='center')
+
+    def _render_details(self, surface, layout, recipes, player):
+        rect = layout['detail']
+        pygame.draw.rect(surface, Colors.UI_SLOT_EMPTY, rect, border_radius=3)
+        old = surface.get_clip()
+        surface.set_clip(rect)
+        if 0 <= self.hovered_recipe < len(recipes):
+            data = recipes[self.hovered_recipe]
+            recipe = data['recipe']
+            draw_text(surface, f"{get_item_name(data['item_type'])}  •  {self.text('time')}: {recipe.get('time', 1):g} {self.text('seconds')}", rect.x + 7, rect.y + 5, self.font_small, Colors.UI_HIGHLIGHT)
+            draw_text(surface, self.text('ingredients'), rect.x + 7, rect.y + 24, self.font_small, Colors.UI_TEXT)
+            ingredients = list(recipe['ingredients'].items())
+            for i, (item, count) in enumerate(ingredients):
+                have = player.inventory.count_item(item)
+                x = rect.x + 7 + (i % 2) * (rect.w // 2)
+                y = rect.y + 42 + (i // 2) * 17
+                draw_text(surface, f'{get_item_name(item)} {have}/{count}', x, y, self.font_small, Colors.UI_TEXT if have >= count else Colors.RED_WARN)
+            draw_text(surface, self.text('ready' if data['can_craft'] else 'missing'), rect.x + 7, rect.bottom - 19, self.font_small, Colors.UI_TEXT_DIM if data['can_craft'] else Colors.RED_WARN)
+        else:
+            draw_text(surface, self.text('details'), rect.x + 7, rect.y + 8, self.font_small, Colors.UI_TEXT_DIM)
+            draw_text(surface, self.text('scroll'), rect.x + 7, rect.y + 30, self.font_small, Colors.UI_TEXT_DIM)
+        surface.set_clip(old)
+
+    def _render_queue(self, surface, layout, player):
+        rect = layout['queue']
+        crafting = self.game.crafting
+        pygame.draw.rect(surface, Colors.UI_SLOT_EMPTY, rect, border_radius=3)
+        if crafting.current_craft:
+            current = crafting.current_craft
+            blocked = current['progress'] >= current['time'] and not player.inventory.can_fit_items({current['item_type']: current['count']})
+            label = self.text('blocked') if blocked else f"{self.text('queue')} ({crafting.get_queue_length()}): {get_item_name(current['item_type'])}"
+            old = surface.get_clip()
+            surface.set_clip(pygame.Rect(rect.x, rect.y, max(0, layout['cancel'].x - rect.x - 4), 28))
+            draw_text(surface, label, rect.x + 7, rect.y + 7, self.font_small, Colors.YELLOW_WARN)
+            surface.set_clip(old)
+            pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER, layout['cancel'], border_radius=3)
+            draw_text(surface, self.text('cancel'), layout['cancel'].centerx, layout['cancel'].centery, self.font_small, Colors.UI_TEXT, anchor='center')
+            draw_progress_bar(surface, rect.x + 7, rect.y + 32, rect.w - 14, 12, min(1, crafting.get_progress()), Colors.UI_HIGHLIGHT)
+        else:
+            draw_text(surface, self.text('no_queue'), rect.x + 7, rect.y + 7, self.font_small, Colors.UI_TEXT_DIM)
+        if self.message:
+            draw_text(surface, self.message, rect.x + 7, rect.bottom - 17, self.font_small, Colors.RED_WARN)

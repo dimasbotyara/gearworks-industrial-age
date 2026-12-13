@@ -108,6 +108,12 @@ class Inventory:
 
         return remaining  # Сколько не поместилось
 
+    def can_fit_items(self, items: dict) -> bool:
+        """Check multiple additions together without modifying this inventory."""
+        from copy import deepcopy
+        trial = deepcopy(self)
+        return all(trial.add_item(item, count) == 0 for item, count in items.items())
+
     def remove_item(self, item_type: str, amount: int = 1) -> int:
         """
         Убрать предметы из инвентаря.
