@@ -92,6 +92,7 @@ class MainMenu:
 
     def __init__(self, game):
         self.game = game
+        s = game.settings
         # Устанавливаем текущий язык
         set_language(s.get('language', 'en'))
 

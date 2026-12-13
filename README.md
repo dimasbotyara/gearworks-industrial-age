@@ -1,60 +1,134 @@
 # 🏭 Gearworks: Industrial Age
 
-A factory automation game on Pygame in the spirit of Factorio — build factories, automate production chains, research technology and defend against biters. Pure Python, zero engine bloat.
+**Build a factory, automate production and defend it from the locals.**
+Gearworks is a work-in-progress, top-down factory game written in Python with
+[Pygame Community Edition](https://pyga.me/), inspired by Factorio.
 
-## Features
+🌍 **English** · [Русский](README.ru.md)
 
-- **Buildings & crafting** — production chains and entity systems
-- **Power grid** and **fluid system**
-- **Research tree** with 6 research packages and rocket components
-- **Biters & combat** — the locals are not thrilled about your factory
-- Saves, fullscreen with auto-detected resolution, resolution-aware UI scaling, 60 FPS target
+![A factory layout in the Gearworks game world](docs/screenshots/gameplay.png)
 
-## Run
+## ✨ What's in the game?
+
+- ⛏️ A generated world with resources, water, forests and enemy nests.
+- 🏗️ Buildings, conveyors, inserters, furnaces and assemblers for production.
+- ⚡ Power networks and fluid systems, including boilers, pipes and oil buildings.
+- 🧪 Research, science packs and rocket-related recipes.
+- 🛡️ Enemies, pollution, weapons, defences and vehicles.
+- 🎒 An inventory, hand-crafting queue, equipment and world saves.
+
+> 🚧 **Work in progress:** mechanics and balance are still being developed; a
+> complete playthrough has not yet been verified. Multiplayer code exists, but
+> the lobby button is not implemented. Some interface text remains Russian even
+> when English is selected. No sound or music files are currently shipped.
+
+## 📸 Screenshots
+
+| Main menu | Inventory and hand crafting |
+|:---:|:---:|
+| ![Main menu in Russian](docs/screenshots/menu.png) | ![Inventory and recipe list in Russian](docs/screenshots/inventory.png) |
+
+These are captures from the game in Russian. The factory layout in the first
+image was arranged for illustration; it is not a claim that the displayed
+production line is running.
+
+## 🚀 Getting started
+
+### Download a build
+
+Visit [GitHub Releases](https://github.com/dimasbotyara/gearworks-industrial-age/releases)
+for Windows and Linux x86-64 archives. Extract the **whole archive** and run
+`Gearworks.exe` on Windows or `Gearworks` on Linux. Releases may lag behind the
+latest changes on `main`.
+
+### Run from source
+
+Python **3.11** is used in CI. You also need a graphical desktop and an audio
+output device supported by Pygame.
 
 ```bash
-pip install -r requirements.txt
+git clone https://github.com/dimasbotyara/gearworks-industrial-age.git
+cd gearworks-industrial-age
+python -m venv .venv
+```
+
+Activate the environment:
+
+```bash
+# Linux / macOS
+source .venv/bin/activate
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
+
+Then install the dependencies and launch:
+
+```bash
+python -m pip install -r requirements.txt
 python main.py
 ```
 
-## User files and resources
+On first launch, select a language, then choose **Singleplayer**. The game starts
+in fullscreen by default; use **F11** to toggle it.
 
-Settings and saves are stored per user, not beside the game. On Linux these are
-`$XDG_CONFIG_HOME/GearworksIndustrialAge/settings.json` (default `~/.config`)
-and `$XDG_DATA_HOME/GearworksIndustrialAge/saves` (default `~/.local/share`).
-On Windows they are under `%LOCALAPPDATA%/GearworksIndustrialAge`; on macOS,
-under `~/Library/Application Support/GearworksIndustrialAge`. Settings and
-saves use separate config and data directories where the OS distinguishes them.
-To keep old data, manually copy the previous `settings.json` and `saves` folder
-from the old working directory to these locations; existing files are not overwritten
-or moved automatically.
+## 🕹️ Controls
 
-The bundled Fira Code fonts are included in builds. Sound paths are optional:
-no sound files are currently shipped, so missing sounds and music are silent.
-Resources are resolved relative to the installed application, not the working directory.
+| Control | Action |
+| --- | --- |
+| **W A S D** | Move |
+| **I** | Open / close inventory |
+| **E** | Interact with a building or nearby vehicle; otherwise open inventory |
+| **Left click** | Place the selected building; select an inventory item or craft a recipe |
+| **Hold right click** | Mine / demolish; in inventory, right-click equipment to equip it |
+| **R** / **Q** | Rotate the selected building / pick a building under the cursor |
+| **Mouse wheel** | Zoom in the world; scroll the recipe list in inventory |
+| **Space** | Shoot |
+| **F5** / **F9** | Quick save / quick load |
+| **F11** / **Esc** | Toggle fullscreen / pause or close a panel |
 
-## Builds and releases
+🎒 In the inventory, hover over a recipe to see ingredients and crafting time.
+Click the filter to show craftable recipes; click a recipe to add it to the
+queue. The current craft can be cancelled if there is room to return its
+ingredients. Finished items wait in the queue if the inventory is full. Gears,
+copper wire and green circuits can be made by hand to help build an assembler.
+Assembler recipes can be scrolled; changing a recipe returns its buffered items
+to your inventory when there is enough space.
 
-Install build dependencies with `pip install -r requirements-build.txt`, run
-`python -m unittest discover -s tests -v`, then `pyinstaller --clean gearworks.spec`.
-The resulting `dist/Gearworks` directory must be distributed intact. The CI builds
-and smoke-tests Linux x86_64 and Windows x86_64 archives on pull requests and
-publishes both to a GitHub Release when a `v*` version tag is pushed. Create tags
-on the desired commit on main, for example `git tag v0.1.0` and
-`git push origin v0.1.0`. CI must have permission to create releases.
+## 💾 Saves, settings and assets
 
-## Inventory and crafting
+Settings and saves live in OS user directories, not in the project folder:
 
-Press **I** (or E when not interacting with a building) to open the inventory;
-I or Esc closes it. Left-click a building in the inventory to select it for
-placement, or right-click a weapon or armor to equip it. The hand-crafting
-panel shows recipes, ingredient counts and time on hover. Use the mouse wheel
-to scroll, click the filter to show only currently craftable recipes, and click
-a recipe to queue it. The queue shows progress and can cancel the current job.
-If the inventory is full, completed crafts wait for space; cancellation also
-requires enough room to return the ingredients. The queue is saved with the world.
+| OS | Settings | Saves |
+| --- | --- | --- |
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/GearworksIndustrialAge/settings.json` | `${XDG_DATA_HOME:-~/.local/share}/GearworksIndustrialAge/saves/` |
+| Windows | `%LOCALAPPDATA%\GearworksIndustrialAge\settings.json` | `%LOCALAPPDATA%\GearworksIndustrialAge\saves\` |
+| macOS | `~/Library/Application Support/GearworksIndustrialAge/settings.json` | `~/Library/Application Support/GearworksIndustrialAge/saves/` |
 
-Assembler recipe lists can be scrolled with the mouse wheel. Changing recipes
-returns buffered ingredients, completed output and ingredients from an unfinished
-cycle to the player; make room in the inventory first. Basic gears, copper wire
-and green circuits can also be crafted by hand to bootstrap the first assembler.
+Older versions wrote `settings.json` and `saves/` in the working directory. To
+keep them, **copy them manually** to the locations above; the game does not
+move or overwrite old files automatically. The bundled Fira Code fonts are
+included in builds. Sounds are optional and currently absent.
+
+## 🛠️ Development & releases
+
+```bash
+python -m pip install -r requirements-build.txt
+python -m unittest discover -s tests -v
+pyinstaller --clean gearworks.spec
+```
+
+The `dist/Gearworks/` directory is the complete build and must be distributed
+intact. GitHub Actions tests and builds Windows and Linux x86-64 on pull requests.
+Pushing a version tag such as `v0.2.0` triggers builds and a GitHub Release with
+both archives, provided the workflow has permission to create releases. A tag
+should point to the intended commit on `main`:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+## 📄 License
+
+Distributed under the [MIT License](LICENSE).

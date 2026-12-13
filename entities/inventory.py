@@ -182,6 +182,12 @@ class Inventory:
     def is_empty(self) -> bool:
         return all(slot.is_empty() for slot in self.slots)
 
+    def get_fill_percent(self) -> float:
+        """Fraction of total stack capacity occupied, from 0 to 1."""
+        if not self.slots:
+            return 0.0
+        return sum(slot.count / slot.max_stack for slot in self.slots if not slot.is_empty()) / len(self.slots)
+
     def get_all_items(self) -> dict:
         """Получить словарь {item_type: total_count}."""
         items = {}
