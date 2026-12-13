@@ -3,9 +3,11 @@ buildings/lab.py — Лаборатория 2x2.
 Потребляет научные пакеты, двигает прогресс исследования.
 """
 import math
+import random
 import pygame
 from config import Colors, Direction, ItemType, TILE_SIZE, LAB_SPEED, LAB_POWER
 from buildings.building_base import Building
+from utils import draw_progress_bar
 
 
 class Lab(Building):
@@ -13,7 +15,14 @@ class Lab(Building):
     Лаборатория 2x2. Принимает колбы, проводит исследования.
     """
 
-    ACCEPTED_PACKS = [ItemType.SCIENCE_PACK_RED, ItemType.SCIENCE_PACK_GREEN]
+    ACCEPTED_PACKS = (
+        ItemType.SCIENCE_PACK_RED,
+        ItemType.SCIENCE_PACK_GREEN,
+        ItemType.SCIENCE_PACK_BLUE,
+        ItemType.SCIENCE_PACK_GRAY,
+        ItemType.SCIENCE_PACK_PURPLE,
+        ItemType.SCIENCE_PACK_YELLOW,
+    )
 
     def __init__(self, tx=0, ty=0, rotation=Direction.NORTH):
         super().__init__(ItemType.LAB, tx, ty, rotation)
@@ -33,6 +42,13 @@ class Lab(Building):
 
         # Текущее исследование (ссылка из ResearchSystem)
         self.current_research = None
+        # Какие типы колб ещё нужны для текущего исследования
+        # (заполняется из game.py; None = использовать все из cost)
+        self._needed_pack_types = None
+
+        # Таймер потребления колб (один цикл за _consume_interval секунд)
+        self._consume_timer = 0.0
+        self._consume_interval = 1.0
 
         # Анимация
         self._glow_timer = 0.0
@@ -48,10 +64,23 @@ class Lab(Building):
         return True
 
     def set_research(self, research_data: dict):
-        """Установить текущее исследование."""
+        """Установить текущее исследование (без сброса прогресса при том же ключе)."""
+        new_key = (research_data or {}).get('key')
+        old_key = (self.current_research or {}).get('key')
         self.current_research = research_data
-        self.research_progress = 0.0
-        self.is_researching = False
+        if new_key != old_key:
+            # Новое исследование — сбрасываем локальный прогресс цикла
+            self.research_progress = 0.0
+            self._consume_timer = 0.0
+            self.is_researching = False
+            self._needed_pack_types = None
+
+    def _get_required_pack_types(self):
+        """Типы колб, которые нужно потреблять в текущем цикле."""
+        cost = (self.current_research or {}).get('cost', {})
+        if self._needed_pack_types is None:
+            return list(cost.keys())
+        return [p for p in cost.keys() if p in self._needed_pack_types]
 
     def update(self, dt, grid=None, power_grid=None):
         super().update(dt, grid, power_grid)
@@ -63,24 +92,33 @@ class Lab(Building):
 
         if self.power_satisfaction < 0.1:
             self.is_working = False
+            self.is_researching = False
             self.warning = "Нет электричества"
             return
 
         if self.current_research is None:
             self.is_working = False
+            self.is_researching = False
             self.warning = "Нет исследования"
             return
 
         # Проверяем наличие нужных колб
-        cost = self.current_research.get('cost', {})
+        required = self._get_required_pack_types()
+        if not required:
+            # Нечего потреблять
+            self.is_working = False
+            self.is_researching = False
+            return
+
         has_all = True
-        for pack_type in cost:
+        for pack_type in required:
             if self.pack_buffer.get(pack_type, 0) <= 0:
                 has_all = False
                 break
 
         if not has_all:
             self.is_working = False
+            self.is_researching = False
             self.warning = "Нет колб"
             return
 
@@ -88,32 +126,42 @@ class Lab(Building):
         self.is_working = True
         self.is_researching = True
         effective = dt * self.power_satisfaction
-        self.research_progress += self.research_speed * effective
 
-        self.work_progress = min(1.0, self.research_progress /
-                                  self.current_research.get('time', 30))
+        # Таймер цикла потребления колб
+        self._consume_timer += effective * self.research_speed
 
-        # Потребляем колбы (1 за тик, постепенно)
-        consume_rate = 0.1 * effective
-        for pack_type in cost:
-            if self.pack_buffer.get(pack_type, 0) > 0:
-                # Виртуальное потребление
-                pass
+        # Визуальный прогресс цикла (до следующего потребления)
+        self.research_progress = min(
+            1.0, self._consume_timer / max(0.01, self._consume_interval)
+        )
+        self.work_progress = self.research_progress
 
-    def consume_packs(self) -> bool:
+    def consume_packs(self, pack_types=None) -> bool:
         """
         Потребить одну порцию колб для исследования.
-        Вызывается ResearchSystem когда нужно.
+        Вызывается из game.py, когда лаборатория готова к циклу.
+        pack_types: какие типы потреблять (если None — все нужные из cost).
         Возвращает True если колбы потреблены.
         """
         if self.current_research is None:
             return False
-        cost = self.current_research.get('cost', {})
-        for pack_type, needed in cost.items():
+        if self._consume_timer < self._consume_interval:
+            return False
+
+        if pack_types is None:
+            pack_types = self._get_required_pack_types()
+        pack_types = list(pack_types)
+        if not pack_types:
+            return False
+
+        for pack_type in pack_types:
             if self.pack_buffer.get(pack_type, 0) < 1:
                 return False
-        for pack_type in cost:
+        for pack_type in pack_types:
             self.pack_buffer[pack_type] = self.pack_buffer.get(pack_type, 0) - 1
+        self._consume_timer = 0.0
+        self.research_progress = 0.0
+        self.work_progress = 0.0
         return True
 
     def render_building(self, surface, camera):
@@ -159,7 +207,6 @@ class Lab(Building):
                               flask_w - 2, liquid_h))
 
             # Пузырьки
-            import random
             if random.random() < 0.3:
                 bx = flask_x + random.randint(2, flask_w - 2)
                 by = flask_y + flask_h - random.randint(2, liquid_h)
@@ -183,7 +230,6 @@ class Lab(Building):
         if self.is_researching and sw > 12:
             bar_w = sw - 8
             bar_h = max(2, int(3 * camera.zoom))
-            from utils import draw_progress_bar
             draw_progress_bar(surface, isx + 4, isy + sh - bar_h - 3,
                               bar_w, bar_h, self.work_progress,
                               (100, 150, 255))
@@ -192,9 +238,11 @@ class Lab(Building):
         d = super().to_dict()
         d['packs'] = dict(self.pack_buffer)
         d['progress'] = round(self.research_progress, 3)
+        d['consume_timer'] = round(self._consume_timer, 3)
         return d
 
     def load_from_dict(self, data):
         super().load_from_dict(data)
         self.pack_buffer = data.get('packs', {})
         self.research_progress = data.get('progress', 0.0)
+        self._consume_timer = data.get('consume_timer', 0.0)

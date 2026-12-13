@@ -323,19 +323,16 @@ class Splitter(Building):
         else:
             targets = [self.output_right, self.output_left]
 
-        transferred = False
         for target in targets:
             if target is not None and hasattr(target, 'accept_item'):
                 if target.accept_item(item_type):
                     self.input_buffer.pop(0)
                     self._output_toggle = not self._output_toggle
-                    transferred = True
                     break
             elif target is not None and hasattr(target, 'accept_input'):
                 if target.accept_input(item_type):
                     self.input_buffer.pop(0)
                     self._output_toggle = not self._output_toggle
-                    transferred = True
                     break
 
     def _find_outputs(self, grid):
@@ -344,9 +341,6 @@ class Splitter(Building):
             return
 
         dx, dy = Direction.DELTA[self.rotation]
-        # Выход по направлению
-        front_tx = self.tx + dx * 2
-        front_ty = self.ty + dy * 2
 
         # Перпендикулярные направления
         if dx != 0:

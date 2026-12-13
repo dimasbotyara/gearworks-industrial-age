@@ -130,7 +130,6 @@ class Pumpjack(Building):
         cy = isy + sh // 2
 
         # Вышка (треугольник)
-        tower_h = max(4, sh * 2 // 3)
         tower_w = max(3, sw // 3)
         pygame.draw.polygon(surface, Colors.RUST, [
             (cx - tower_w // 2, isy + sh - 3),
@@ -520,7 +519,7 @@ class ChemicalPlant(Building):
 
         # Реакторная колба (круг)
         flask_r = max(3, min(sw, sh) // 4)
-        flask_color = FLUID_COLORS = {
+        flask_color = {
             FluidType.PETROLEUM_GAS: Colors.PETRO_GAS,
             FluidType.HEAVY_OIL: Colors.HEAVY_OIL,
         }.get(self.fluid_type, (100, 180, 140))

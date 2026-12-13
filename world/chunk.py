@@ -171,7 +171,6 @@ class Chunk:
                low_quality: bool = False,
                grid=None):
         sx, sy = camera.world_to_screen(self.world_x, self.world_y)
-        scaled_size = int(CHUNK_PIXEL_SIZE * camera.zoom)
 
         # ✅ Вычисляем правый нижний угол по координатам СЛЕДУЮЩЕГО чанка,
         # чтобы не было щелей из-за округления

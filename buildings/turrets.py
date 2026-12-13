@@ -147,6 +147,8 @@ class GunTurret(TurretBase):
             return None
         if self.ammo_buffer <= 0:
             return None
+        if self.power_satisfaction < 0.1:
+            return None
 
         self.fire_timer = self.fire_cooldown
         self.ammo_buffer -= 1
@@ -235,11 +237,19 @@ class LaserTurret(TurretBase):
 
         self._beam_timer = 0.0
         self._beam_target = None
+        self._power_spike_frames = 0
 
     def update(self, dt, grid=None, power_grid=None):
         super().update(dt, grid, power_grid)
         if not self.alive:
             return
+
+        # Сбрасываем потребление после выстрельного импульса,
+        # но даём power_grid один кадр увидеть пик.
+        if self._power_spike_frames > 0:
+            self._power_spike_frames -= 1
+        else:
+            self.power_consumption = 50.0
 
         self.warning = ""
         if self.fire_timer > 0:
@@ -269,9 +279,12 @@ class LaserTurret(TurretBase):
             return None
         if self.fire_timer > 0:
             return None
+        if self.power_satisfaction < 0.3:
+            return None
 
         # Мгновенно потребляем огромную порцию электричества
         self.power_consumption = self.shot_power_cost
+        self._power_spike_frames = 1
         self.fire_timer = self.fire_cooldown * (2.0 - self.power_satisfaction)
         self._beam_timer = 0.15
         self._beam_target = (self.target.x, self.target.y)
@@ -326,18 +339,19 @@ class LaserTurret(TurretBase):
             tx_s, ty_s = camera.world_to_screen(
                 self._beam_target[0], self._beam_target[1]
             )
-            # Луч с свечением
+            # Луч
             pygame.draw.line(surface, Colors.LASER_BEAM,
                              (cx_s, cy_s), (int(tx_s), int(ty_s)),
                              max(1, int(2 * camera.zoom)))
-            # Свечение
-            glow_surf = pygame.Surface((abs(int(tx_s) - cx_s) + 20,
-                                        abs(int(ty_s) - cy_s) + 20),
-                                       pygame.SRCALPHA)
-            # Упрощённое свечение — круг на цели
+            # Свечение на цели (через SRCALPHA-поверхность для прозрачности)
             target_r = max(3, int(8 * camera.zoom))
-            pygame.draw.circle(surface, (*Colors.LASER_BEAM, 150),
-                               (int(tx_s), int(ty_s)), target_r)
+            glow_size = target_r * 2 + 4
+            glow_surf = pygame.Surface((glow_size, glow_size), pygame.SRCALPHA)
+            pygame.draw.circle(glow_surf, (*Colors.LASER_BEAM, 120),
+                               (glow_size // 2, glow_size // 2), target_r)
+            surface.blit(glow_surf,
+                         (int(tx_s) - glow_size // 2,
+                          int(ty_s) - glow_size // 2))
 
         # Рамка
         pygame.draw.rect(surface, (200, 60, 60), (isx, isy, sw, sh),
