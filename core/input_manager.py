@@ -92,6 +92,7 @@ class InputManager:
         self.mouse_right_pressed = False
         self.mouse_left_released = False
         self.mouse_right_released = False
+        self.mouse_wheel = 0
         self.actions.clear()
 
         for event in events:
@@ -106,6 +107,7 @@ class InputManager:
             elif event.type == pygame.MOUSEMOTION:
                 self.mouse_screen = event.pos
             elif event.type == pygame.MOUSEWHEEL:
+                self.mouse_wheel += event.y
                 if camera:
                     camera.handle_zoom(event)
             elif event.type == pygame.TEXTINPUT:
@@ -200,6 +202,8 @@ class InputManager:
             self.keys['right'] = False
 
     def _handle_mouse_down(self, event):
+        if hasattr(event, 'pos'):
+            self.mouse_screen = event.pos
         if event.button == 1:
             self.mouse_left = True
             self.mouse_left_pressed = True

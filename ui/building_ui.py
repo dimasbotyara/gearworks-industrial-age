@@ -22,10 +22,14 @@ class BuildingUI:
 
         self.target_building = None
         self.visible = False
+        self.recipe_scroll = 0
+        self.recipe_error = False
 
     def open(self, building):
         self.target_building = building
         self.visible = True
+        self.recipe_scroll = 0
+        self.recipe_error = False
 
     def close(self):
         self.target_building = None
@@ -39,6 +43,10 @@ class BuildingUI:
             self.close()
             return
 
+        if isinstance(self.target_building, Assembler):
+            recipes = self._assembler_recipes()
+            self.recipe_scroll = max(0, min(self.recipe_scroll - getattr(inp, 'mouse_wheel', 0),
+                                            max(0, len(recipes) - 10)))
         if inp.mouse_left_pressed:
             mx, my = inp.mouse_screen
             self._handle_click(mx, my)
@@ -48,21 +56,13 @@ class BuildingUI:
         if building is None:
             return
 
-        # Выбор рецепта для сборщика
+        # Use the same visible rows for drawing and hit testing.
         if isinstance(building, Assembler):
-            sw = self.game.screen.get_width()
-            panel_x = sw // 2 - 150
-            panel_y = 100
-            row_h = 30
-
-            assembler_recipes = [
-                k for k, v in RECIPES.items()
-                if v.get('building') == 'assembler'
-            ]
-            for i, item_type in enumerate(assembler_recipes):
-                ry = panel_y + 40 + i * row_h
-                if panel_x <= mx < panel_x + 300 and ry <= my < ry + row_h:
-                    building.set_recipe(item_type)
+            panel_x = self.game.screen.get_width() // 2 - 150
+            for row, item_type in enumerate(self._assembler_recipes()[self.recipe_scroll:self.recipe_scroll + 10]):
+                rect = pygame.Rect(panel_x + 5, 160 + row * 30, 290, 28)
+                if rect.collidepoint(mx, my):
+                    self.recipe_error = not building.change_recipe(item_type, self.game.player.inventory)
                     break
 
         # Фильтр для манипулятора
@@ -78,7 +78,7 @@ class BuildingUI:
             ]
             row_h = 28
             for i, item_type in enumerate(common_items):
-                ry = panel_y + 30 + i * row_h
+                ry = panel_y + 50 + i * row_h
                 if panel_x <= mx < panel_x + 200 and ry <= my < ry + row_h:
                     building.set_filter(item_type)
                     break
@@ -122,24 +122,22 @@ class BuildingUI:
                       panel_x + 10, panel_y + 35,
                       self.font, Colors.YELLOW_WARN)
 
-        # Список рецептов
-        assembler_recipes = [
-            k for k, v in RECIPES.items()
-            if v.get('building') == 'assembler'
-        ]
-        row_h = 30
-        for i, item_type in enumerate(assembler_recipes[:12]):
-            ry = panel_y + 60 + i * row_h
-            name = get_item_name(item_type)
-
+        recipes = self._assembler_recipes()
+        for row, item_type in enumerate(recipes[self.recipe_scroll:self.recipe_scroll + 10]):
+            ry = panel_y + 60 + row * 30
             bg = Colors.UI_SLOT_FILLED if item_type == building.selected_recipe else Colors.UI_SLOT_EMPTY
-            pygame.draw.rect(surface, bg,
-                             (panel_x + 5, ry, panel_w - 10, row_h - 2))
-
-            icon = get_item_icon(item_type, 20)
-            surface.blit(icon, (panel_x + 8, ry + 3))
-            draw_text(surface, name, panel_x + 34, ry + 6,
+            pygame.draw.rect(surface, bg, (panel_x + 5, ry, panel_w - 10, 28))
+            surface.blit(get_item_icon(item_type, 20), (panel_x + 8, ry + 3))
+            draw_text(surface, get_item_name(item_type), panel_x + 34, ry + 6,
                       self.font_small, Colors.UI_TEXT)
+        label = ("Нет места для возврата предметов" if self.recipe_error else
+                 f"Колесо: прокрутка  {self.recipe_scroll + 1}–{min(self.recipe_scroll + 10, len(recipes))}/{len(recipes)}")
+        draw_text(surface, label, panel_x + 8, panel_y + 370, self.font_small, Colors.YELLOW_WARN)
+
+    @staticmethod
+    def _assembler_recipes():
+        return [key for key, recipe in RECIPES.items()
+                if recipe.get('building') in ('assembler', 'hand', None)]
 
     def _render_filter_ui(self, surface, building, sw, sh):
         panel_x = sw // 2 - 100

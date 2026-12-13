@@ -50,6 +50,12 @@ class Assembler(Building):
         if recipe.get('building') not in ('assembler', 'hand', None):
             return False
 
+        if self.selected_recipe == item_type:
+            return True
+        # Changing recipes must not silently discard buffered or in-progress items.
+        if self._is_crafting or any(self.input_buffer.values()) or self.output_buffer:
+            return False
+
         self.selected_recipe = item_type
         self.recipe_data = recipe
         self.craft_time = recipe.get('time', ASSEMBLER_SPEED)
@@ -58,6 +64,27 @@ class Assembler(Building):
         self.input_buffer.clear()
         self.output_buffer.clear()
         return True
+
+    def change_recipe(self, item_type, inventory):
+        """Return buffered/in-progress items to the player before changing recipes."""
+        recipe = RECIPES.get(item_type)
+        if not recipe or recipe.get('building') not in ('assembler', 'hand', None):
+            return False
+        if self.selected_recipe == item_type:
+            return True
+        from collections import Counter
+        returned = Counter({item: count for item, count in self.input_buffer.items() if count > 0})
+        returned.update(self.output_buffer)
+        if self._is_crafting and self.recipe_data:
+            returned.update(self.recipe_data['ingredients'])
+        if not inventory.can_fit_items(returned):
+            return False
+        for item, count in returned.items():
+            inventory.add_item(item, count)
+        self.input_buffer.clear()
+        self.output_buffer.clear()
+        self._is_crafting = False
+        return self.set_recipe(item_type)
 
     def accept_input(self, item_type: str) -> bool:
         """Принять ингредиент."""

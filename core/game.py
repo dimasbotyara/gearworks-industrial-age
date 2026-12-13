@@ -223,7 +223,7 @@ class Game:
     # ================================================================
     def handle_events(self, events) -> bool:
         """Обработка событий. Возвращает False для выхода."""
-        self.input.update(events, self.camera if self.state == GameState.PLAYING else None)
+        self.input.update(events, self.camera if self.state == GameState.PLAYING and not (self._building_ui and self._building_ui.visible) else None)
 
         # Переключение полноэкранного режима
         if self.input.is_action('fullscreen'):
@@ -279,6 +279,14 @@ class Game:
                 self.building_ui.close()
             else:
                 self.state = GameState.PAUSED
+
+        # A building panel is modal: clicks and the wheel belong to the panel,
+        # not construction, mining, or camera zoom underneath it.
+        if self.building_ui.visible:
+            self.building_ui.handle_input(inp)
+            return
+        if inp.is_action('escape'):
+            return
 
         # Инвентарь (I) или взаимодействие (E)
         if inp.is_action('inventory'):
@@ -342,8 +350,6 @@ class Game:
             self.last_built_tile = None
 
         # ЛКМ — клик по UI здания
-        if inp.mouse_left_pressed and self.building_ui.visible:
-            self.building_ui.handle_input(inp)
 
         # ПКМ — снос / ручная добыча
         if inp.mouse_right:

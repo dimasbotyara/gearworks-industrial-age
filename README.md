@@ -42,3 +42,19 @@ and smoke-tests Linux x86_64 and Windows x86_64 archives on pull requests and
 publishes both to a GitHub Release when a `v*` version tag is pushed. Create tags
 on the desired commit on main, for example `git tag v0.1.0` and
 `git push origin v0.1.0`. CI must have permission to create releases.
+
+## Inventory and crafting
+
+Press **I** (or E when not interacting with a building) to open the inventory;
+I or Esc closes it. Left-click a building in the inventory to select it for
+placement, or right-click a weapon or armor to equip it. The hand-crafting
+panel shows recipes, ingredient counts and time on hover. Use the mouse wheel
+to scroll, click the filter to show only currently craftable recipes, and click
+a recipe to queue it. The queue shows progress and can cancel the current job.
+If the inventory is full, completed crafts wait for space; cancellation also
+requires enough room to return the ingredients. The queue is saved with the world.
+
+Assembler recipe lists can be scrolled with the mouse wheel. Changing recipes
+returns buffered ingredients, completed output and ingredients from an unfinished
+cycle to the player; make room in the inventory first. Basic gears, copper wire
+and green circuits can also be crafted by hand to bootstrap the first assembler.

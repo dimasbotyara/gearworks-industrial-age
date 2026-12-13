@@ -491,18 +491,21 @@ RECIPES = {
 
     # ---- Базовые промежуточные (сборщик) ----
     ItemType.COPPER_WIRE: {
+        "hand_craftable": True,
         "ingredients": {ItemType.COPPER_PLATE: 1},
         "result_count": 2,
         "time": 0.5,
         "building": "assembler",
     },
     ItemType.IRON_GEAR: {
+        "hand_craftable": True,
         "ingredients": {ItemType.IRON_PLATE: 2},
         "result_count": 1,
         "time": 0.5,
         "building": "assembler",
     },
     ItemType.CIRCUIT_GREEN: {
+        "hand_craftable": True,
         "ingredients": {ItemType.IRON_PLATE: 1, ItemType.COPPER_WIRE: 3},
         "result_count": 1,
         "time": 0.5,

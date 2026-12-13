@@ -30,7 +30,7 @@ class CraftingSystem:
 
             # Фильтр по типу здания
             if building_type == "hand":
-                if recipe_building not in ('hand', None):
+                if recipe_building not in ('hand', None) and not recipe.get('hand_craftable', False):
                     continue
             else:
                 if recipe_building != building_type:
@@ -39,7 +39,7 @@ class CraftingSystem:
             # Проверяем, разблокирован ли рецепт
             if self.research and not self.research.is_unlocked(item_type):
                 # Стартовые рецепты всегда доступны
-                if recipe_building != 'hand':
+                if building_type != 'hand':
                     continue
 
             # Есть ли ингредиенты
@@ -62,7 +62,7 @@ class CraftingSystem:
         recipe = RECIPES.get(item_type)
         if recipe is None:
             return False
-        if recipe.get('building') not in ('hand', None):
+        if recipe.get('building') not in ('hand', None) and not recipe.get('hand_craftable', False):
             return False
 
         # Проверяем ингредиенты
@@ -107,7 +107,11 @@ class CraftingSystem:
             # Готово!
             item_type = self.current_craft['item_type']
             count = self.current_craft['count']
-            overflow = inventory.add_item(item_type, count)
+            # Keep the completed craft queued until the whole result fits.
+            if not inventory.can_fit_items({item_type: count}):
+                self.current_craft['progress'] = self.current_craft['time']
+                return
+            inventory.add_item(item_type, count)
 
             self.craft_queue.pop(0)
             self._start_next()
@@ -119,11 +123,34 @@ class CraftingSystem:
 
         item_type = self.current_craft['item_type']
         recipe = RECIPES.get(item_type)
-        if recipe:
-            for ing_type, ing_count in recipe['ingredients'].items():
-                inventory.add_item(ing_type, ing_count)
+        if not recipe or not inventory.can_fit_items(recipe['ingredients']):
+            return False
+        for ing_type, ing_count in recipe['ingredients'].items():
+            inventory.add_item(ing_type, ing_count)
 
         self.craft_queue.pop(0)
+        self._start_next()
+        return True
+
+    def to_dict(self):
+        return [dict(craft) for craft in self.craft_queue]
+
+    def load_from_dict(self, data):
+        self.craft_queue = []
+        if isinstance(data, list):
+            for craft in data:
+                if not isinstance(craft, dict):
+                    continue
+                item = craft.get('item_type')
+                recipe = RECIPES.get(item)
+                if not recipe or (recipe.get('building') not in ('hand', None) and not recipe.get('hand_craftable', False)):
+                    continue
+                progress = craft.get('progress', 0)
+                if not isinstance(progress, (int, float)):
+                    progress = 0
+                duration = recipe.get('time', 1.0)
+                self.craft_queue.append({'item_type': item, 'progress': max(0, min(progress, duration)),
+                                         'time': duration, 'count': recipe.get('result_count', 1)})
         self._start_next()
 
     def get_queue_length(self) -> int:
