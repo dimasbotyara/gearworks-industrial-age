@@ -29,8 +29,8 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 | ![Main menu in Russian](docs/screenshots/menu.png) | ![Inventory and recipe list in Russian](docs/screenshots/inventory.png) |
 | **Settings** | **Assembler recipes** |
 | ![Settings screen](docs/screenshots/settings.png) | ![Assembler recipe selection](docs/screenshots/assembler.png) |
-| **Crafting queue** | |
-| ![Crafting queue in progress](docs/screenshots/crafting-queue.png) | |
+| **Crafting queue** | **Language selection** |
+| ![Crafting queue in progress](docs/screenshots/crafting-queue.png) | ![Language selection screen](docs/screenshots/language-select.png) |
 
 These are captures from the game in Russian. The factory layout in the first
 image was arranged for illustration; it is not a claim that the displayed
@@ -124,8 +124,8 @@ python tools/capture_screenshots.py
 
 This uses the actual game renderer with a dummy video and audio driver, without
 opening a window or reading/writing your user settings or saves. It generates a
-seeded world and a staged layout and renders six scenes at 1280×720: `menu`,
-`settings`, `gameplay`, `inventory`, `crafting-queue` and `assembler`. Existing
+seeded world and a staged layout and renders seven scenes at 1280×720: `menu`,
+`settings`, `language-select`, `gameplay`, `inventory`, `crafting-queue` and `assembler`. Existing
 files with those names in `docs/screenshots/` are **overwritten**. World scenes
 may take a little time to generate. To choose scenes, language, seed or a
 separate output folder:
