@@ -4,9 +4,11 @@ save/settings.py — Менеджер настроек и ника. Хранит
 import json
 import os
 from config import DEFAULT_SETTINGS
+from paths import settings_path
+from pathlib import Path
 import pygame
 
-SETTINGS_FILE = "settings.json"
+SETTINGS_FILE = settings_path()
 
 def detect_screen_resolution():
     """Определить нативное разрешение монитора."""
@@ -70,6 +72,7 @@ class SettingsManager:
     def save(self, settings: dict):
         """Сохранить настройки в файл."""
         try:
+            Path(self.filepath).parent.mkdir(parents=True, exist_ok=True)
             with open(self.filepath, 'w', encoding='utf-8') as f:
                 json.dump(settings, f, indent=2, ensure_ascii=False)
         except IOError as e:

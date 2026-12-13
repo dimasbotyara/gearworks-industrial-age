@@ -1,0 +1,66 @@
+name: Build and release
+on:
+  push:
+    tags: ['v[0-9]*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-build.txt
+      - run: python -m unittest discover -s tests -v
+      - run: pyinstaller --noconfirm --clean gearworks.spec
+      - name: Smoke test packaged application outside repository
+        shell: bash
+        run: |
+          executable="$GITHUB_WORKSPACE/dist/Gearworks/Gearworks"
+          if [[ "$RUNNER_OS" == Windows ]]; then executable="$executable.exe"; fi
+          cd "$RUNNER_TEMP"
+          "$executable" --smoke-test
+      - name: Archive
+        shell: bash
+        run: |
+          cd dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a "../Gearworks-${{ matrix.platform }}.zip" Gearworks
+          else
+            tar -czf "../Gearworks-${{ matrix.platform }}.tar.gz" Gearworks
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gearworks-${{ matrix.platform }}
+          path: Gearworks-${{ matrix.platform }}.*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*
+          fail_on_unmatched_files: true

@@ -5,6 +5,7 @@ core/sound_manager.py — Менеджер звуков. Загрузка, во�
 import os
 import pygame
 from config import SOUND_PATHS
+from paths import resource_path
 
 
 class SoundManager:
@@ -27,6 +28,7 @@ class SoundManager:
     def _load_all(self):
         """Загрузить все звуки из SOUND_PATHS."""
         for name, path in SOUND_PATHS.items():
+            path = resource_path(path)
             if os.path.exists(path):
                 try:
                     self.sounds[name] = pygame.mixer.Sound(path)
@@ -82,8 +84,8 @@ class SoundManager:
 
     def play_music(self, name: str):
         """Запустить музыку через pygame.mixer.music."""
-        path = SOUND_PATHS.get(name, "")
-        if os.path.exists(path):
+        relative_path = SOUND_PATHS.get(name)
+        if relative_path and (path := resource_path(relative_path)).is_file():
             try:
                 pygame.mixer.music.load(path)
                 pygame.mixer.music.play(loops=-1)

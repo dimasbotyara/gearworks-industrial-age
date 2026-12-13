@@ -2,6 +2,7 @@
 main.py — Точка входа в игру. Инициализация Pygame, запуск Game.
 """
 import sys
+import os
 import pygame
 from config import SCREEN_WIDTH, SCREEN_HEIGHT, FPS_TARGET, WINDOW_TITLE, DEFAULT_SETTINGS
 from save.settings import SettingsManager
@@ -86,4 +87,18 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--smoke-test"]:
+        # Exercise imports and bundled fonts without requiring a display or audio device.
+        from core.game import Game
+        from utils import FONT_PATHS
+        import msgpack
+        import websockets
+        for path in FONT_PATHS.values():
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+        pygame.font.init()
+        for path in FONT_PATHS.values():
+            pygame.font.Font(path, 12)
+        print("Smoke test passed")
+    else:
+        main()
