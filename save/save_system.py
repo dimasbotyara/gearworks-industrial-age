@@ -4,9 +4,10 @@ save/save_system.py — Сохранение/загрузка мира в JSON.
 import json
 import os
 import time
+from paths import saves_path
 
 
-SAVE_DIR = "saves"
+SAVE_DIR = saves_path()
 
 
 class SaveSystem:

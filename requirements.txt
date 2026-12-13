@@ -1,4 +1,4 @@
-pygame-ce
-noise
-websockets
-msgpack
+pygame-ce>=2.5,<3
+websockets>=12,<16
+msgpack>=1,<2
+platformdirs>=4,<5
