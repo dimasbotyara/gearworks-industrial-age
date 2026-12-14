@@ -16,14 +16,18 @@ class BuildingUI:
 
     def __init__(self, game):
         self.game = game
-        self.font = create_font(14)
-        self.font_small = create_font(11)
-        self.font_title = create_font(16, bold=True)
+        self.refresh_fonts()
 
         self.target_building = None
         self.visible = False
         self.recipe_scroll = 0
         self.recipe_error = False
+
+    def refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font = create_font(14)
+        self.font_small = create_font(11)
+        self.font_title = create_font(16, bold=True)
 
     def open(self, building):
         self.target_building = building

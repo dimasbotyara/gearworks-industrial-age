@@ -14,9 +14,7 @@ class HUD:
 
     def __init__(self, game):
         self.game = game
-        self.font = create_font(14)
-        self.font_small = create_font(11)
-        self.font_large = create_font(20, bold=True)
+        self.refresh_fonts()
 
         # Панель быстрого доступа
         self.hotbar_items = [
@@ -30,6 +28,12 @@ class HUD:
         self.selected_hotbar = -1
 
         self.hotbar_slot_size = scale_ui(40)
+
+    def refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font = create_font(14)
+        self.font_small = create_font(11)
+        self.font_large = create_font(20, bold=True)
 
     def render(self, surface: pygame.Surface):
         sw, sh = surface.get_size()

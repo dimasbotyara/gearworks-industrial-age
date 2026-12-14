@@ -4,8 +4,8 @@ core/game.py — Главный игровой цикл, управление с
 """
 import pygame
 from config import (
-    SCREEN_WIDTH, SCREEN_HEIGHT, TILE_SIZE, Direction, ItemType,
-    BUILDING_SIZES, Colors
+    TILE_SIZE, Direction, ItemType,
+    BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE
 )
 from core.camera import Camera
 from core.input_manager import InputManager
@@ -40,7 +40,7 @@ from buildings.walls import Wall
 from buildings.turrets import GunTurret, LaserTurret, FlameTurret
 from buildings.rails import Rail, TrainStation
 from buildings.rocket_silo import RocketSilo
-from utils import draw_text, create_font
+from utils import draw_text, create_font, draw_progress_bar, scale_ui, distance_tile
 
 
 class GameState:
@@ -161,6 +161,14 @@ class Game:
         self.last_built_tile = None
         self.last_demolished_tile = None
 
+        # Состояние медленного сноса зданий (добыча зданий)
+        self._demolish_target = None
+        self._demolish_progress = 0.0
+        self._demolish_total = 0.0
+
+        # Последний размер окна до перехода в полный экран
+        self._windowed_size = (screen.get_width(), screen.get_height())
+
         # Таймеры обновлений
         self._building_update_timer = 0.0
         self._building_update_interval = 0.1
@@ -220,6 +228,62 @@ class Game:
         return self._world_renderer
 
     # ================================================================
+    # ДИСПЛЕЙ / ШРИФТЫ
+    # ================================================================
+    def _apply_display_mode(self):
+        """
+        Пересоздать дисплей согласно настройкам.
+        Полный экран — всегда нативное разрешение монитора, чтобы
+        интерфейс не «ехал» и масштабировался корректно.
+        """
+        import config as config_module
+
+        if self.settings.get('fullscreen', False):
+            try:
+                w, h = pygame.display.get_desktop_sizes()[0]
+            except Exception:
+                w, h = self._windowed_size
+            flags = pygame.FULLSCREEN
+        else:
+            w, h = self._windowed_size
+            flags = pygame.RESIZABLE
+
+        self.screen = pygame.display.set_mode(
+            (w, h), flags,
+            vsync=1 if self.settings.get('vsync', True) else 0,
+        )
+
+        sw, sh = self.screen.get_size()
+        config_module.UI_SCALE = config_module.calculate_ui_scale(sw, sh)
+        from utils import _font_cache
+        _font_cache.clear()
+        self._refresh_fonts()
+        self.camera.on_resize(sw, sh)
+
+        self.settings['screen_width'] = sw
+        self.settings['screen_height'] = sh
+        self.settings_manager.save(self.settings)
+
+    def _refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font_large = create_font(32, bold=True)
+        self.font_medium = create_font(20)
+        self.font_small = create_font(14)
+        self.font_tiny = create_font(11)
+        for ui in (self._hud, self._inventory_ui, self._building_ui,
+                   self._minimap, self._chat):
+            refresh = getattr(ui, 'refresh_fonts', None)
+            if callable(refresh):
+                refresh()
+        if self._menu is not None:
+            self._menu.refresh_fonts()
+        if self._world_renderer is not None:
+            refresh = getattr(self._world_renderer.building_renderer,
+                              'refresh_fonts', None)
+            if callable(refresh):
+                refresh()
+
+    # ================================================================
     # ОБРАБОТКА СОБЫТИЙ
     # ================================================================
     def handle_events(self, events) -> bool:
@@ -228,14 +292,10 @@ class Game:
 
         # Переключение полноэкранного режима
         if self.input.is_action('fullscreen'):
+            if not self.settings.get('fullscreen', False):
+                self._windowed_size = self.screen.get_size()
             self.settings['fullscreen'] = not self.settings.get('fullscreen', False)
-            flags = pygame.SCALED | pygame.RESIZABLE
-            if self.settings['fullscreen']:
-                flags |= pygame.FULLSCREEN
-            self.screen = pygame.display.set_mode(
-                (SCREEN_WIDTH, SCREEN_HEIGHT), flags
-            )
-            self.camera.on_resize(self.screen.get_width(), self.screen.get_height())
+            self._apply_display_mode()
 
         # Обработка по состояниям
         if self.state == GameState.MENU:
@@ -361,15 +421,20 @@ class Game:
         else:
             self.last_built_tile = None
 
-        # ЛКМ — клик по UI здания
+        # ПКМ в режиме строительства — отмена выбора здания
+        if inp.build_item and inp.mouse_right_pressed:
+            inp.cancel_building()
+            self.sound.play('ui_click')
+            return
 
-        # ПКМ — снос / ручная добыча
+        # ПКМ — снос (с добычей) / ручная добыча
         if inp.mouse_right:
             is_drag = not inp.mouse_right_pressed
             self._handle_right_click(is_drag=is_drag)
         else:
             if getattr(self, 'player', None) and getattr(self.player, 'mining_target', None):
                 self.player.stop_mining()
+            self._cancel_demolish()
             self.last_demolished_tile = None
 
         # Tab — переключение дебага
@@ -477,6 +542,12 @@ class Game:
                 self.sound.play('ui_error')
             return
 
+        # Проверяем дистанцию до игрока (строить бесконечно далеко нельзя)
+        if not self._in_build_range(tx, ty, item_type, rotation):
+            if not is_drag:
+                self.sound.play('ui_error')
+            return
+
         # Проверяем возможность установки
         can, reason = self.grid.can_place_building(tx, ty, item_type, rotation)
         if not can:
@@ -519,45 +590,37 @@ class Game:
                 self.network_client.send_build(item_type, tx, ty, rotation)
 
     def _handle_right_click(self, is_drag=False):
-        """ПКМ — снос или добыча."""
+        """ПКМ — снос здания (с добычей) или ручная добыча ресурсов."""
         tx, ty = self.input.mouse_tile
 
         # Защита от спама при перетаскивании (снос)
         if getattr(self, 'last_demolished_tile', None) == (tx, ty):
             return
 
-        # Попытка сноса здания
+        # Попытка сноса здания (занимает время — как добыча руды)
         building = self.grid.get_building_at(tx, ty)
         if building:
             if self.player.mining_target:
                 self.player.stop_mining()
-                
-            removed = self.grid.remove_building(tx, ty)
-            if removed:
-                self.last_demolished_tile = (tx, ty)
-                # Возвращаем предмет в инвентарь
-                self.player.inventory.add_item(removed.item_type, 1)
-                self.sound.play('build_demolish')
+            if self._demolish_target is not building:
+                if not self._in_build_range(building.tx, building.ty,
+                                            building.item_type,
+                                            building.rotation):
+                    if not is_drag:
+                        self.sound.play('ui_error')
+                    return
+                self._start_demolish(building)
+            self.last_demolished_tile = (tx, ty)
+            return
 
-                # Убираем из подсистем
-                self.pollution.unregister_source(removed)
+        self._cancel_demolish()
 
-                if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)):
-                    self.power_grid.remove_pole(removed)
-                if isinstance(removed, Pipe):
-                    self.fluid_system.mark_dirty()
-                if removed is self.rocket_silo:
-                    self.rocket_silo = None
-
-                self._invalidate_neighbors(tx, ty)
-
-                # Закрываем UI здания если оно было открыто
-                if self.building_ui.target_building is removed:
-                    self.building_ui.close()
-
-                # Синхронизация
-                if self.network_client:
-                    self.network_client.send_demolish(tx, ty)
+        # Рубка дерева (дерево приоритетнее тайла под ним)
+        wx, wy = self.input.mouse_world
+        tree = self.tree_manager.get_tree_at(wx, wy, 24)
+        if tree:
+            if not is_drag or self.player.mining_target != tree:
+                self.player.start_mining(tree)
             return
 
         # Ручная добыча ресурса с тайла
@@ -568,13 +631,83 @@ class Game:
         else:
             if self.player.mining_target:
                 self.player.stop_mining()
+
+    def _in_build_range(self, tx, ty, item_type=None, rotation=0) -> bool:
+        """Дистанция от игрока до ближайшего тайла здания <= PLAYER_BUILD_RANGE."""
+        ptx, pty = self.player.get_tile_pos()
+        w, h = BUILDING_SIZES.get(item_type, (1, 1)) if item_type else (1, 1)
+        if rotation in (Direction.EAST, Direction.WEST):
+            w, h = h, w
+        # Ближайший тайл здания к игроку
+        nx = max(tx, min(ptx, tx + w - 1))
+        ny = max(ty, min(pty, ty + h - 1))
+        return distance_tile(ptx, pty, nx, ny) <= PLAYER_BUILD_RANGE
+
+    def _start_demolish(self, building):
+        """Начать медленный снос здания (добычу)."""
+        self._demolish_target = building
+        self._demolish_progress = 0.0
+        self._demolish_total = BUILDING_MINE_TIMES.get(building.item_type, 1.0)
+
+    def _cancel_demolish(self):
+        """Отменить текущий снос."""
+        self._demolish_target = None
+        self._demolish_progress = 0.0
+        self._demolish_total = 0.0
+
+    def _update_demolish(self, dt):
+        """Прогресс сноса здания, пока зажата ПКМ."""
+        building = self._demolish_target
+        if building is None:
+            return
+        if not self.input.mouse_right:
+            self._cancel_demolish()
+            return
+        if not building.alive or self.grid.get_building_at(
+                building.tx, building.ty) is not building:
+            self._cancel_demolish()
+            return
+        if not self._in_build_range(building.tx, building.ty,
+                                    building.item_type, building.rotation):
+            self._cancel_demolish()
             return
 
-        # Рубка дерева
-        wx, wy = self.input.mouse_world
-        tree = self.tree_manager.get_tree_at(wx, wy, 24)
-        if tree:
-            self.player.start_mining(tree)
+        self._demolish_progress += dt
+        if self._demolish_progress >= self._demolish_total:
+            self._finish_demolish(building)
+
+    def _finish_demolish(self, building):
+        """Завершить снос: убрать здание и вернуть предмет игроку."""
+        tx, ty = building.tx, building.ty
+        removed = self.grid.remove_building(tx, ty)
+        self._cancel_demolish()
+        self.last_demolished_tile = None
+        if not removed:
+            return
+
+        # Возвращаем предмет в инвентарь
+        self.player.inventory.add_item(removed.item_type, 1)
+        self.sound.play('build_demolish')
+
+        # Убираем из подсистем
+        self.pollution.unregister_source(removed)
+
+        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)):
+            self.power_grid.remove_pole(removed)
+        if isinstance(removed, Pipe):
+            self.fluid_system.mark_dirty()
+        if removed is self.rocket_silo:
+            self.rocket_silo = None
+
+        self._invalidate_neighbors(tx, ty)
+
+        # Закрываем UI здания если оно было открыто
+        if self.building_ui.target_building is removed:
+            self.building_ui.close()
+
+        # Синхронизация
+        if self.network_client:
+            self.network_client.send_demolish(tx, ty)
 
     def _invalidate_neighbors(self, tx, ty):
         """Сбросить кэши соседних зданий после постройки/сноса."""
@@ -642,6 +775,9 @@ class Game:
                 self._inventory_ui = None
                 self._building_ui = None
                 self._minimap = None
+                self._cancel_demolish()
+                self.last_built_tile = None
+                self.last_demolished_tile = None
 
                 self.camera.snap_to(spawn[0], spawn[1])
 
@@ -703,6 +839,9 @@ class Game:
         self._inventory_ui = None
         self._building_ui = None
         self._minimap = None
+        self._cancel_demolish()
+        self.last_built_tile = None
+        self.last_demolished_tile = None
 
         self.camera.snap_to(spawn[0], spawn[1])
 
@@ -724,6 +863,9 @@ class Game:
             self._inventory_ui = None
             self._building_ui = None
             self._minimap = None
+            self._cancel_demolish()
+            self.last_built_tile = None
+            self.last_demolished_tile = None
             self.state = GameState.PLAYING
         else:
             print(f"[Game] Не удалось загрузить: {filename}")
@@ -812,6 +954,9 @@ class Game:
         self.player.update(
             dt, self.input.keys, self.input.mouse_world, self.grid
         )
+
+        # Медленный снос зданий (добыча зданий)
+        self._update_demolish(dt)
 
         # Камера
         if self.player.in_vehicle:
@@ -1072,9 +1217,46 @@ class Game:
         """Отрисовка игрового мира через WorldRenderer."""
         self.world_renderer.render(self.screen, self.camera)
 
+        # Полоски прогресса добычи/сноса
+        self._render_mining_overlays()
+
         # Удалённые игроки (мультиплеер)
         if self.network_client and self.network_client.connected:
             self.network_client.render_remote_players(self.screen, self.camera)
+
+    def _render_mining_overlays(self):
+        """Полоски прогресса: снос зданий и ручная добыча (руды/деревья)."""
+        # Снос здания
+        b = self._demolish_target
+        if b is not None and self._demolish_total > 0:
+            cx, cy = b.get_center_world()
+            self._draw_mine_bar(
+                cx, cy - b.get_size()[1] * TILE_SIZE * 0.5 - 14,
+                self._demolish_progress / self._demolish_total,
+                Colors.ORANGE_GLOW
+            )
+
+        # Ручная добыча ресурса или дерева
+        target = self.player.mining_target
+        if target is not None and self.player.mining_total > 0:
+            if hasattr(target, 'wx'):
+                cx, cy = target.wx, target.wy - 30
+            else:
+                cx = target.tx * TILE_SIZE + TILE_SIZE // 2
+                cy = target.ty * TILE_SIZE - 8
+            self._draw_mine_bar(
+                cx, cy,
+                self.player.mining_progress / self.player.mining_total,
+                Colors.UI_HIGHLIGHT
+            )
+
+    def _draw_mine_bar(self, wx, wy, frac, color):
+        sx, sy = self.camera.world_to_screen(wx, wy)
+        w = max(30, scale_ui(64))
+        h = max(3, scale_ui(6))
+        x = int(sx - w / 2)
+        y = int(sy)
+        draw_progress_bar(self.screen, x, y, w, h, frac, color)
 
     def _render_pause(self):
         """Экран паузы."""

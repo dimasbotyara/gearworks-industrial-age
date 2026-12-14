@@ -37,15 +37,19 @@ TEXT = {
 class InventoryUI:
     def __init__(self, game):
         self.game = game
-        self.font = create_font(14)
-        self.font_small = create_font(12)
-        self.font_title = create_font(18, bold=True)
+        self.refresh_fonts()
         self.recipe_scroll = 0
         self.only_craftable = False
         self.selected_slot = -1
         self.hovered_slot = -1
         self.hovered_recipe = -1
         self.message = ''
+
+    def refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font = create_font(14)
+        self.font_small = create_font(12)
+        self.font_title = create_font(18, bold=True)
 
     def text(self, key):
         return TEXT.get(self.game.settings.get('language', 'en'), TEXT['en'])[key]

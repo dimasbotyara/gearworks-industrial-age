@@ -81,16 +81,27 @@ class Camera:
         else:
             self.y = clamp(self.y, min_y, max_y)
 
+    def _pixel_snap(self):
+        """
+        Смещение камеры, привязанное к целым пикселям.
+        Все слои (тайлы, деревья, здания, юниты) используют один и тот же
+        снап, поэтому объекты двигаются синхронно и не «трясутся» при
+        движении (особенно по диагонали).
+        """
+        return round(self.x * self.zoom), round(self.y * self.zoom)
+
     def world_to_screen(self, wx, wy):
-        """Мировые координаты -> экранные."""
-        sx = (wx - self.x) * self.zoom + self.screen_w / 2
-        sy = (wy - self.y) * self.zoom + self.screen_h / 2
+        """Мировые координаты -> экранные (пиксельно-стабильные)."""
+        ox, oy = self._pixel_snap()
+        sx = wx * self.zoom - ox + self.screen_w / 2
+        sy = wy * self.zoom - oy + self.screen_h / 2
         return sx, sy
 
     def screen_to_world(self, sx, sy):
-        """Экранные координаты -> мировые."""
-        wx = (sx - self.screen_w / 2) / self.zoom + self.x
-        wy = (sy - self.screen_h / 2) / self.zoom + self.y
+        """Экранные координаты -> мировые (обратное к world_to_screen)."""
+        ox, oy = self._pixel_snap()
+        wx = (sx - self.screen_w / 2 + ox) / self.zoom
+        wy = (sy - self.screen_h / 2 + oy) / self.zoom
         return wx, wy
 
     def screen_to_tile(self, sx, sy):

@@ -345,8 +345,15 @@ def create_font(size, bold=False):
     scaled_size = max(8, int(size * UI_SCALE))
 
     key = (scaled_size, bold)
-    if key in _font_cache:
-        return _font_cache[key]
+    font = _font_cache.get(key)
+    if font is not None:
+        # Шрифтовой модуль мог быть перезапущен (pygame.quit/init) —
+        # тогда закэшированный шрифт больше недействителен.
+        try:
+            font.render(" ", True, (0, 0, 0))
+            return font
+        except Exception:
+            _font_cache.pop(key, None)
 
     font = None
     if bold:

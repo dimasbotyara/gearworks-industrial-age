@@ -37,8 +37,15 @@ class Tree:
         'wx', 'wy', 'radius', 'state', 'health', 'max_health',
         'pollution_absorbed', 'burn_timer', 'burn_duration',
         'green_var', 'sway_offset', 'alive',
+        'shape', 'seed', 'blobs', 'light_var',
         '_color_trunk', '_color_crown', '_color_crown_light',
     )
+
+    # Формы кроны: 0 — широколиственное, 1 — хвойное, 2 — куст, 3 — высокое овальное
+    SHAPE_BROADLEAF = 0
+    SHAPE_PINE = 1
+    SHAPE_BUSH = 2
+    SHAPE_TALL = 3
 
     def __init__(self, wx: float, wy: float, radius: int = 12,
                  green_var: int = 0):
@@ -52,10 +59,73 @@ class Tree:
         self.burn_timer = 0.0
         self.burn_duration = 4.0  # Секунд до полного сгорания
         self.green_var = green_var  # Вариация зелёного оттенка
-        self.sway_offset = random.uniform(0, math.pi * 2)  # Для покачивания
         self.alive = True
 
+        # Детерминированный «семя» вида: дерево всегда выглядит одинаково,
+        # даже после сохранения/загрузки (seed зависит от позиции и радиуса).
+        seed = (int(wx) * 73856093) ^ (int(wy) * 19349663) ^ (int(radius) * 83492791)
+        seed &= 0x7FFFFFFF
+        self.seed = seed
+        rng = random.Random(seed)
+
+        self.sway_offset = rng.uniform(0, math.pi * 2)  # Для покачивания/огня
+        self.light_var = rng.randint(-14, 14)           # Лёгкая вариация яркости
+
+        # Форма дерева: хвойные и высокие — реже, кусты — иногда
+        roll = rng.random()
+        if roll < 0.45:
+            self.shape = self.SHAPE_BROADLEAF
+        elif roll < 0.70:
+            self.shape = self.SHAPE_PINE
+        elif roll < 0.85:
+            self.shape = self.SHAPE_BUSH
+        else:
+            self.shape = self.SHAPE_TALL
+
+        # Смещения сегментов кроны (в единицах радиуса), генерируются один раз
+        self.blobs = self._make_blobs(rng)
+
         self._update_colors()
+
+    def _make_blobs(self, rng: random.Random) -> list:
+        """Сегменты кроны: (dx, dy, r_mult, shade) в единицах радиуса."""
+        blobs = []
+        if self.shape == self.SHAPE_BROADLEAF:
+            count = rng.randint(4, 6)
+            for _ in range(count):
+                blobs.append((
+                    rng.uniform(-0.45, 0.45),
+                    rng.uniform(-0.55, 0.25),
+                    rng.uniform(0.42, 0.62),
+                    rng.randint(-14, 14),
+                ))
+        elif self.shape == self.SHAPE_PINE:
+            # Три яруса хвои (пирамидкой)
+            for i, (dy, rm) in enumerate(((-0.45, 0.42), (-0.10, 0.62), (0.25, 0.8))):
+                blobs.append((
+                    rng.uniform(-0.06, 0.06), dy, rm,
+                    rng.randint(-10, 10) + i * 4,
+                ))
+        elif self.shape == self.SHAPE_BUSH:
+            count = rng.randint(3, 5)
+            for _ in range(count):
+                blobs.append((
+                    rng.uniform(-0.55, 0.55),
+                    rng.uniform(-0.15, 0.35),
+                    rng.uniform(0.38, 0.55),
+                    rng.randint(-12, 12),
+                ))
+        else:  # SHAPE_TALL — вытянутая колонна
+            count = rng.randint(3, 4)
+            for i in range(count):
+                t = i / max(1, count - 1)
+                blobs.append((
+                    rng.uniform(-0.16, 0.16),
+                    -0.5 + t * 0.85,
+                    0.36 + t * 0.12,
+                    rng.randint(-10, 10),
+                ))
+        return blobs
 
     def _update_colors(self):
         """Пересчитать цвета на основе состояния."""
@@ -226,33 +296,109 @@ class Tree:
         isx, isy = int(sx), int(sy)
 
         if self.state == TreeState.STUMP:
-            # Пенёк — маленький тёмный круг
-            stump_r = max(2, scaled_r)
+            # Пенёк — срез ствола с кольцами
+            stump_r = max(2, int(scaled_r * 0.5))
             pygame.draw.circle(surface, self._color_trunk,
                                (isx, isy), stump_r)
             pygame.draw.circle(surface, self._color_crown,
                                (isx, isy), max(1, stump_r - 1))
+            if stump_r > 4:
+                pygame.draw.circle(surface, self._color_trunk,
+                                   (isx, isy), max(1, stump_r // 2), 1)
             return
 
-        # Ствол
-        trunk_h = max(2, int(scaled_r * 0.6))
-        trunk_w = max(1, int(scaled_r * 0.25))
-        pygame.draw.rect(surface, self._color_trunk,
-                         (isx - trunk_w // 2, isy, trunk_w, trunk_h))
-
-        # Крона (несколько кругов для объёма)
-        pygame.draw.circle(surface, self._color_crown,
-                           (isx, isy - scaled_r // 4), scaled_r)
-
-        # Световое пятно (верхняя часть кроны)
-        highlight_r = max(1, scaled_r * 2 // 3)
-        pygame.draw.circle(surface, self._color_crown_light,
-                           (isx - scaled_r // 4, isy - scaled_r // 2),
-                           highlight_r)
+        if self.shape == self.SHAPE_PINE:
+            self._draw_pine(surface, isx, isy, scaled_r)
+        else:
+            self._draw_leafy(surface, isx, isy, scaled_r)
 
         # Огонь — дополнительные "языки пламени"
         if self.state == TreeState.BURNING:
             self._draw_fire(surface, isx, isy, scaled_r)
+
+    @staticmethod
+    def _shade(color, delta):
+        """Сдвинуть яркость цвета."""
+        return (
+            max(0, min(255, color[0] + delta)),
+            max(0, min(255, color[1] + delta)),
+            max(0, min(255, color[2] + delta)),
+        )
+
+    def _draw_trunk(self, surface, isx, isy, scaled_r, tall=False):
+        """Ствол с лёгким сужением кверху."""
+        trunk_h = max(3, int(scaled_r * (0.9 if tall else 0.65)))
+        top_w = max(1, int(scaled_r * 0.16))
+        bot_w = max(2, int(scaled_r * 0.3))
+        base_y = isy + int(scaled_r * 0.5)
+        top_y = base_y - trunk_h
+        pts = [
+            (isx - bot_w // 2, base_y),
+            (isx + bot_w // 2, base_y),
+            (isx + top_w // 2, top_y),
+            (isx - top_w // 2, top_y),
+        ]
+        pygame.draw.polygon(surface, self._color_trunk, pts)
+        # Светлая грань ствола
+        edge = self._shade(self._color_trunk, 20)
+        pygame.draw.line(surface, edge,
+                         (isx - top_w // 2, top_y),
+                         (isx - bot_w // 2, base_y), 1)
+
+    def _draw_leafy(self, surface, isx, isy, scaled_r):
+        """Широколиственное дерево / куст / высокое — крона из сегментов."""
+        tall = self.shape == self.SHAPE_TALL
+        bush = self.shape == self.SHAPE_BUSH
+        self._draw_trunk(surface, isx, isy, scaled_r, tall=tall)
+
+        crown_y = isy - int(scaled_r * (0.5 if tall else 0.05 if bush else 0.22))
+        base = self._color_crown
+        light = self._color_crown_light
+
+        # Тень под кроной (объём)
+        shadow = self._shade(base, -28)
+        pygame.draw.circle(surface, shadow,
+                           (isx + int(scaled_r * 0.12),
+                            crown_y + int(scaled_r * 0.2)),
+                           max(2, int(scaled_r * 0.72)))
+
+        # Сегменты кроны
+        for dx, dy, rm, shade in self.blobs:
+            bx = isx + int(dx * scaled_r)
+            by = crown_y + int(dy * scaled_r)
+            br = max(2, int(rm * scaled_r))
+            pygame.draw.circle(
+                surface, self._shade(base, shade + self.light_var),
+                (bx, by), br)
+
+        # Световые пятна (верх-лево)
+        for dx, dy, rm, shade in self.blobs[:2]:
+            bx = isx + int((dx - 0.12) * scaled_r)
+            by = crown_y + int((dy - 0.16) * scaled_r)
+            br = max(1, int(rm * scaled_r * 0.45))
+            pygame.draw.circle(surface, self._shade(light, shade),
+                               (bx, by), br)
+
+    def _draw_pine(self, surface, isx, isy, scaled_r):
+        """Хвойное дерево — ярусная пирамида."""
+        self._draw_trunk(surface, isx, isy, scaled_r)
+        base = self._color_crown
+        light = self._color_crown_light
+
+        for dx, dy, rm, shade in self.blobs:
+            cx = isx + int(dx * scaled_r)
+            cy = isy + int(dy * scaled_r)
+            half_w = max(2, int(rm * scaled_r))
+            layer_h = max(3, int(scaled_r * 0.8))
+            apex = (cx, cy - layer_h)
+            left = (cx - half_w, cy + int(layer_h * 0.3))
+            right = (cx + half_w, cy + int(layer_h * 0.3))
+            pygame.draw.polygon(
+                surface, self._shade(base, shade + self.light_var),
+                [apex, left, right])
+            # Светлая кромка слева
+            pygame.draw.line(surface, self._shade(light, shade),
+                             apex, left, 1)
 
     def _draw_fire(self, surface, sx, sy, scaled_r):
         """Рисуем анимированные языки пламени."""
@@ -366,17 +512,43 @@ class TreeManager:
                     tree.render(surface, camera)
 
     def get_tree_at(self, wx: float, wy: float, radius: float = 16) -> Tree:
-        """Найти ближайшее дерево к мировой точке."""
+        """Найти ближайшее дерево к мировой точке (по чанкам, без перебора всех)."""
         r_sq = radius * radius
         best = None
         best_dist = float('inf')
-        for tree in self.trees:
-            if not tree.alive:
-                continue
-            d = distance_sq(wx, wy, tree.wx, tree.wy)
-            if d < r_sq and d < best_dist:
-                best = tree
-                best_dist = d
+        cx = int(wx // (16 * TILE_SIZE))
+        cy = int(wy // (16 * TILE_SIZE))
+        span = int(radius // (16 * TILE_SIZE)) + 1
+        for dcx in range(-span, span + 1):
+            for dcy in range(-span, span + 1):
+                for tree in self._chunk_trees.get((cx + dcx, cy + dcy), []):
+                    if not tree.alive:
+                        continue
+                    d = distance_sq(wx, wy, tree.wx, tree.wy)
+                    if d < r_sq and d < best_dist:
+                        best = tree
+                        best_dist = d
+        return best
+
+    def get_tree_hit(self, wx: float, wy: float) -> Tree:
+        """
+        Дерево, чья крона перекрывает точку (для попаданий пуль/снарядов).
+        Пули останавливаются о видимую крону, а не о «невидимый» радиус.
+        """
+        best = None
+        best_dist = float('inf')
+        cx = int(wx // (16 * TILE_SIZE))
+        cy = int(wy // (16 * TILE_SIZE))
+        for dcx in range(-1, 2):
+            for dcy in range(-1, 2):
+                for tree in self._chunk_trees.get((cx + dcx, cy + dcy), []):
+                    if not tree.alive or tree.state == TreeState.STUMP:
+                        continue
+                    hit_r = tree.radius * 0.85 + 2
+                    d = distance_sq(wx, wy, tree.wx, tree.wy)
+                    if d < hit_r * hit_r and d < best_dist:
+                        best = tree
+                        best_dist = d
         return best
 
     def get_trees_in_radius(self, wx: float, wy: float,

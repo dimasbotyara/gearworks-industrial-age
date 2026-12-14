@@ -44,6 +44,10 @@ class BuildingRenderer:
         self.font_tiny = create_font(10)
         self._anim_time = 0.0  # Общий таймер анимаций
 
+    def refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font_tiny = create_font(10)
+
     def update_animations(self, dt):
         """Обновление таймера анимаций (вызывать из Game.update)."""
         self._anim_time += dt

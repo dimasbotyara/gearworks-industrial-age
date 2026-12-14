@@ -149,6 +149,11 @@ class WorldRenderer:
         can, reason = self.game.grid.can_place_building(
             tx, ty, item_type, rotation
         )
+        # Дистанция строительства (PLAYER_BUILD_RANGE тайлов от игрока)
+        if can and self.game.player and not self.game._in_build_range(
+                tx, ty, item_type, rotation):
+            can = False
+            reason = "Слишком далеко (макс. 7 клеток)"
 
         self.building_renderer.render_ghost(
             surface, camera, item_type, tx, ty, rotation, can, reason
