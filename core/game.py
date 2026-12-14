@@ -1098,7 +1098,19 @@ class Game:
                       sw // 2, sh // 2 + 95,
                       self.font_small, Colors.UI_HIGHLIGHT, anchor="center")
         elif self.network_client:
-            status = "CONNECTED" if self.network_client.connected else "CONNECTING..."
+            st = getattr(self.network_client, 'status', None)
+            if st == 'connected':
+                status = "CONNECTED"
+            elif st == 'reconnecting':
+                attempts = getattr(self.network_client, 'reconnect_attempts', 0)
+                limit = getattr(self.network_client, 'max_reconnect_attempts', 0)
+                status = f"RECONNECTING... ({attempts}/{limit})"
+            elif st == 'error':
+                status = "CONNECTION LOST"
+            elif st == 'connecting':
+                status = "CONNECTING..."
+            else:
+                status = "DISCONNECTED"
             draw_text(self.screen, f"MULTIPLAYER: {status}",
                       sw // 2, sh // 2 + 95,
                       self.font_small, Colors.UI_HIGHLIGHT, anchor="center")

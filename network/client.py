@@ -96,60 +96,166 @@ class GameClient:
         self._ping_timer = 0.0
         self._ping_sent_at = 0.0
 
+        # Переподключение
+        self.host = None
+        self.port = None
+        self.should_reconnect = False
+        self.reconnecting = False
+        self.reconnect_attempts = 0
+        self.max_reconnect_attempts = 5
+        self.reconnect_delay = 2.0
+        self._reconnect_delay_current = 2.0
+        self.status = "disconnected"  # disconnected|connecting|connected|reconnecting|error
+
     def connect(self, host: str, port: int = 7777):
         """Подключиться к серверу."""
-        uri = f"ws://{host}:{port}"
+        # Остановить предыдущее подключение
+        self.should_reconnect = False
+        old_loop = self._loop
+        if old_loop:
+            try:
+                old_loop.call_soon_threadsafe(old_loop.stop)
+            except Exception:
+                pass
+        old_thread = self._thread
+        if old_thread and old_thread.is_alive() and old_thread is not threading.current_thread():
+            old_thread.join(timeout=2)
+
+        self.host = host
+        self.port = int(port)
+        self.should_reconnect = True
+        self.reconnecting = False
+        self.reconnect_attempts = 0
+        self._reconnect_delay_current = self.reconnect_delay
+        self.status = "connecting"
+        self.connected = False
+        self.player_id = None
+        self.remote_players.clear()
+        self._send_queue.clear()
+        self._recv_queue.clear()
         self._thread = threading.Thread(
-            target=self._run_client, args=(uri,), daemon=True
+            target=self._run_client, daemon=True, name="gearworks-net-client"
         )
         self._thread.start()
-        print(f"[Client] Подключаюсь к {uri}...")
+        print(f"[Client] Подключаюсь к {host}:{port}...")
 
     def disconnect(self):
+        self.should_reconnect = False
+        self.reconnecting = False
         self.connected = False
-        if self._loop:
-            self._loop.call_soon_threadsafe(self._loop.stop)
-        if self._thread:
-            self._thread.join(timeout=3)
+        self.status = "disconnected"
+        loop = self._loop
+        if loop:
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+        thread = self._thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3)
 
-    def _run_client(self, uri):
+    def _run_client(self):
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._client_loop(uri))
-
-    async def _client_loop(self, uri):
         try:
-            async with websockets.connect(
-                uri, max_size=10 * 1024 * 1024
-            ) as ws:
-                self._ws = ws
-                self.connected = True
-                print("[Client] Подключён!")
-
-                # Отправляем рукопожатие
-                nickname = self.game.settings.get('nickname', 'Engineer')
-                handshake = encode(MessageType.HANDSHAKE, {
-                    'nickname': nickname,
-                })
-                await ws.send(handshake)
-
-                # Запускаем параллельные задачи
-                recv_task = asyncio.ensure_future(self._receive_loop(ws))
-                send_task = asyncio.ensure_future(self._send_loop(ws))
-
-                done, pending = await asyncio.wait(
-                    [recv_task, send_task],
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
+            self._loop.run_until_complete(self._client_main())
+        finally:
+            try:
+                pending = asyncio.all_tasks(self._loop)
                 for task in pending:
                     task.cancel()
+                if pending:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+            except Exception:
+                pass
+            try:
+                self._loop.close()
+            except Exception:
+                pass
+            self._loop = None
 
-        except Exception as e:
-            print(f"[Client] Ошибка: {e}")
-        finally:
+    async def _client_main(self):
+        while self.should_reconnect and self.host and self.port:
+            uri = f"ws://{self.host}:{self.port}"
+            try:
+                self.status = "reconnecting" if self.reconnect_attempts > 0 else "connecting"
+                # На переподключении очищаем устаревших удалённых игроков
+                if self.reconnect_attempts > 0:
+                    self.remote_players.clear()
+                    self._send_queue.clear()
+                    self._recv_queue.clear()
+                    self.player_id = None
+                await self._client_loop(uri)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[Client] Ошибка: {e}")
+
             self.connected = False
             self._ws = None
-            print("[Client] Отключён")
+
+            if not self.should_reconnect:
+                break
+
+            self.reconnect_attempts += 1
+            if self.reconnect_attempts > self.max_reconnect_attempts:
+                print("[Client] Превышено число попыток переподключения")
+                self.status = "error"
+                self.should_reconnect = False
+                break
+
+            self.reconnecting = True
+            self.status = "reconnecting"
+            delay = min(self._reconnect_delay_current, 15.0)
+            print(f"[Client] Переподключение через {delay:.1f}с "
+                  f"({self.reconnect_attempts}/{self.max_reconnect_attempts})...")
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                break
+            self._reconnect_delay_current = min(delay * 2, 15.0)
+
+        self.connected = False
+        self.reconnecting = False
+        if self.status not in ("error", "disconnected"):
+            self.status = "disconnected"
+        print("[Client] Отключён")
+
+    async def _client_loop(self, uri):
+        async with websockets.connect(
+            uri, max_size=10 * 1024 * 1024
+        ) as ws:
+            self._ws = ws
+            self.connected = True
+            self.reconnecting = False
+            self.reconnect_attempts = 0
+            self._reconnect_delay_current = self.reconnect_delay
+            self.status = "connected"
+            print("[Client] Подключён!")
+
+            # Отправляем рукопожатие
+            nickname = self.game.settings.get('nickname', 'Engineer')
+            handshake = encode(MessageType.HANDSHAKE, {
+                'nickname': nickname,
+            })
+            await ws.send(handshake)
+
+            # Запускаем параллельные задачи
+            recv_task = asyncio.ensure_future(self._receive_loop(ws))
+            send_task = asyncio.ensure_future(self._send_loop(ws))
+
+            done, pending = await asyncio.wait(
+                [recv_task, send_task],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except Exception:
+                    pass
 
     async def _receive_loop(self, ws):
         """Получение сообщений от сервера."""

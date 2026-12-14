@@ -34,6 +34,9 @@ TRANSLATIONS = {
         "lobby_error": "Connection failed",
         "lobby_invalid_port": "Invalid port",
         "lobby_invalid_address": "Invalid address",
+        "lobby_scan": "Scan LAN",
+        "lobby_scanning": "Scanning LAN...",
+        "lobby_no_hosts": "No hosts found",
     },
     "ru": {
         "menu_singleplayer": "Одиночная игра",
@@ -68,6 +71,9 @@ TRANSLATIONS = {
         "lobby_error": "Ошибка подключения",
         "lobby_invalid_port": "Неверный порт",
         "lobby_invalid_address": "Неверный адрес",
+        "lobby_scan": "Сканировать LAN",
+        "lobby_scanning": "Сканирование LAN...",
+        "lobby_no_hosts": "Хосты не найдены",
     }
 }
 
