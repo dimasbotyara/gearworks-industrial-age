@@ -159,12 +159,54 @@ class MainMenu:
             Button(cx - btn_w // 2, sy + 120, btn_w, btn_h, t("lang_ru"), font_medium, 'ru'),
         ]
 
-        # Ник
+        # Мультиплеер
+        mp_y = 260
+        self.buttons_multiplayer = [
+            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
+                   t("lobby_host"), font_medium, 'host'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(70), btn_w, btn_h,
+                   t("lobby_join"), font_medium, 'join'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(160), btn_w, btn_h,
+                   t("lobby_back"), font_medium, 'back'),
+        ]
+        self.buttons_mp_host = [
+            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
+                   "", font_medium, 'edit_port'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(80), btn_w, btn_h,
+                   t("lobby_start_host"), font_medium, 'start_host'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(160), btn_w, btn_h,
+                   t("lobby_back"), font_medium, 'back'),
+        ]
+        self.buttons_mp_join = [
+            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
+                   "", font_medium, 'edit_address'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(70), btn_w, btn_h,
+                   "", font_medium, 'edit_port'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(150), btn_w, btn_h,
+                   t("lobby_connect"), font_medium, 'connect'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(230), btn_w, btn_h,
+                   t("lobby_back"), font_medium, 'back'),
+        ]
+
+        # Ник/лобби
         self.nickname = s.get('nickname', 'Engineer')
         self.nickname_editing = False
+        self.mp_port = str(s.get('mp_port', 7777))
+        self.mp_address = s.get('mp_address', '127.0.0.1')
+        self.mp_status = ''
+        self._mp_editing = None  # 'host_port' | 'join_address' | 'join_port'
 
         # Анимация фона
         self._bg_timer = 0.0
+
+    def _parse_port(self, value: str):
+        try:
+            port = int((value or '').strip())
+        except (TypeError, ValueError):
+            return None
+        if 1 <= port <= 65535:
+            return port
+        return None
 
     def handle_input(self, inp) -> str:
         mouse_pos = inp.mouse_screen
@@ -189,7 +231,85 @@ class MainMenu:
                     if result == 'settings':
                         self.screen = 'settings'
                         return None
+                    if result == 'multiplayer':
+                        self.mp_status = ''
+                        self.screen = 'multiplayer'
+                        return None
                     return result
+
+        elif self.screen == 'multiplayer':
+            if inp.is_action('escape'):
+                self.screen = 'main'
+                return None
+            for btn in self.buttons_multiplayer:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'host':
+                    self.mp_status = ''
+                    self.screen = 'mp_host'
+                elif result == 'join':
+                    self.mp_status = ''
+                    self.screen = 'mp_join'
+                elif result == 'back':
+                    self.screen = 'main'
+            return None
+
+        elif self.screen == 'mp_host':
+            if inp.is_action('escape') and not inp.text_input_active:
+                self.screen = 'multiplayer'
+                return None
+            for btn in self.buttons_mp_host:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'edit_port':
+                    self._mp_editing = 'host_port'
+                    inp.start_text_input(self.mp_port, self._on_mp_text)
+                elif result == 'start_host':
+                    port = self._parse_port(self.mp_port)
+                    if port is None:
+                        self.mp_status = t("lobby_invalid_port")
+                        return None
+                    self.mp_port = str(port)
+                    self.game.settings['mp_port'] = port
+                    self.game._mp_port = port
+                    self._apply_settings()
+                    self.mp_status = t("lobby_hosting").format(port=port)
+                    return 'host_game'
+                elif result == 'back':
+                    self.screen = 'multiplayer'
+            return None
+
+        elif self.screen == 'mp_join':
+            if inp.is_action('escape') and not inp.text_input_active:
+                self.screen = 'multiplayer'
+                return None
+            for btn in self.buttons_mp_join:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'edit_address':
+                    self._mp_editing = 'join_address'
+                    inp.start_text_input(self.mp_address, self._on_mp_text)
+                elif result == 'edit_port':
+                    self._mp_editing = 'join_port'
+                    inp.start_text_input(self.mp_port, self._on_mp_text)
+                elif result == 'connect':
+                    port = self._parse_port(self.mp_port)
+                    address = (self.mp_address or '').strip()
+                    if not address:
+                        self.mp_status = t("lobby_invalid_address")
+                        return None
+                    if port is None:
+                        self.mp_status = t("lobby_invalid_port")
+                        return None
+                    self.mp_port = str(port)
+                    self.mp_address = address
+                    self.game.settings['mp_port'] = port
+                    self.game.settings['mp_address'] = address
+                    self.game._mp_address = address
+                    self.game._mp_port = port
+                    self._apply_settings()
+                    self.mp_status = t("lobby_connecting")
+                    return 'join_game'
+                elif result == 'back':
+                    self.screen = 'multiplayer'
+            return None
 
         elif self.screen == 'settings':
             for slider in self.sliders:
@@ -215,11 +335,20 @@ class MainMenu:
             if inp.is_action('text_submit'):
                 self.nickname_editing = False
 
-            if inp.is_action('escape'):
+            if inp.is_action('escape') and not inp.text_input_active:
                 self._apply_settings()
                 self.screen = 'main'
 
         return None
+
+    def _on_mp_text(self, text):
+        if self._mp_editing == 'host_port':
+            self.mp_port = (text or '').strip() or self.mp_port
+        elif self._mp_editing == 'join_address':
+            self.mp_address = (text or '').strip() or self.mp_address
+        elif self._mp_editing == 'join_port':
+            self.mp_port = (text or '').strip() or self.mp_port
+        self._mp_editing = None
 
     def _update_texts(self):
         self.buttons_main[0].text = t("menu_singleplayer")
@@ -233,6 +362,13 @@ class MainMenu:
         self.sliders[3].label = t("settings_particles")
         self.buttons_settings[2].text = t("settings_nickname")
         self.buttons_settings[3].text = t("settings_back")
+        self.buttons_multiplayer[0].text = t("lobby_host")
+        self.buttons_multiplayer[1].text = t("lobby_join")
+        self.buttons_multiplayer[2].text = t("lobby_back")
+        self.buttons_mp_host[1].text = t("lobby_start_host")
+        self.buttons_mp_host[2].text = t("lobby_back")
+        self.buttons_mp_join[2].text = t("lobby_connect")
+        self.buttons_mp_join[3].text = t("lobby_back")
 
     def _on_nickname_set(self, text):
         self.nickname = text[:20] if text else "Engineer"
@@ -246,6 +382,8 @@ class MainMenu:
         s['sfx_volume'] = self.sliders[2].value
         s['particle_density'] = self.sliders[3].value
         s['nickname'] = self.nickname
+        s['mp_port'] = self._parse_port(self.mp_port) or 7777
+        s['mp_address'] = self.mp_address
         self.game.sound.update_volumes(s)
         self.game.settings_manager.save(s)
 
@@ -264,6 +402,12 @@ class MainMenu:
             self._render_settings(surface)
         elif self.screen == 'language_select':
             self._render_language_select(surface)
+        elif self.screen == 'multiplayer':
+            self._render_multiplayer(surface)
+        elif self.screen == 'mp_host':
+            self._render_mp_host(surface)
+        elif self.screen == 'mp_join':
+            self._render_mp_join(surface)
 
     def _draw_background(self, surface):
         """Анимированный индустриальный фон."""
@@ -327,10 +471,52 @@ class MainMenu:
         for btn in self.buttons_settings:
             btn.render(surface)
 
+    def _render_multiplayer(self, surface):
+        sw = surface.get_width()
+        draw_text(surface, t("lobby_title"), sw // 2, 140,
+                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
+                  sw // 2, 190,
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        for btn in self.buttons_multiplayer:
+            btn.render(surface)
+        if self.mp_status:
+            draw_text(surface, self.mp_status, sw // 2, surface.get_height() - 50,
+                      self.font_small, Colors.YELLOW_WARN, anchor="center")
+
+    def _render_mp_host(self, surface):
+        sw = surface.get_width()
+        draw_text(surface, t("lobby_host"), sw // 2, 140,
+                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        self.buttons_mp_host[0].text = f"{t('lobby_port')}: {self.mp_port}"
+        for btn in self.buttons_mp_host:
+            btn.render(surface)
+        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
+                  sw // 2, 470,
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        if self.mp_status:
+            draw_text(surface, self.mp_status, sw // 2, 520,
+                      self.font_small, Colors.YELLOW_WARN, anchor="center")
+
+    def _render_mp_join(self, surface):
+        sw = surface.get_width()
+        draw_text(surface, t("lobby_join"), sw // 2, 140,
+                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        self.buttons_mp_join[0].text = f"{t('lobby_address')}: {self.mp_address}"
+        self.buttons_mp_join[1].text = f"{t('lobby_port')}: {self.mp_port}"
+        for btn in self.buttons_mp_join:
+            btn.render(surface)
+        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
+                  sw // 2, 560,
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        if self.mp_status:
+            draw_text(surface, self.mp_status, sw // 2, 610,
+                      self.font_small, Colors.YELLOW_WARN, anchor="center")
+
     def _render_language_select(self, surface):
         sw = surface.get_width()
         draw_text(surface, t("lang_select_title"), sw // 2, 180,
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-                  
+
         for btn in self.buttons_lang:
             btn.render(surface)

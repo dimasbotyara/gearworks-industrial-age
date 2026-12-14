@@ -175,7 +175,10 @@ class GameClient:
         # Обрабатываем полученные сообщения
         while self._recv_queue:
             raw = self._recv_queue.pop(0)
-            self._process_message(raw)
+            try:
+                self._process_message(raw)
+            except Exception as e:
+                print(f"[Client] Ошибка обработки сообщения: {e}")
 
         # Отправляем позицию
         self._send_timer += dt
@@ -208,13 +211,19 @@ class GameClient:
             pid = data.get('id')
             if pid and pid != self.player_id:
                 if pid not in self.remote_players:
-                    self.remote_players[pid] = RemotePlayer(pid)
+                    rp = RemotePlayer(pid)
+                    if pid == 'host':
+                        rp.nickname = 'Host'
+                    self.remote_players[pid] = rp
                 self.remote_players[pid].update_from_data(data)
 
         elif msg_type == MessageType.PLAYER_JOIN:
             pid = data.get('id')
             if pid and pid != self.player_id:
-                self.remote_players[pid] = RemotePlayer(pid)
+                rp = RemotePlayer(pid)
+                if pid == 'host':
+                    rp.nickname = 'Host'
+                self.remote_players[pid] = rp
                 print(f"[Client] Игрок присоединился: {pid}")
 
         elif msg_type == MessageType.PLAYER_LEAVE:
@@ -234,8 +243,9 @@ class GameClient:
         elif msg_type == MessageType.CHAT:
             nick = data.get('nick', 'Unknown')
             text = data.get('text', '')
-            if hasattr(self.game, '_chat'):
-                self.game._chat.add_message(nick, text)
+            chat = getattr(self.game, 'chat', None)
+            if chat:
+                chat.add_message(nick, text)
 
         elif msg_type == MessageType.WORLD_SYNC:
             self._apply_world_sync(data)
@@ -280,16 +290,51 @@ class GameClient:
 
     def _apply_remote_build(self, data):
         from core.game import BUILDING_CLASSES
+        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+        from buildings.pipes import Pipe
+        from buildings.rocket_silo import RocketSilo
+
+        if self.game.grid is None:
+            return
         item_type = data.get('item')
         tx, ty = data.get('tx', 0), data.get('ty', 0)
         rotation = data.get('r', 0)
-        if item_type in BUILDING_CLASSES:
-            building = BUILDING_CLASSES[item_type](tx, ty, rotation)
-            self.game.grid.place_building(building, tx, ty)
+        if item_type not in BUILDING_CLASSES:
+            return
+
+        building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+        if not self.game.grid.place_building(building, tx, ty):
+            return
+
+        if hasattr(building, 'pollution_rate') and building.pollution_rate > 0 and self.game.pollution:
+            self.game.pollution.register_source(building)
+        if isinstance(building, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
+            self.game.power_grid.add_pole(building)
+        if isinstance(building, Pipe) and self.game.fluid_system:
+            self.game.fluid_system.mark_dirty()
+        if isinstance(building, RocketSilo):
+            self.game.rocket_silo = building
 
     def _apply_remote_demolish(self, data):
+        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+        from buildings.pipes import Pipe
+        from buildings.rocket_silo import RocketSilo
+
+        if self.game.grid is None:
+            return
         tx, ty = data.get('tx', 0), data.get('ty', 0)
-        self.game.grid.remove_building(tx, ty)
+        removed = self.game.grid.remove_building(tx, ty)
+        if not removed:
+            return
+
+        if self.game.pollution:
+            self.game.pollution.unregister_source(removed)
+        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
+            self.game.power_grid.remove_pole(removed)
+        if isinstance(removed, Pipe) and self.game.fluid_system:
+            self.game.fluid_system.mark_dirty()
+        if isinstance(removed, RocketSilo) and removed is self.game.rocket_silo:
+            self.game.rocket_silo = None
 
     def _apply_remote_shoot(self, data):
         import math
@@ -304,13 +349,51 @@ class GameClient:
     def _apply_world_sync(self, data):
         """Применить полную синхронизацию мира."""
         print("[Client] Получена синхронизация мира")
-        # Загружаем здания
+        game = self.game
+
+        # Если сид отличается — пересоздаём мир, чтобы совпадал с хостом.
+        seed = data.get('seed')
+        local_seed = (game.world_meta or {}).get('seed')
+        if seed is not None and seed != local_seed and hasattr(game, '_generate_world_sync'):
+            game._generate_world_sync(seed=seed)
+
+        if game.grid is None:
+            return
+
+        # Загружаем здания (снимок хоста)
         if 'buildings' in data:
             from save.save_system import SaveSystem
+            from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+            from buildings.rocket_silo import RocketSilo
+
+            # Очищаем локальные здания перед применением снимка
+            for b in list(game.grid.all_buildings):
+                game.grid.remove_building(b.tx, b.ty)
+                if hasattr(game, 'pollution') and game.pollution:
+                    game.pollution.unregister_source(b)
+
             saver = SaveSystem()
-            saver._load_buildings(data['buildings'], self.game)
-        if 'research' in data:
-            self.game.research.load_from_dict(data['research'])
+            saver._load_buildings(data['buildings'], game)
+
+            # Регистрируем столбы/шахту в подсистемах
+            if game.power_grid:
+                game.power_grid.poles.clear()
+                for b in game.grid.all_buildings:
+                    if isinstance(b, (SmallPowerPole, BigPowerPole, Substation)):
+                        game.power_grid.poles.append(b)
+                game.power_grid.rebuild()
+
+            game.rocket_silo = None
+            for b in game.grid.all_buildings:
+                if isinstance(b, RocketSilo):
+                    game.rocket_silo = b
+                    break
+
+            if game.fluid_system:
+                game.fluid_system.mark_dirty()
+
+        if 'research' in data and game.research:
+            game.research.load_from_dict(data['research'])
 
     def _apply_biter_sync(self, data):
         """Синхронизация кусак."""

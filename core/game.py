@@ -143,6 +143,7 @@ class Game:
         # Сеть (мультиплеер)
         self.network_client = None
         self.network_server = None
+        self._pending_multiplayer = None  # ('host', port) | ('join', host, port)
 
         # UI модули (ленивая инициализация)
         self._menu = None
@@ -242,11 +243,22 @@ class Game:
             if result == 'quit':
                 return False
             elif result == 'start':
+                self._pending_multiplayer = None
+                self.disconnect_network()
                 self.start_new_game()
             elif result == 'load':
+                self._pending_multiplayer = None
+                self.disconnect_network()
                 self.load_game()
-            elif result == 'multiplayer':
-                pass  # TODO: UI лобби мультиплеера
+            elif result == 'host_game':
+                port = int(getattr(self, '_mp_port', self.settings.get('mp_port', 7777)))
+                self._pending_multiplayer = ('host', port)
+                self.start_new_game()
+            elif result == 'join_game':
+                host = str(getattr(self, '_mp_address', self.settings.get('mp_address', '127.0.0.1')))
+                port = int(getattr(self, '_mp_port', self.settings.get('mp_port', 7777)))
+                self._pending_multiplayer = ('join', host, port)
+                self.start_new_game()
 
         elif self.state == GameState.PLAYING:
             self._handle_playing_input()
@@ -646,6 +658,54 @@ class Game:
         thread = threading.Thread(target=_generate, daemon=True)
         thread.start()
 
+    def _generate_world_sync(self, seed=None):
+        """Синхронная генерация мира (для multiplayer join по seed хоста)."""
+        from world.grid import Grid
+        from world.world_gen import WorldGenerator
+        from world.trees import TreeManager
+        from world.pollution import PollutionSystem
+        from systems.power_grid import PowerGrid
+        from systems.fluid_system import FluidSystem
+        from systems.combat import CombatSystem
+        from systems.biters import BiterManager
+        from systems.research import ResearchSystem
+        from systems.crafting import CraftingSystem
+        from entities.player import Player
+        from entities.vehicles import VehicleManager
+        from config import TILE_SIZE
+
+        self.grid = Grid(self.settings)
+        gen = WorldGenerator(seed=seed)
+        self.world_meta = gen.generate(self.grid)
+
+        spawn = gen.get_spawn_point()
+        nickname = self.settings.get('nickname', 'Engineer')
+        self.player = Player(spawn[0], spawn[1], nickname)
+
+        self.tree_manager = TreeManager(self.grid)
+        self.tree_manager.create_trees_from_data(self.world_meta.get('trees', []))
+
+        self.pollution = PollutionSystem(self.grid)
+        self.power_grid = PowerGrid(self.grid)
+        self.fluid_system = FluidSystem(self.grid)
+        self.combat = CombatSystem()
+        self.biters = BiterManager(self.grid, self.pollution)
+        self.biters.create_nests_from_data(self.world_meta.get('nests', []))
+        self.biters.max_biters_rendered = self.settings.get('max_biters_rendered', 200)
+        self.research = ResearchSystem()
+        self.crafting = CraftingSystem(self.research)
+        self.vehicles = VehicleManager()
+        self.rocket_silo = None
+
+        # Сбрасываем UI
+        self._world_renderer = None
+        self._hud = None
+        self._inventory_ui = None
+        self._building_ui = None
+        self._minimap = None
+
+        self.camera.snap_to(spawn[0], spawn[1])
+
     def save_game(self, filename: str = "savegame.json"):
         """Сохранить игру."""
         from save.save_system import SaveSystem
@@ -692,6 +752,29 @@ class Game:
             self.network_server.stop()
             self.network_server = None
 
+    def _apply_pending_multiplayer(self):
+        """Применить отложенное действие мультиплеера после загрузки мира."""
+        pending = self._pending_multiplayer
+        self._pending_multiplayer = None
+        if not pending:
+            return
+
+        mode = pending[0]
+        try:
+            if mode == 'host':
+                port = int(pending[1])
+                self.disconnect_network()
+                self.start_server(port=port)
+                print(f"[Game] Хост запущен на порту {port}")
+            elif mode == 'join':
+                host = str(pending[1])
+                port = int(pending[2])
+                self.disconnect_network()
+                self.connect_to_server(host, port)
+                print(f"[Game] Подключение к {host}:{port}...")
+        except Exception as e:
+            print(f"[Game] Ошибка мультиплеера: {e}")
+
     # ================================================================
     # ОБНОВЛЕНИЕ
     # ================================================================
@@ -706,10 +789,12 @@ class Game:
             if self._loading_done:
                 if self._loading_error:
                     print(f"[Game] Ошибка генерации: {self._loading_error}")
+                    self._pending_multiplayer = None
                     self.state = GameState.MENU
                 else:
                     self.sound.play_music('game_ambient')
                     self.state = GameState.PLAYING
+                    self._apply_pending_multiplayer()
             return
 
         if self.state in (GameState.PAUSED, GameState.VICTORY):
@@ -735,6 +820,10 @@ class Game:
         else:
             self.camera.set_target(self.player.x, self.player.y)
         self.camera.update(dt)
+
+        # Сеть (мультиплеер)
+        if self.network_client:
+            self.network_client.update(dt)
 
         # Транспорт (если игрок внутри)
         if self.player.in_vehicle:
@@ -1003,6 +1092,16 @@ class Game:
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
         draw_text(self.screen, "F9 — быстрая загрузка", sw // 2, sh // 2 + 55,
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
+        if self.network_server:
+            draw_text(self.screen, f"HOST (port {self.network_server.port})",
+                      sw // 2, sh // 2 + 95,
+                      self.font_small, Colors.UI_HIGHLIGHT, anchor="center")
+        elif self.network_client:
+            status = "CONNECTED" if self.network_client.connected else "CONNECTING..."
+            draw_text(self.screen, f"MULTIPLAYER: {status}",
+                      sw // 2, sh // 2 + 95,
+                      self.font_small, Colors.UI_HIGHLIGHT, anchor="center")
 
     def _render_victory(self):
         """Экран победы."""
