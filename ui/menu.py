@@ -178,13 +178,15 @@ class MainMenu:
                    t("lobby_back"), font_medium, 'back'),
         ]
         self.buttons_mp_join = [
-            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
+            Button(cx - btn_w // 2, mp_y - scale_ui(30), btn_w, btn_h,
                    "", font_medium, 'edit_address'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(70), btn_w, btn_h,
+            Button(cx - btn_w // 2, mp_y + scale_ui(30), btn_w, btn_h,
                    "", font_medium, 'edit_port'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(150), btn_w, btn_h,
+            Button(cx - btn_w // 2, mp_y + scale_ui(90), btn_w, btn_h,
                    t("lobby_connect"), font_medium, 'connect'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(230), btn_w, btn_h,
+            Button(cx - btn_w // 2, mp_y + scale_ui(150), btn_w, btn_h,
+                   t("lobby_scan"), font_medium, 'scan_lan'),
+            Button(cx - btn_w // 2, mp_y + scale_ui(210), btn_w, btn_h,
                    t("lobby_back"), font_medium, 'back'),
         ]
 
@@ -195,6 +197,11 @@ class MainMenu:
         self.mp_address = s.get('mp_address', '127.0.0.1')
         self.mp_status = ''
         self._mp_editing = None  # 'host_port' | 'join_address' | 'join_port'
+
+        # LAN discovery
+        self._lan_scanner = None
+        self._lan_hosts = []
+        self._lan_scan_timer = 0.0
 
         # Анимация фона
         self._bg_timer = 0.0
@@ -247,8 +254,9 @@ class MainMenu:
                     self.mp_status = ''
                     self.screen = 'mp_host'
                 elif result == 'join':
-                    self.mp_status = ''
+                    self.mp_status = t("lobby_scanning")
                     self.screen = 'mp_join'
+                    self._start_lan_scan(restart=True)
                 elif result == 'back':
                     self.screen = 'main'
             return None
@@ -279,8 +287,19 @@ class MainMenu:
 
         elif self.screen == 'mp_join':
             if inp.is_action('escape') and not inp.text_input_active:
+                self._stop_lan_scan()
                 self.screen = 'multiplayer'
                 return None
+
+            # Клик по найденному хосту
+            clicked_host = self._lan_host_at(mouse_pos) if clicked else None
+            if clicked_host:
+                self.mp_address = str(clicked_host.get('ip', self.mp_address))
+                self.mp_port = str(clicked_host.get('port', self.mp_port))
+                name = clicked_host.get('name', 'Host')
+                self.mp_status = f"{name} — {self.mp_address}:{self.mp_port}"
+                return None
+
             for btn in self.buttons_mp_join:
                 result = btn.update(mouse_pos, clicked)
                 if result == 'edit_address':
@@ -305,9 +324,14 @@ class MainMenu:
                     self.game._mp_address = address
                     self.game._mp_port = port
                     self._apply_settings()
+                    self._stop_lan_scan()
                     self.mp_status = t("lobby_connecting")
                     return 'join_game'
+                elif result == 'scan_lan':
+                    self._start_lan_scan(restart=True)
+                    self.mp_status = t("lobby_scanning")
                 elif result == 'back':
+                    self._stop_lan_scan()
                     self.screen = 'multiplayer'
             return None
 
@@ -368,12 +392,66 @@ class MainMenu:
         self.buttons_mp_host[1].text = t("lobby_start_host")
         self.buttons_mp_host[2].text = t("lobby_back")
         self.buttons_mp_join[2].text = t("lobby_connect")
-        self.buttons_mp_join[3].text = t("lobby_back")
+        self.buttons_mp_join[3].text = t("lobby_scan")
+        self.buttons_mp_join[4].text = t("lobby_back")
 
     def _on_nickname_set(self, text):
         self.nickname = text[:20] if text else "Engineer"
         self.game.settings['nickname'] = self.nickname
         self.nickname_editing = False
+
+    def _start_lan_scan(self, restart=False):
+        from network.discovery import LanScanner
+        if restart:
+            self._stop_lan_scan()
+        if self._lan_scanner is None:
+            try:
+                self._lan_scanner = LanScanner()
+                self._lan_scanner.start()
+            except Exception as e:
+                print(f"[LAN] Ошибка запуска сканера: {e}")
+                self._lan_scanner = None
+        self._lan_scan_timer = 0.0
+        self._refresh_lan_hosts()
+
+    def _stop_lan_scan(self):
+        if self._lan_scanner:
+            try:
+                self._lan_scanner.stop()
+            except Exception:
+                pass
+        self._lan_scanner = None
+        self._lan_hosts = []
+        self._lan_scan_timer = 0.0
+
+    def _refresh_lan_hosts(self):
+        if self._lan_scanner:
+            try:
+                self._lan_hosts = self._lan_scanner.get_hosts()
+            except Exception:
+                self._lan_hosts = []
+        else:
+            self._lan_hosts = []
+
+    def _lan_host_rects(self):
+        rects = []
+        sw = SCREEN_WIDTH
+        w = scale_ui(520)
+        h = scale_ui(28)
+        x = sw // 2 - w // 2
+        y = scale_ui(545)
+        for host in self._lan_hosts[:4]:
+            rects.append((pygame.Rect(x, y, w, h), host))
+            y += h + scale_ui(4)
+        return rects
+
+    def _lan_host_at(self, pos):
+        if self.screen != 'mp_join':
+            return None
+        for rect, host in self._lan_host_rects():
+            if rect.collidepoint(pos):
+                return host
+        return None
 
     def _apply_settings(self):
         s = self.game.settings
@@ -389,6 +467,11 @@ class MainMenu:
 
     def update(self, dt):
         self._bg_timer += dt
+        if self.screen == 'mp_join' and self._lan_scanner:
+            self._lan_scan_timer += dt
+            if self._lan_scan_timer >= 1.0:
+                self._lan_scan_timer = 0.0
+                self._refresh_lan_hosts()
 
     def render(self, surface):
         surface.fill(Colors.UI_BG)
@@ -500,17 +583,38 @@ class MainMenu:
 
     def _render_mp_join(self, surface):
         sw = surface.get_width()
-        draw_text(surface, t("lobby_join"), sw // 2, 140,
+        draw_text(surface, t("lobby_join"), sw // 2, 120,
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
+                  sw // 2, 160,
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
         self.buttons_mp_join[0].text = f"{t('lobby_address')}: {self.mp_address}"
         self.buttons_mp_join[1].text = f"{t('lobby_port')}: {self.mp_port}"
         for btn in self.buttons_mp_join:
             btn.render(surface)
-        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
-                  sw // 2, 560,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
+        # Найденные хосты в LAN
+        host_rects = self._lan_host_rects()
+        if host_rects:
+            draw_text(surface, "LAN:", sw // 2, 530,
+                      self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+            for rect, host in host_rects:
+                hovered = rect.collidepoint(pygame.mouse.get_pos())
+                color = Colors.UI_BUTTON_HOVER if hovered else Colors.UI_BG_LIGHT
+                pygame.draw.rect(surface, color, rect)
+                pygame.draw.rect(surface, Colors.UI_BORDER, rect, 1)
+                label = f"{host.get('name', 'Host')}  {host.get('ip')}:{host.get('port')}  ({host.get('players', 0)})"
+                draw_text(surface, label, rect.centerx, rect.centery,
+                          self.font_small, Colors.UI_TEXT, anchor="center")
+        elif self._lan_scanner:
+            # Показываем "нет хостов" только если статус не "Scanning..."
+            if self.mp_status != t("lobby_scanning"):
+                draw_text(surface, t("lobby_no_hosts"),
+                          sw // 2, 560,
+                          self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
         if self.mp_status:
-            draw_text(surface, self.mp_status, sw // 2, 610,
+            draw_text(surface, self.mp_status, sw // 2, 695,
                       self.font_small, Colors.YELLOW_WARN, anchor="center")
 
     def _render_language_select(self, surface):

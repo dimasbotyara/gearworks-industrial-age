@@ -19,8 +19,9 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 
 > 🚧 **Work in progress:** mechanics and balance are still being developed; a
 > complete playthrough has not yet been verified. Multiplayer has a basic lobby
-> (host/join) but is still experimental. Some interface text remains Russian
-> even when English is selected. No sound or music files are currently shipped.
+> (host/join), LAN host discovery, and auto-reconnect, but it is still
+> experimental. Some interface text remains Russian even when English is
+> selected. No sound or music files are currently shipped.
 
 ## 📸 Screenshots
 

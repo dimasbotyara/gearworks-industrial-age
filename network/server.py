@@ -11,6 +11,7 @@ from network.protocol import (
     MessageType, encode, decode,
     make_player_update
 )
+from network.discovery import LanBeacon
 
 
 class GameServer:
@@ -36,16 +37,39 @@ class GameServer:
         self.sync_interval = 0.05  # 20 тиков/сек
         self._sync_timer = 0.0
 
+        # LAN beacon (автообнаружение)
+        self._beacon = None
+
     def start(self):
         """Запустить сервер в отдельном потоке."""
         self.running = True
         self._thread = threading.Thread(target=self._run_server, daemon=True)
         self._thread.start()
+
+        # LAN beacon
+        try:
+            self._beacon = LanBeacon(
+                game_port=self.port,
+                name_getter=lambda: (self.game.settings.get('nickname', 'Host')
+                                     if self.game and self.game.settings else 'Host'),
+                player_count_getter=lambda: len(self.clients) + 1,  # + host
+            )
+            self._beacon.start()
+        except Exception as e:
+            print(f"[Server] Не удалось запустить LAN beacon: {e}")
+            self._beacon = None
+
         print(f"[Server] Запущен на {self.host}:{self.port}")
 
     def stop(self):
         """Остановить сервер."""
         self.running = False
+        if self._beacon:
+            try:
+                self._beacon.stop()
+            except Exception:
+                pass
+            self._beacon = None
         if self._loop:
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._thread:
