@@ -1,18 +1,24 @@
 """
 ui/menu.py — Главное меню: Одиночная, Мультиплеер, Настройки, Выход.
 Выбор ника, настройки графики/звука/оптимизации.
+
+Вся раскладка динамическая: позиции считаются от РЕАЛЬНОГО размера
+окна и UI_SCALE, поэтому интерфейс не «съезжает» на любом разрешении
+(1280x720, 1920x1080, 2560x1440, полный экран и т.д.).
+Стиль — тёплая палитра Gruvbox.
 """
+import math
 import pygame
-from config import Colors, SCREEN_WIDTH, SCREEN_HEIGHT, DEFAULT_SETTINGS, WINDOW_TITLE
-from utils import draw_text, create_font, draw_rect_with_border, scale_ui
+from config import Colors
+from utils import draw_text, create_font, scale_ui
 from core.translations import t, set_language
 
 
 class Button:
-    """Кнопка UI."""
+    """Кнопка UI (скруглённая, gruvbox)."""
 
-    def __init__(self, x, y, w, h, text, font, action=None):
-        self.rect = pygame.Rect(x, y, w, h)
+    def __init__(self, text, action=None, font=None):
+        self.rect = pygame.Rect(0, 0, 0, 0)
         self.text = text
         self.font = font
         self.action = action
@@ -28,29 +34,52 @@ class Button:
         return None
 
     def render(self, surface):
+        r = self.rect
+        if r.w <= 0 or r.h <= 0:
+            return
+        radius = max(4, min(r.h // 4, scale_ui(10)))
+
+        # Тень
+        shadow = pygame.Rect(r.x + 2, r.y + 3, r.w, r.h)
+        pygame.draw.rect(surface, Colors.UI_SHADOW, shadow, border_radius=radius)
+
+        # Фон
         if self.pressed:
             color = Colors.UI_BUTTON_PRESS
+            border = Colors.UI_HIGHLIGHT
         elif self.hovered:
             color = Colors.UI_BUTTON_HOVER
+            border = Colors.UI_HIGHLIGHT
         else:
             color = Colors.UI_BUTTON
-        pygame.draw.rect(surface, color, self.rect)
-        pygame.draw.rect(surface, Colors.UI_BORDER, self.rect, 2)
+            border = Colors.UI_BORDER_DIM
+        pygame.draw.rect(surface, color, r, border_radius=radius)
+        pygame.draw.rect(surface, border, r, width=max(1, scale_ui(2)),
+                         border_radius=radius)
 
-        text_color = Colors.UI_HIGHLIGHT if self.hovered else Colors.UI_TEXT
+        # Акцентная полоска слева при наведении
+        if self.hovered or self.pressed:
+            bar = pygame.Rect(r.x, r.y + scale_ui(6), max(2, scale_ui(4)),
+                              r.h - scale_ui(12))
+            pygame.draw.rect(surface, Colors.UI_ACCENT, bar,
+                             border_radius=max(1, scale_ui(2)))
+
+        text_color = Colors.UI_HIGHLIGHT if (self.hovered or self.pressed) else Colors.UI_TEXT
+        ty = r.centery + (scale_ui(1) if self.pressed else 0)
         draw_text(surface, self.text,
-                  self.rect.centerx, self.rect.centery,
+                  r.centerx, ty,
                   self.font, text_color, anchor="center")
 
 
 class Slider:
-    """Ползунок UI."""
+    """Ползунок UI (gruvbox)."""
 
-    def __init__(self, x, y, w, h, label, value=0.5, font=None):
-        self.rect = pygame.Rect(x, y, w, h)
+    def __init__(self, label, value=0.5, font=None, value_font=None):
+        self.rect = pygame.Rect(0, 0, 0, 0)
         self.label = label
         self.value = value
         self.font = font
+        self.value_font = value_font or font
         self.dragging = False
 
     def update(self, mouse_pos, mouse_down, mouse_pressed):
@@ -58,33 +87,41 @@ class Slider:
             self.dragging = True
         if not mouse_down:
             self.dragging = False
-        if self.dragging:
+        if self.dragging and self.rect.w > 0:
             rel_x = mouse_pos[0] - self.rect.x
             self.value = max(0.0, min(1.0, rel_x / self.rect.w))
 
     def render(self, surface):
-        # Подпись
-        draw_text(surface, self.label,
-                  self.rect.x, self.rect.y - 18,
-                  self.font, Colors.UI_TEXT)
+        r = self.rect
+        if r.w <= 0 or r.h <= 0:
+            return
 
-        # Полоска
-        pygame.draw.rect(surface, Colors.UI_BG_LIGHT, self.rect)
-        fill_w = int(self.rect.w * self.value)
-        pygame.draw.rect(surface, Colors.UI_HIGHLIGHT,
-                         (self.rect.x, self.rect.y, fill_w, self.rect.h))
-        pygame.draw.rect(surface, Colors.UI_BORDER, self.rect, 1)
+        # Подпись слева, значение справа
+        draw_text(surface, self.label,
+                  r.x, r.y - scale_ui(22),
+                  self.font, Colors.UI_TEXT)
+        draw_text(surface, f"{int(self.value * 100)}%",
+                  r.right, r.y - scale_ui(22),
+                  self.value_font, Colors.UI_HIGHLIGHT, anchor="topright")
+
+        # Трек
+        radius = max(3, r.h // 2)
+        pygame.draw.rect(surface, Colors.UI_BG_SOFT, r, border_radius=radius)
+        fill_w = int(r.w * self.value)
+        if fill_w > 1:
+            fill_rect = pygame.Rect(r.x, r.y, fill_w, r.h)
+            pygame.draw.rect(surface, Colors.UI_HIGHLIGHT, fill_rect,
+                             border_radius=radius)
+        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, r, width=1,
+                         border_radius=radius)
 
         # Ручка
-        handle_x = self.rect.x + fill_w
-        handle_r = self.rect.h // 2 + 2
+        handle_r = max(scale_ui(6), r.h // 2 + scale_ui(3))
+        handle_x = min(r.right - handle_r + 2, r.x + fill_w)
         pygame.draw.circle(surface, Colors.UI_TEXT,
-                           (handle_x, self.rect.centery), handle_r)
-
-        # Значение
-        draw_text(surface, f"{int(self.value * 100)}%",
-                  self.rect.right + 10, self.rect.centery,
-                  self.font, Colors.UI_TEXT_DIM, anchor="midleft")
+                           (handle_x, r.centery), handle_r)
+        pygame.draw.circle(surface, Colors.UI_BORDER_DIM,
+                           (handle_x, r.centery), handle_r, 1)
 
 
 class MainMenu:
@@ -102,92 +139,48 @@ class MainMenu:
         else:
             self.screen = 'main'
 
-        font_large = create_font(36, bold=True)
-        font_medium = create_font(22)
-        font_small = create_font(16)
-        self.font_large = font_large
-        self.font_medium = font_medium
-        self.font_small = font_small
+        self.refresh_fonts()
 
-        cx = SCREEN_WIDTH // 2
-        btn_w = scale_ui(300)
-        btn_h = scale_ui(50)
-        start_y = scale_ui(280)
-
+        # Кнопки создаются один раз, rect'ы выставляет _layout()
         self.buttons_main = [
-            Button(cx - btn_w // 2, start_y, btn_w, btn_h,
-                   t("menu_singleplayer"), font_medium, 'start'),
-            Button(cx - btn_w // 2, start_y + scale_ui(70), btn_w, btn_h,
-                   t("menu_multiplayer"), font_medium, 'multiplayer'),
-            Button(cx - btn_w // 2, start_y + scale_ui(140), btn_w, btn_h,
-                   t("menu_settings"), font_medium, 'settings'),
-            Button(cx - btn_w // 2, start_y + scale_ui(210), btn_w, btn_h,
-                   t("menu_load"), font_medium, 'load'),
-            Button(cx - btn_w // 2, start_y + scale_ui(280), btn_w, btn_h,
-                   t("menu_quit"), font_medium, 'quit'),
+            Button(t("menu_singleplayer"), 'start'),
+            Button(t("menu_multiplayer"), 'multiplayer'),
+            Button(t("menu_settings"), 'settings'),
+            Button(t("menu_load"), 'load'),
+            Button(t("menu_quit"), 'quit'),
         ]
-
-        # Настройки
-        slider_x = cx - scale_ui(120)
-        slider_w = scale_ui(240)
-        slider_h = scale_ui(16)
-        sy = 200
         self.sliders = [
-            Slider(slider_x, sy, slider_w, slider_h,
-                   t("settings_master_vol"), s.get('master_volume', 0.7), font_small),
-            Slider(slider_x, sy + 60, slider_w, slider_h,
-                   t("settings_music_vol"), s.get('music_volume', 0.5), font_small),
-            Slider(slider_x, sy + 120, slider_w, slider_h,
-                   t("settings_sfx_vol"), s.get('sfx_volume', 0.8), font_small),
-            Slider(slider_x, sy + 180, slider_w, slider_h,
-                   t("settings_particles"), s.get('particle_density', 1.0), font_small),
+            Slider(t("settings_master_vol"), s.get('master_volume', 0.7)),
+            Slider(t("settings_music_vol"), s.get('music_volume', 0.5)),
+            Slider(t("settings_sfx_vol"), s.get('sfx_volume', 0.8)),
+            Slider(t("settings_particles"), s.get('particle_density', 1.0)),
         ]
         self.buttons_settings = [
-            Button(cx - btn_w // 2, sy + 240, btn_w, btn_h,
-                   "", font_small, 'toggle_lang'),
-            Button(cx - btn_w // 2, sy + 300, btn_w, btn_h,
-                   "", font_small, 'toggle_lowq'),
-            Button(cx - btn_w // 2, sy + 360, btn_w, btn_h,
-                   t("settings_nickname"), font_medium, 'nickname'),
-            Button(cx - btn_w // 2, sy + 430, btn_w, btn_h,
-                   t("settings_back"), font_medium, 'back'),
+            Button("", 'toggle_lang'),
+            Button("", 'toggle_lowq'),
+            Button(t("settings_nickname"), 'nickname'),
+            Button(t("settings_back"), 'back'),
         ]
-
-        # Выбор языка
         self.buttons_lang = [
-            Button(cx - btn_w // 2, sy + 50, btn_w, btn_h, t("lang_en"), font_medium, 'en'),
-            Button(cx - btn_w // 2, sy + 120, btn_w, btn_h, t("lang_ru"), font_medium, 'ru'),
+            Button(t("lang_en"), 'en'),
+            Button(t("lang_ru"), 'ru'),
         ]
-
-        # Мультиплеер
-        mp_y = 260
         self.buttons_multiplayer = [
-            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
-                   t("lobby_host"), font_medium, 'host'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(70), btn_w, btn_h,
-                   t("lobby_join"), font_medium, 'join'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(160), btn_w, btn_h,
-                   t("lobby_back"), font_medium, 'back'),
+            Button(t("lobby_host"), 'host'),
+            Button(t("lobby_join"), 'join'),
+            Button(t("lobby_back"), 'back'),
         ]
         self.buttons_mp_host = [
-            Button(cx - btn_w // 2, mp_y, btn_w, btn_h,
-                   "", font_medium, 'edit_port'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(80), btn_w, btn_h,
-                   t("lobby_start_host"), font_medium, 'start_host'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(160), btn_w, btn_h,
-                   t("lobby_back"), font_medium, 'back'),
+            Button("", 'edit_port'),
+            Button(t("lobby_start_host"), 'start_host'),
+            Button(t("lobby_back"), 'back'),
         ]
         self.buttons_mp_join = [
-            Button(cx - btn_w // 2, mp_y - scale_ui(30), btn_w, btn_h,
-                   "", font_medium, 'edit_address'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(30), btn_w, btn_h,
-                   "", font_medium, 'edit_port'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(90), btn_w, btn_h,
-                   t("lobby_connect"), font_medium, 'connect'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(150), btn_w, btn_h,
-                   t("lobby_scan"), font_medium, 'scan_lan'),
-            Button(cx - btn_w // 2, mp_y + scale_ui(210), btn_w, btn_h,
-                   t("lobby_back"), font_medium, 'back'),
+            Button("", 'edit_address'),
+            Button("", 'edit_port'),
+            Button(t("lobby_connect"), 'connect'),
+            Button(t("lobby_scan"), 'scan_lan'),
+            Button(t("lobby_back"), 'back'),
         ]
 
         # Ник/лобби
@@ -206,6 +199,120 @@ class MainMenu:
         # Анимация фона
         self._bg_timer = 0.0
 
+        # Кэш раскладки
+        self._layout_key = None
+        self._sw, self._sh = self._screen_size()
+        self._layout()
+
+    def _screen_size(self):
+        """Размер экрана: surface игры, иначе дисплей, иначе 1280x720."""
+        surf = getattr(self.game, 'screen', None)
+        if surf is not None:
+            try:
+                return surf.get_size()
+            except Exception:
+                pass
+        disp = pygame.display.get_surface()
+        if disp is not None:
+            return disp.get_size()
+        return 1280, 720
+
+    # ================================================================
+    # ШРИФТЫ И РАСКЛАДКА
+    # ================================================================
+    def refresh_fonts(self):
+        """Пересоздать шрифты (вызывается при смене масштаба/размера)."""
+        self.font_title = create_font(52, bold=True)
+        self.font_large = create_font(34, bold=True)
+        self.font_medium = create_font(20)
+        self.font_small = create_font(15)
+        self.font_tiny = create_font(12)
+        for group in (self._all_buttons() if hasattr(self, 'buttons_main') else []):
+            group.font = self.font_medium
+        if hasattr(self, 'sliders'):
+            for sl in self.sliders:
+                sl.font = self.font_small
+                sl.value_font = self.font_small
+
+    def _all_buttons(self):
+        return (self.buttons_main + self.buttons_settings +
+                self.buttons_lang + self.buttons_multiplayer +
+                self.buttons_mp_host + self.buttons_mp_join)
+
+    def _layout(self):
+        """Пересчитать позиции всех элементов от реального размера окна."""
+        # Шрифты виджетов
+        for b in self._all_buttons():
+            b.font = self.font_medium
+        for sl in self.sliders:
+            sl.font = self.font_small
+            sl.value_font = self.font_small
+
+        sw = self._sw
+        sh = self._sh
+        cx = sw // 2
+
+        # Кнопки
+        btn_w = max(scale_ui(300), min(scale_ui(440), int(sw * 0.28)))
+        btn_h = scale_ui(52)
+        gap = scale_ui(12)
+
+        def place_column(buttons, top, big=False):
+            h = int(btn_h * 1.18) if big else btn_h
+            y = top
+            for b in buttons:
+                b.rect = pygame.Rect(cx - btn_w // 2, y, btn_w, h)
+                y += h + gap
+            return y - gap
+
+        # ---- Главное меню ----
+        n = len(self.buttons_main)
+        total = n * btn_h + (n - 1) * gap
+        top = int(sh * 0.40)
+        place_column(self.buttons_main, top)
+
+        # ---- Выбор языка ----
+        lang_h = int(btn_h * 1.25)
+        lang_top = int(sh * 0.42)
+        y = lang_top
+        for b in self.buttons_lang:
+            b.rect = pygame.Rect(cx - btn_w // 2, y, btn_w, lang_h)
+            y += lang_h + scale_ui(18)
+
+        # ---- Настройки ----
+        slider_w = max(scale_ui(320), min(scale_ui(480), int(sw * 0.32)))
+        slider_h = scale_ui(14)
+        slider_x = cx - slider_w // 2
+        row_h = scale_ui(62)
+        sy = int(sh * 0.22)
+        for i, sl in enumerate(self.sliders):
+            sl.rect = pygame.Rect(slider_x, sy + i * row_h, slider_w, slider_h)
+
+        set_top = sy + len(self.sliders) * row_h + scale_ui(10)
+        place_column(self.buttons_settings, set_top)
+
+        # ---- Мультиплеер ----
+        place_column(self.buttons_multiplayer, int(sh * 0.36))
+        place_column(self.buttons_mp_host, int(sh * 0.32))
+        place_column(self.buttons_mp_join, int(sh * 0.28))
+
+    def _ensure_layout(self, surface=None):
+        """Пересчитать раскладку, если размер окна или масштаб изменились."""
+        import config as config_module
+        if surface is not None:
+            sw, sh = surface.get_size()
+        else:
+            sw, sh = self._screen_size()
+        key = (sw, sh, round(config_module.UI_SCALE, 3))
+        if key != self._layout_key:
+            self._layout_key = key
+            self._sw, self._sh = sw, sh
+            self.refresh_fonts()
+            self._layout()
+
+    # ================================================================
+    # ВВОД
+    # ================================================================
     def _parse_port(self, value: str):
         try:
             port = int((value or '').strip())
@@ -216,6 +323,7 @@ class MainMenu:
         return None
 
     def handle_input(self, inp) -> str:
+        self._ensure_layout()
         mouse_pos = inp.mouse_screen
         clicked = inp.mouse_left_pressed
 
@@ -386,6 +494,8 @@ class MainMenu:
         self.sliders[3].label = t("settings_particles")
         self.buttons_settings[2].text = t("settings_nickname")
         self.buttons_settings[3].text = t("settings_back")
+        self.buttons_lang[0].text = t("lang_en")
+        self.buttons_lang[1].text = t("lang_ru")
         self.buttons_multiplayer[0].text = t("lobby_host")
         self.buttons_multiplayer[1].text = t("lobby_join")
         self.buttons_multiplayer[2].text = t("lobby_back")
@@ -434,15 +544,15 @@ class MainMenu:
             self._lan_hosts = []
 
     def _lan_host_rects(self):
+        """Прямоугольники найденных LAN-хостов (под кнопками Join)."""
         rects = []
-        sw = SCREEN_WIDTH
-        w = scale_ui(520)
-        h = scale_ui(28)
-        x = sw // 2 - w // 2
-        y = scale_ui(545)
+        w = max(scale_ui(420), min(scale_ui(560), int(self._sw * 0.32)))
+        h = scale_ui(30)
+        x = self._sw // 2 - w // 2
+        y = self.buttons_mp_join[-1].rect.bottom + scale_ui(26)
         for host in self._lan_hosts[:4]:
             rects.append((pygame.Rect(x, y, w, h), host))
-            y += h + scale_ui(4)
+            y += h + scale_ui(6)
         return rects
 
     def _lan_host_at(self, pos):
@@ -473,7 +583,11 @@ class MainMenu:
                 self._lan_scan_timer = 0.0
                 self._refresh_lan_hosts()
 
+    # ================================================================
+    # РЕНДЕР
+    # ================================================================
     def render(self, surface):
+        self._ensure_layout(surface)
         surface.fill(Colors.UI_BG)
 
         # Декоративные шестерни на фоне
@@ -493,51 +607,143 @@ class MainMenu:
             self._render_mp_join(surface)
 
     def _draw_background(self, surface):
-        """Анимированный индустриальный фон."""
-        import math
-        sw, sh = surface.get_size()
+        """Анимированный индустриальный фон (gruvbox)."""
+        sw, sh = self._sw, self._sh
 
-        # Тёмные шестерни
-        for i in range(5):
-            angle = self._bg_timer * (0.2 + i * 0.1)
-            cx = int(sw * (0.15 + i * 0.2))
-            cy = int(sh * 0.7 + math.sin(self._bg_timer + i) * 30)
-            r = 40 + i * 15
-            color = (35 + i * 3, 32 + i * 2, 28 + i * 2)
-            pygame.draw.circle(surface, color, (cx, cy), r, 3)
-            for j in range(8):
-                a = angle + j * (math.pi / 4)
-                gx = int(cx + math.cos(a) * r)
-                gy = int(cy + math.sin(a) * r)
-                pygame.draw.line(surface, color, (cx, cy), (gx, gy), 2)
+        # Тёплый вертикальный градиент сверху (гладкий, без полос)
+        grad_h = int(sh * 0.35)
+        if grad_h > 8:
+            grad = pygame.Surface((1, max(8, grad_h // 8)))
+            for i in range(grad.get_height()):
+                t_frac = i / grad.get_height()
+                c = (
+                    int(Colors.UI_BG[0] + 7 * (1 - t_frac)),
+                    int(Colors.UI_BG[1] + 5 * (1 - t_frac)),
+                    int(Colors.UI_BG[2] + 3 * (1 - t_frac)),
+                )
+                grad.set_at((0, i), c)
+            grad = pygame.transform.smoothscale(grad, (sw, grad_h))
+            surface.blit(grad, (0, 0))
 
-    def _render_main(self, surface):
-        sw = surface.get_width()
-        # Заголовок
-        draw_text(surface, "Gearworks", sw // 2, 100,
+        # Тёмные шестерни (позиции от размера экрана, размеры от UI_SCALE)
+        gears = (
+            (0.10, 0.82, scale_ui(70), 0.20),
+            (0.30, 0.92, scale_ui(95), -0.14),
+            (0.55, 0.84, scale_ui(120), 0.10),
+            (0.78, 0.90, scale_ui(150), -0.08),
+            (1.02, 0.80, scale_ui(190), 0.06),
+        )
+        for i, (fx, fy, r, speed) in enumerate(gears):
+            angle = self._bg_timer * speed
+            cx = int(sw * fx)
+            cy = int(sh * fy)
+            color = (48 + i * 4, 43 + i * 3, 38 + i * 2)
+            self._draw_gear(surface, cx, cy, r, angle, color)
+
+    def _draw_gear(self, surface, cx, cy, r, angle, color, teeth=10):
+        """Стилизованная шестерня-контур."""
+        ring_w = max(2, r // 12)
+        pygame.draw.circle(surface, color, (cx, cy), r, ring_w)
+        pygame.draw.circle(surface, color, (cx, cy), max(2, r // 5), ring_w)
+        for j in range(teeth):
+            a = angle + j * (2 * math.pi / teeth)
+            gx = int(cx + math.cos(a) * r)
+            gy = int(cy + math.sin(a) * r)
+            ix = int(cx + math.cos(a) * (r - ring_w * 2.2))
+            iy = int(cy + math.sin(a) * (r - ring_w * 2.2))
+            pygame.draw.line(surface, color, (ix, iy), (gx, gy), ring_w)
+
+    # ---- Общие элементы ----
+    def _draw_panel(self, surface, rect):
+        """Панель с тенью и рамкой."""
+        radius = scale_ui(12)
+        shadow = pygame.Rect(rect.x + 3, rect.y + 4, rect.w, rect.h)
+        pygame.draw.rect(surface, Colors.UI_SHADOW, shadow, border_radius=radius)
+        pygame.draw.rect(surface, Colors.UI_PANEL, rect, border_radius=radius)
+        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, rect,
+                         width=max(1, scale_ui(2)), border_radius=radius)
+
+    def _draw_title(self, surface, title, subtitle=None):
+        sw, sh = self._sw, self._sh
+        y = int(sh * 0.11)
+        draw_text(surface, title, sw // 2, y,
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-        draw_text(surface, "Industrial Age", sw // 2, 145,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
-        draw_text(surface, f"{self.nickname}", sw // 2, 200,
-                  self.font_small, Colors.ORANGE_GLOW, anchor="center")
+        # Акцентная линия под заголовком
+        line_w = scale_ui(140)
+        line_y = y + scale_ui(38)
+        pygame.draw.rect(surface, Colors.UI_ACCENT,
+                         (sw // 2 - line_w // 2, line_y, line_w, max(2, scale_ui(3))),
+                         border_radius=scale_ui(2))
+        if subtitle:
+            draw_text(surface, subtitle, sw // 2, line_y + scale_ui(14),
+                      self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
+    def _draw_version(self, surface):
+        draw_text(surface, "v0.1.1 — Python + Pygame CE",
+                  self._sw // 2, self._sh - scale_ui(42),
+                  self.font_tiny, Colors.UI_TEXT_DIM, anchor="center")
+
+    # ---- Экраны ----
+    def _render_main(self, surface):
+        sw, sh = self._sw, self._sh
+
+        # Логотип
+        draw_text(surface, "Gearworks", sw // 2, int(sh * 0.10),
+                  self.font_title, Colors.UI_HIGHLIGHT, anchor="center")
+        draw_text(surface, "Industrial Age", sw // 2, int(sh * 0.10) + scale_ui(62),
+                  self.font_medium, Colors.UI_TEXT_DIM, anchor="center")
+
+        # Акцентная линия
+        line_w = scale_ui(180)
+        ly = int(sh * 0.10) + scale_ui(96)
+        pygame.draw.rect(surface, Colors.UI_ACCENT,
+                         (sw // 2 - line_w // 2, ly, line_w, max(2, scale_ui(3))),
+                         border_radius=scale_ui(2))
+
+        # Ник в «чипе»
+        nick_y = ly + scale_ui(26)
+        nick_surf_w = max(scale_ui(120), self.font_small.size(self.nickname)[0] + scale_ui(28))
+        chip = pygame.Rect(sw // 2 - nick_surf_w // 2, nick_y,
+                           nick_surf_w, scale_ui(30))
+        pygame.draw.rect(surface, Colors.UI_BG_LIGHT, chip,
+                         border_radius=scale_ui(15))
+        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, chip, width=1,
+                         border_radius=scale_ui(15))
+        draw_text(surface, self.nickname, chip.centerx, chip.centery,
+                  self.font_small, Colors.UI_ACCENT, anchor="center")
+
+        # Панель с кнопками
+        first = self.buttons_main[0].rect
+        last = self.buttons_main[-1].rect
+        pad = scale_ui(18)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
 
         for btn in self.buttons_main:
             btn.render(surface)
 
-        # Подсказка
-        draw_text(surface, "v0.1.1 — Python + Pygame CE",
-                  sw // 2, surface.get_height() - 30,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        self._draw_version(surface)
 
     def _render_settings(self, surface):
-        sw = surface.get_width()
-        draw_text(surface, t("settings_title"), sw // 2, 100,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        sw, sh = self._sw, self._sh
+        self._draw_title(surface, t("settings_title"))
 
         # Ник
         nick_color = Colors.YELLOW_WARN if self.nickname_editing else Colors.UI_TEXT
-        draw_text(surface, f"{self.nickname}", sw // 2, 155,
+        nick_y = int(sh * 0.11) + scale_ui(62)
+        draw_text(surface, f"{self.nickname}", sw // 2, nick_y,
                   self.font_medium, nick_color, anchor="center")
+
+        # Панель вокруг слайдеров и кнопок
+        top = self.sliders[0].rect.y - scale_ui(38)
+        bottom = self.buttons_settings[-1].rect.bottom
+        pad_x = scale_ui(30)
+        panel_w = max(self.sliders[0].rect.w, self.buttons_settings[0].rect.w) + pad_x * 2
+        panel = pygame.Rect(sw // 2 - panel_w // 2, top,
+                            panel_w, bottom - top + scale_ui(24))
+        self._draw_panel(surface, panel)
 
         for slider in self.sliders:
             slider.render(surface)
@@ -554,73 +760,126 @@ class MainMenu:
         for btn in self.buttons_settings:
             btn.render(surface)
 
-    def _render_multiplayer(self, surface):
-        sw = surface.get_width()
-        draw_text(surface, t("lobby_title"), sw // 2, 140,
+        self._draw_version(surface)
+
+    def _render_language_select(self, surface):
+        sw, sh = self._sw, self._sh
+
+        draw_text(surface, t("lang_select_title"), sw // 2, int(sh * 0.18),
                   self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
-                  sw // 2, 190,
+
+        line_w = scale_ui(160)
+        ly = int(sh * 0.18) + scale_ui(50)
+        pygame.draw.rect(surface, Colors.UI_ACCENT,
+                         (sw // 2 - line_w // 2, ly, line_w, max(2, scale_ui(3))),
+                         border_radius=scale_ui(2))
+
+        draw_text(surface, "Choose your language", sw // 2, ly + scale_ui(18),
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
+        # Панель с кнопками
+        first = self.buttons_lang[0].rect
+        last = self.buttons_lang[-1].rect
+        pad = scale_ui(22)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+
+        for btn in self.buttons_lang:
+            btn.render(surface)
+
+        self._draw_version(surface)
+
+    def _render_multiplayer(self, surface):
+        sw, sh = self._sw, self._sh
+        self._draw_title(surface, t("lobby_title"),
+                         f"{t('settings_nickname')}: {self.nickname}")
+
+        first = self.buttons_multiplayer[0].rect
+        last = self.buttons_multiplayer[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+
         for btn in self.buttons_multiplayer:
             btn.render(surface)
+
         if self.mp_status:
-            draw_text(surface, self.mp_status, sw // 2, surface.get_height() - 50,
+            draw_text(surface, self.mp_status, sw // 2, sh - scale_ui(90),
                       self.font_small, Colors.YELLOW_WARN, anchor="center")
+        self._draw_version(surface)
 
     def _render_mp_host(self, surface):
-        sw = surface.get_width()
-        draw_text(surface, t("lobby_host"), sw // 2, 140,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        sw, sh = self._sw, self._sh
+        self._draw_title(surface, t("lobby_host"),
+                         f"{t('settings_nickname')}: {self.nickname}")
+
         self.buttons_mp_host[0].text = f"{t('lobby_port')}: {self.mp_port}"
+
+        first = self.buttons_mp_host[0].rect
+        last = self.buttons_mp_host[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+
         for btn in self.buttons_mp_host:
             btn.render(surface)
-        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
-                  sw // 2, 470,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+
         if self.mp_status:
-            draw_text(surface, self.mp_status, sw // 2, 520,
+            draw_text(surface, self.mp_status, sw // 2,
+                      panel.bottom + scale_ui(26),
                       self.font_small, Colors.YELLOW_WARN, anchor="center")
+        self._draw_version(surface)
 
     def _render_mp_join(self, surface):
-        sw = surface.get_width()
-        draw_text(surface, t("lobby_join"), sw // 2, 120,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-        draw_text(surface, f"{t('settings_nickname')}: {self.nickname}",
-                  sw // 2, 160,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        sw, sh = self._sw, self._sh
+        self._draw_title(surface, t("lobby_join"),
+                         f"{t('settings_nickname')}: {self.nickname}")
+
         self.buttons_mp_join[0].text = f"{t('lobby_address')}: {self.mp_address}"
         self.buttons_mp_join[1].text = f"{t('lobby_port')}: {self.mp_port}"
+
+        first = self.buttons_mp_join[0].rect
+        last = self.buttons_mp_join[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+
         for btn in self.buttons_mp_join:
             btn.render(surface)
 
         # Найденные хосты в LAN
         host_rects = self._lan_host_rects()
+        status_y = sh - scale_ui(90)
         if host_rects:
-            draw_text(surface, "LAN:", sw // 2, 530,
+            draw_text(surface, "LAN:", sw // 2, host_rects[0][0].y - scale_ui(24),
                       self.font_small, Colors.UI_TEXT_DIM, anchor="center")
             for rect, host in host_rects:
                 hovered = rect.collidepoint(pygame.mouse.get_pos())
                 color = Colors.UI_BUTTON_HOVER if hovered else Colors.UI_BG_LIGHT
-                pygame.draw.rect(surface, color, rect)
-                pygame.draw.rect(surface, Colors.UI_BORDER, rect, 1)
+                pygame.draw.rect(surface, color, rect, border_radius=scale_ui(6))
+                pygame.draw.rect(surface,
+                                 Colors.UI_HIGHLIGHT if hovered else Colors.UI_BORDER_DIM,
+                                 rect, width=1, border_radius=scale_ui(6))
                 label = f"{host.get('name', 'Host')}  {host.get('ip')}:{host.get('port')}  ({host.get('players', 0)})"
                 draw_text(surface, label, rect.centerx, rect.centery,
                           self.font_small, Colors.UI_TEXT, anchor="center")
+            status_y = host_rects[-1][0].bottom + scale_ui(20)
         elif self._lan_scanner:
             # Показываем "нет хостов" только если статус не "Scanning..."
             if self.mp_status != t("lobby_scanning"):
                 draw_text(surface, t("lobby_no_hosts"),
-                          sw // 2, 560,
+                          sw // 2, panel.bottom + scale_ui(26),
                           self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
         if self.mp_status:
-            draw_text(surface, self.mp_status, sw // 2, 695,
+            draw_text(surface, self.mp_status, sw // 2, status_y,
                       self.font_small, Colors.YELLOW_WARN, anchor="center")
-
-    def _render_language_select(self, surface):
-        sw = surface.get_width()
-        draw_text(surface, t("lang_select_title"), sw // 2, 180,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-
-        for btn in self.buttons_lang:
-            btn.render(surface)
+        self._draw_version(surface)

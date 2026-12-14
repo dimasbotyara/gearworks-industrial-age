@@ -11,13 +11,17 @@ class Chat:
 
     def __init__(self, game):
         self.game = game
-        self.font = create_font(13)
+        self.refresh_fonts()
         self.messages = []  # [(nickname, text, timestamp)]
         self.max_messages = 50
         self.visible_messages = 8
         self.is_open = False
         self.input_text = ""
         self.fade_timer = 0.0
+
+    def refresh_fonts(self):
+        """Пересоздать шрифты после смены масштаба UI."""
+        self.font = create_font(13)
         self.fade_duration = 8.0
 
     def add_message(self, nickname: str, text: str):

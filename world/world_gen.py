@@ -429,8 +429,8 @@ class WorldGenerator:
                             offset_y = self.rng.uniform(4, 28)
                             wx = tx * 32 + offset_x
                             wy = ty * 32 + offset_y
-                            radius = self.rng.randint(8, 14)
-                            green_var = self.rng.randint(-20, 20)
+                            radius = self.rng.randint(11, 18)
+                            green_var = self.rng.randint(-26, 26)
                             trees_data.append({
                                 'wx': wx, 'wy': wy,
                                 'radius': radius, 'green_var': green_var,

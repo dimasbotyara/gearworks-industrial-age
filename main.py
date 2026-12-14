@@ -16,9 +16,21 @@ def main():
     settings = settings_manager.load()
 
     # Получаем разрешение из настроек (автоопределённое)
-    screen_w = settings.get("screen_width", 1920)
-    screen_h = settings.get("screen_height", 1080)
     fullscreen = settings.get("fullscreen", True)
+
+    # Полный экран — всегда нативное разрешение монитора, чтобы
+    # интерфейс не «съезжал» и корректно масштабировался.
+    if fullscreen:
+        try:
+            screen_w, screen_h = pygame.display.get_desktop_sizes()[0]
+        except Exception:
+            screen_w = settings.get("screen_width", 1920)
+            screen_h = settings.get("screen_height", 1080)
+        flags = pygame.FULLSCREEN
+    else:
+        screen_w = settings.get("screen_width", 1920)
+        screen_h = settings.get("screen_height", 1080)
+        flags = pygame.RESIZABLE
 
     # ✅ ВЫЧИСЛЯЕМ UI SCALE
     from config import calculate_ui_scale
@@ -27,10 +39,6 @@ def main():
     print(f"[UI] Разрешение: {screen_w}x{screen_h}, Scale: {config.UI_SCALE:.2f}x")
 
     # Создаём окно
-    if fullscreen:
-        flags = pygame.FULLSCREEN
-    else:
-        flags = pygame.RESIZABLE
 
     screen = pygame.display.set_mode(
         (screen_w, screen_h),
@@ -56,12 +64,21 @@ def main():
                 running = False
                 break
             if event.type == pygame.VIDEORESIZE:
+                # Пересоздаём дисплей с новым размером окна
+                new_flags = pygame.FULLSCREEN if settings.get("fullscreen") else pygame.RESIZABLE
+                screen = pygame.display.set_mode(
+                    (event.w, event.h), new_flags,
+                    vsync=1 if settings.get("vsync", True) else 0,
+                )
+                game.screen = screen
+                game._windowed_size = (event.w, event.h)
                 # Пересчитываем scale при ресайзе
                 config.UI_SCALE = calculate_ui_scale(event.w, event.h)
                 game.camera.on_resize(event.w, event.h)
-                # Сбрасываем кэш шрифтов
+                # Сбрасываем кэш шрифтов и пересоздаём их
                 from utils import _font_cache
                 _font_cache.clear()
+                game._refresh_fonts()
 
         if not running:
             break

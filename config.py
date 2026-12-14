@@ -116,21 +116,31 @@ class Colors:
     # Загрязнение
     POLLUTION_CLOUD = (80, 60, 50, 80)
 
-    # UI
-    UI_BG = (30, 28, 26)
-    UI_BG_LIGHT = (45, 42, 38)
-    UI_BORDER = (80, 75, 65)
-    UI_TEXT = (220, 215, 200)
-    UI_TEXT_DIM = (140, 135, 120)
-    UI_HIGHLIGHT = (200, 160, 50)
-    UI_BUTTON = (60, 55, 48)
-    UI_BUTTON_HOVER = (75, 70, 60)
-    UI_BUTTON_PRESS = (50, 45, 38)
-    UI_HEALTH_GREEN = (50, 180, 60)
-    UI_HEALTH_RED = (200, 50, 40)
-    UI_ENERGY_YELLOW = (220, 200, 50)
-    UI_SLOT_EMPTY = (40, 38, 35)
-    UI_SLOT_FILLED = (55, 52, 46)
+    # UI — палитра Gruvbox (тёплый ретро-индустриал)
+    UI_BG = (40, 40, 40)            # #282828 — gruvbox bg0
+    UI_BG_LIGHT = (60, 56, 54)      # #3c3836 — gruvbox bg1
+    UI_BG_SOFT = (50, 48, 47)       # #32302f — gruvbox bg0_s
+    UI_PANEL = (50, 48, 47)         # панели меню
+    UI_BORDER = (146, 131, 116)     # #928374 — gruvbox gray
+    UI_BORDER_DIM = (80, 73, 66)    # приглушённая рамка
+    UI_TEXT = (235, 219, 178)       # #ebdbb2 — gruvbox fg
+    UI_TEXT_DIM = (168, 153, 132)   # #a89984 — gruvbox fg4
+    UI_HIGHLIGHT = (250, 189, 47)   # #fabd2f — gruvbox yellow
+    UI_BUTTON = (60, 56, 54)        # #3c3836
+    UI_BUTTON_HOVER = (80, 73, 69)  # подсветка
+    UI_BUTTON_PRESS = (45, 42, 41)  # нажатие
+    UI_ACCENT = (254, 128, 25)      # #fe8019 — gruvbox orange (акценты)
+    UI_GREEN = (184, 187, 38)       # #b8bb26 — gruvbox green
+    UI_RED = (251, 73, 52)          # #fb4934 — gruvbox red
+    UI_BLUE = (131, 165, 152)       # #83a598 — gruvbox blue
+    UI_PURPLE = (211, 134, 155)     # #d3869b — gruvbox purple
+    UI_AQUA = (142, 192, 124)       # #8ec07c — gruvbox aqua
+    UI_SHADOW = (28, 27, 26)        # тени панелей
+    UI_HEALTH_GREEN = (142, 192, 124)
+    UI_HEALTH_RED = (251, 73, 52)
+    UI_ENERGY_YELLOW = (250, 189, 47)
+    UI_SLOT_EMPTY = (50, 48, 47)
+    UI_SLOT_FILLED = (68, 63, 60)
 
     # Трассеры и эффекты
     BULLET_TRACER = (255, 240, 150)
@@ -334,6 +344,42 @@ PLAYER_HEALTH = 200
 PLAYER_INVENTORY_SIZE = 40
 PLAYER_MINING_SPEED = 0.5
 PLAYER_MINING_RANGE = 2
+
+# Максимальная дистанция установки/сноса зданий (в тайлах от игрока)
+PLAYER_BUILD_RANGE = 7
+
+# Время ручного сноса зданий (секунды, разные здания — разное время)
+BUILDING_MINE_TIMES = {
+    ItemType.CONVEYOR: 0.35,
+    ItemType.CONVEYOR_FAST: 0.35,
+    ItemType.SPLITTER: 0.6,
+    ItemType.INSERTER: 0.5,
+    ItemType.FILTER_INSERTER: 0.5,
+    ItemType.DRILL_BURNER: 1.0,
+    ItemType.DRILL_ELECTRIC: 1.6,
+    ItemType.FURNACE_STONE: 1.2,
+    ItemType.FURNACE_ELECTRIC: 2.2,
+    ItemType.ASSEMBLER: 1.8,
+    ItemType.STORAGE: 1.0,
+    ItemType.PIPE: 0.25,
+    ItemType.WATER_PUMP: 0.8,
+    ItemType.BOILER: 1.8,
+    ItemType.STEAM_TURBINE: 2.5,
+    ItemType.PUMPJACK: 2.0,
+    ItemType.REFINERY: 3.0,
+    ItemType.CHEMICAL_PLANT: 2.2,
+    ItemType.LAB: 1.8,
+    ItemType.WALL: 0.7,
+    ItemType.TURRET_GUN: 1.5,
+    ItemType.TURRET_LASER: 2.5,
+    ItemType.TURRET_FLAME: 2.0,
+    ItemType.POWER_POLE_SMALL: 0.4,
+    ItemType.POWER_POLE_BIG: 0.8,
+    ItemType.SUBSTATION: 1.2,
+    ItemType.RAIL: 0.25,
+    ItemType.TRAIN_STATION: 2.0,
+    ItemType.ROCKET_SILO: 6.0,
+}
 
 # ============================================================
 # ТРАНСПОРТ

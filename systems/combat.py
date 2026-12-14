@@ -254,13 +254,28 @@ class CombatSystem:
                     )
                 continue
 
-            # Проверяем попадание в стену (пуля не проходит через здания)
+            # Проверяем попадание в дерево (пуля НЕ проходит сквозь деревья)
+            if tree_manager:
+                tree = tree_manager.get_tree_hit(bullet.x, bullet.y)
+                if tree is not None:
+                    wood = tree.take_damage(bullet.damage)
+                    if bullet.explosive:
+                        self._do_explosion(
+                            bullet.x, bullet.y,
+                            bullet.explosion_radius,
+                            bullet.damage,
+                            targets, buildings, grid, tree_manager,
+                            pollution_system
+                        )
+                    elif random.random() < 0.15:
+                        tree.ignite()
+                    bullet.alive = False
+                    continue
+
+            # Проверяем попадание в здание-преграду (вода пули не останавливает)
             if grid:
                 tx = int(bullet.x // TILE_SIZE)
                 ty = int(bullet.y // TILE_SIZE)
-                tile = grid.get_tile(tx, ty)
-                if tile and tile.is_water:
-                    bullet.alive = False
                 building = grid.get_building_at(tx, ty)
                 if building and not hasattr(building, 'accept_item'):
                     # Попали в здание-преграду
