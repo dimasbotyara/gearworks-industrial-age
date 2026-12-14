@@ -525,7 +525,7 @@ class MainMenu:
             btn.render(surface)
 
         # Подсказка
-        draw_text(surface, "v0.1 — Python + Pygame CE",
+        draw_text(surface, "v0.1.1 — Python + Pygame CE",
                   sw // 2, surface.get_height() - 30,
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
