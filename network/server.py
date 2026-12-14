@@ -180,41 +180,94 @@ class GameServer:
             'buildings': [b.to_dict() for b in self.game.grid.all_buildings],
             'pollution': self.game.pollution.to_dict(),
             'research': self.game.research.to_dict(),
+            'seed': (self.game.world_meta or {}).get('seed'),
         }
         msg = encode(MessageType.WORLD_SYNC, world_data)
         await websocket.send(msg)
 
     async def _sync_loop(self):
-        """Периодическая синхронизация: кусаки, загрязнение."""
+        """Периодическая синхронизация: хост, кусаки, загрязнение."""
+        biter_timer = 0.0
         while self.running:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.1)
+            biter_timer += 0.1
 
-            if self.game.biters:
-                biter_data = {
-                    'biters': [
-                        {'x': round(b.x, 1), 'y': round(b.y, 1),
-                         'hp': round(b.health, 1), 'type': b.size_type}
-                        for b in self.game.biters.biters[:100]  # Лимит
-                    ],
-                    'evolution': round(self.game.pollution.evolution, 4),
+            # Позиция хоста
+            if self.game.player:
+                p = self.game.player
+                host_state = {
+                    'id': 'host',
+                    'x': round(p.x, 1),
+                    'y': round(p.y, 1),
+                    'a': round(p.angle, 2),
+                    'hp': round(p.health, 1),
+                    'v': p.in_vehicle is not None,
                 }
-                msg = encode(MessageType.BITER_SYNC, biter_data)
-                await self._broadcast(msg)
+                await self._broadcast(encode(MessageType.PLAYER_UPDATE, host_state))
+
+            if biter_timer >= 1.0:
+                biter_timer = 0.0
+                if self.game.biters:
+                    biter_data = {
+                        'biters': [
+                            {'x': round(b.x, 1), 'y': round(b.y, 1),
+                             'hp': round(b.health, 1), 'type': b.size_type}
+                            for b in self.game.biters.biters[:100]  # Лимит
+                        ],
+                        'evolution': round(self.game.pollution.evolution, 4),
+                    }
+                    msg = encode(MessageType.BITER_SYNC, biter_data)
+                    await self._broadcast(msg)
 
     def _apply_build(self, data):
         """Применить постройку от клиента."""
         from core.game import BUILDING_CLASSES
+        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+        from buildings.pipes import Pipe
+        from buildings.rocket_silo import RocketSilo
+
+        if self.game.grid is None:
+            return
         item_type = data.get('item')
         tx, ty = data.get('tx', 0), data.get('ty', 0)
         rotation = data.get('r', 0)
 
-        if item_type in BUILDING_CLASSES:
-            building = BUILDING_CLASSES[item_type](tx, ty, rotation)
-            self.game.grid.place_building(building, tx, ty)
+        if item_type not in BUILDING_CLASSES:
+            return
+
+        building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+        if not self.game.grid.place_building(building, tx, ty):
+            return
+
+        if hasattr(building, 'pollution_rate') and building.pollution_rate > 0 and self.game.pollution:
+            self.game.pollution.register_source(building)
+        if isinstance(building, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
+            self.game.power_grid.add_pole(building)
+        if isinstance(building, Pipe) and self.game.fluid_system:
+            self.game.fluid_system.mark_dirty()
+        if isinstance(building, RocketSilo):
+            self.game.rocket_silo = building
 
     def _apply_demolish(self, data):
+        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
+        from buildings.pipes import Pipe
+        from buildings.rocket_silo import RocketSilo
+
+        if self.game.grid is None:
+            return
         tx, ty = data.get('tx', 0), data.get('ty', 0)
-        self.game.grid.remove_building(tx, ty)
+        removed = self.game.grid.remove_building(tx, ty)
+        if not removed:
+            return
+
+        if self.game.pollution:
+            self.game.pollution.unregister_source(removed)
+        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
+            self.game.power_grid.remove_pole(removed)
+        if isinstance(removed, Pipe) and self.game.fluid_system:
+            self.game.fluid_system.mark_dirty()
+        if isinstance(removed, RocketSilo) and removed is self.game.rocket_silo:
+            self.game.rocket_silo = None
 
     def _apply_shoot(self, data):
         import math
