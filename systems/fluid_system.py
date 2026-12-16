@@ -23,48 +23,37 @@ class FluidSystem:
         self._dirty = True
 
     def rebuild_networks(self):
-        """
-        Перестроить сети труб (flood fill).
-        Каждая связная группа труб = одна сеть.
-        """
+        """Перестроить сети труб (flood fill)."""
         self.pipe_networks.clear()
         visited = set()
 
         for building in self.grid.all_buildings:
-            if not isinstance(building, Pipe):
-                continue
-            if id(building) in visited:
+            if not isinstance(building, Pipe) or id(building) in visited:
                 continue
 
-            # BFS по трубам
             network_pipes = []
             queue = [building]
             while queue:
                 current = queue.pop(0)
-                if id(current) in visited:
-                    continue
-                if not isinstance(current, Pipe):
+                if id(current) in visited or not isinstance(current, Pipe):
                     continue
                 visited.add(id(current))
                 network_pipes.append(current)
-
                 for _, neighbor in current.connections:
                     if isinstance(neighbor, Pipe) and id(neighbor) not in visited:
                         queue.append(neighbor)
 
             if network_pipes:
-                # Определяем тип жидкости в сети
-                fluid_type = FluidType.NONE
-                total = 0.0
-                for p in network_pipes:
-                    if p.fluid_type != FluidType.NONE:
-                        fluid_type = p.fluid_type
-                    total += p.fluid_amount
-
+                types = {p.fluid_type for p in network_pipes
+                         if p.fluid_type != FluidType.NONE}
+                # A connected network can contain distinct fluids (for example,
+                # after joining two lines). Never silently convert or mix them.
+                fluid_type = next(iter(types)) if len(types) == 1 else FluidType.NONE
                 self.pipe_networks.append({
                     'pipes': network_pipes,
                     'fluid_type': fluid_type,
-                    'total_fluid': total,
+                    'mixed': len(types) > 1,
+                    'total_fluid': sum(p.fluid_amount for p in network_pipes),
                 })
 
         self._dirty = False
@@ -79,52 +68,42 @@ class FluidSystem:
         if self._dirty:
             self.rebuild_networks()
 
-        # Балансировка жидкости внутри каждой сети
         for network in self.pipe_networks:
             self._balance_network(network)
 
     def _balance_network(self, network: dict):
-        """
-        Быстрая балансировка: равномерно распределяем
-        жидкость по всем трубам в сети.
-        """
+        """Равномерно распределить однородную жидкость по трубам сети."""
         pipes = network['pipes']
-        if not pipes:
+        if not pipes or network.get('mixed', False):
             return
 
-        total = 0.0
-        fluid_type = FluidType.NONE
-
-        for p in pipes:
-            total += p.fluid_amount
-            if p.fluid_type != FluidType.NONE:
-                fluid_type = p.fluid_type
-
+        total = sum(p.fluid_amount for p in pipes)
+        fluid_type = next((p.fluid_type for p in pipes
+                           if p.fluid_type != FluidType.NONE), FluidType.NONE)
         if total <= 0 or fluid_type == FluidType.NONE:
             return
 
-        # Равномерное распределение
         avg = total / len(pipes)
-        for p in pipes:
-            p.fluid_type = fluid_type
-            # Плавно приближаемся к среднему (не мгновенно)
-            diff = avg - p.fluid_amount
-            p.fluid_amount += diff * 0.3
+        for pipe in pipes:
+            # Do not overwrite an incompatible pipe's fluid. This can happen
+            # when fluid was injected after the network cache was rebuilt.
+            if pipe.fluid_type not in (FluidType.NONE, fluid_type):
+                return
+        for pipe in pipes:
+            pipe.fluid_type = fluid_type
+            pipe.fluid_amount += (avg - pipe.fluid_amount) * 0.3
 
         network['fluid_type'] = fluid_type
         network['total_fluid'] = total
 
     def get_network_stats(self) -> list:
         """Статистика сетей для отладки."""
-        stats = []
-        for i, net in enumerate(self.pipe_networks):
-            stats.append({
-                'id': i,
-                'pipes': len(net['pipes']),
-                'fluid': net['fluid_type'],
-                'total': round(net['total_fluid'], 1),
-            })
-        return stats
+        return [{
+            'id': i,
+            'pipes': len(net['pipes']),
+            'fluid': net['fluid_type'],
+            'total': round(net['total_fluid'], 1),
+        } for i, net in enumerate(self.pipe_networks)]
 
     def invalidate_all(self):
         """Сбросить кэш всех труб."""
