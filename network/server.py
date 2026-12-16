@@ -27,6 +27,8 @@ class GameServer:
 
         self.clients = {}       # websocket -> {'id': str, 'nickname': str, ...}
         self.player_states = {} # player_id -> {x, y, angle, hp, ...}
+        if not hasattr(game, 'multiplayer_inventories'):
+            game.multiplayer_inventories = {}
 
         self.running = False
         self._thread = None
@@ -150,7 +152,40 @@ class GameServer:
         client_id = client.get('id', '')
 
         if msg_type == MessageType.HANDSHAKE:
-            client['nickname'] = data.get('nickname', 'Unknown')
+            nickname = data.get('nickname', 'Unknown')
+            client['nickname'] = nickname[:64] if isinstance(nickname, str) else 'Unknown'
+            profile_id = data.get('profile_id')
+            if not isinstance(profile_id, str) or not profile_id or len(profile_id) > 128:
+                profile_id = client_id
+            client['profile_id'] = profile_id
+
+            saved = self.game.multiplayer_inventories.get(profile_id, {})
+            await websocket.send(encode(MessageType.INVENTORY_SYNC, {
+                'profile_id': profile_id,
+                'inventory': saved.get('inventory') if isinstance(saved, dict) else None,
+            }))
+
+        elif msg_type == MessageType.INVENTORY_UPDATE:
+            profile_id = client.get('profile_id')
+            inventory = data.get('inventory')
+            if profile_id and isinstance(inventory, list) and len(inventory) <= 256:
+                # Only persist well-formed slots and associate them with the
+                # profile established by the handshake, never a client-supplied key.
+                slots = []
+                for slot in inventory:
+                    if slot is None:
+                        slots.append(None)
+                    elif (isinstance(slot, dict)
+                          and isinstance(slot.get('type'), str)
+                          and isinstance(slot.get('count'), int)
+                          and 0 < slot['count'] <= 10000):
+                        slots.append({'type': slot['type'], 'count': slot['count']})
+                    else:
+                        slots.append(None)
+                self.game.multiplayer_inventories[profile_id] = {
+                    'nickname': client.get('nickname', 'Unknown'),
+                    'inventory': slots,
+                }
 
         elif msg_type == MessageType.PLAYER_UPDATE:
             self.player_states[client_id] = data

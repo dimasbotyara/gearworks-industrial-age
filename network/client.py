@@ -5,6 +5,7 @@ network/client.py — Клиент мультиплеера.
 import asyncio
 import threading
 import time
+import uuid
 import websockets
 from network.protocol import (
     MessageType, encode, decode,
@@ -78,6 +79,18 @@ class GameClient:
     def __init__(self, game):
         self.game = game
         self.player_id = None
+        settings = getattr(game, 'settings', {})
+        profile_id = settings.get('multiplayer_profile_id') if isinstance(settings, dict) else None
+        if not isinstance(profile_id, str) or not profile_id:
+            profile_id = uuid.uuid4().hex
+            if isinstance(settings, dict):
+                settings['multiplayer_profile_id'] = profile_id
+                manager = getattr(game, 'settings_manager', None)
+                if manager and hasattr(manager, 'save'):
+                    manager.save(settings)
+        self.profile_id = profile_id
+        self._inventory_sync_received = False
+        self._last_inventory_payload = None
         self.connected = False
         self.remote_players = {}  # id -> RemotePlayer
 
@@ -129,6 +142,8 @@ class GameClient:
         self._reconnect_delay_current = self.reconnect_delay
         self.status = "connecting"
         self.connected = False
+        self._inventory_sync_received = False
+        self._last_inventory_payload = None
         self.player_id = None
         self.remote_players.clear()
         self._send_queue.clear()
@@ -235,10 +250,14 @@ class GameClient:
             self.status = "connected"
             print("[Client] Подключён!")
 
-            # Отправляем рукопожатие
+            # Отправляем рукопожатие с постоянным ID профиля для загрузки
+            # инвентаря с хоста после переподключения.
+            self._inventory_sync_received = False
+            self._last_inventory_payload = None
             nickname = self.game.settings.get('nickname', 'Engineer')
             handshake = encode(MessageType.HANDSHAKE, {
                 'nickname': nickname,
+                'profile_id': self.profile_id,
             })
             await ws.send(handshake)
 
@@ -286,6 +305,9 @@ class GameClient:
             except Exception as e:
                 print(f"[Client] Ошибка обработки сообщения: {e}")
 
+        # Отправляем изменившийся инвентарь на хост после получения снимка.
+        self._send_inventory_update()
+
         # Отправляем позицию
         self._send_timer += dt
         if self._send_timer >= self._send_interval:
@@ -312,6 +334,15 @@ class GameClient:
         if msg_type == MessageType.HANDSHAKE_ACK:
             self.player_id = data.get('id')
             print(f"[Client] Мой ID: {self.player_id}")
+
+        elif msg_type == MessageType.INVENTORY_SYNC:
+            if data.get('profile_id') == self.profile_id:
+                player = getattr(self.game, 'player', None)
+                saved_inventory = data.get('inventory')
+                if player and isinstance(saved_inventory, list):
+                    player.inventory.load_from_dict(saved_inventory)
+                self._inventory_sync_received = True
+                self._send_inventory_update(force=True)
 
         elif msg_type == MessageType.PLAYER_UPDATE:
             pid = data.get('id')
@@ -362,6 +393,18 @@ class GameClient:
         elif msg_type == MessageType.PONG:
             sent = data.get('t', 0)
             self.ping = int((time.time() - sent) * 1000)
+
+    def _send_inventory_update(self, force=False):
+        """Send a changed local inventory snapshot after server sync completes."""
+        player = getattr(self.game, 'player', None)
+        if not self._inventory_sync_received or player is None:
+            return
+        inventory = player.inventory.to_dict()
+        if force or inventory != self._last_inventory_payload:
+            self._send_queue.append(encode(MessageType.INVENTORY_UPDATE, {
+                'inventory': inventory,
+            }))
+            self._last_inventory_payload = inventory
 
     def _send_player_state(self):
         if self.player_id is None or self.game.player is None:

@@ -134,13 +134,18 @@ class CraftingTests(unittest.TestCase):
         craft = CraftingSystem()
         craft.start_hand_craft(ItemType.IRON_GEAR, inv)
         grid = SimpleNamespace(to_dict=lambda: {}, all_buildings=[])
+        multiplayer_inventories = {
+            'profile-1': {'nickname': 'Engineer', 'inventory': [None]}
+        }
         game = SimpleNamespace(world_meta={}, player=obj, grid=grid, tree_manager=obj,
                                pollution=obj, power_grid=obj, research=obj, biters=obj,
-                               vehicles=obj, combat=obj, rocket_silo=None, crafting=craft)
+                               vehicles=obj, combat=obj, rocket_silo=None, crafting=craft,
+                               multiplayer_inventories=multiplayer_inventories)
         with tempfile.TemporaryDirectory() as tmp, patch('save.save_system.SAVE_DIR', Path(tmp)):
             self.assertTrue(SaveSystem().save('test.json', game))
             data = json.loads((Path(tmp) / 'test.json').read_text())
             self.assertEqual(data['craft_queue'][0]['item_type'], ItemType.IRON_GEAR)
+            self.assertEqual(data['multiplayer_inventories'], multiplayer_inventories)
 
 
 class InventoryUITests(unittest.TestCase):
