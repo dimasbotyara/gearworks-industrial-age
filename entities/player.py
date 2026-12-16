@@ -803,5 +803,5 @@ class Player:
         self.armor = data.get('armor')
         self.alive = data.get('alive', True)
         inv_data = data.get('inventory')
-        if inv_data:
+        if inv_data is not None:
             self.inventory.load_from_dict(inv_data)
