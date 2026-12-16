@@ -17,6 +17,8 @@ class MessageType:
     PLAYER_UPDATE = 10      # Позиция, направление, состояние игрока
     PLAYER_JOIN = 11
     PLAYER_LEAVE = 12
+    INVENTORY_UPDATE = 13   # Инвентарь клиента -> хост
+    INVENTORY_SYNC = 14     # Сохранённый инвентарь хост -> клиент
 
     # Действия
     BUILD = 20              # Постройка здания

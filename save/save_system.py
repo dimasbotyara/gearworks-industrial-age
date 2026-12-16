@@ -34,6 +34,9 @@ class SaveSystem:
                 'biters': game.biters.to_dict(),
                 'vehicles': game.vehicles.to_dict(),
                 'combat_stats': game.combat.get_stats(),
+                'multiplayer_inventories': dict(
+                    getattr(game, 'multiplayer_inventories', {})
+                ),
             }
 
             if game.rocket_silo:
@@ -72,6 +75,12 @@ class SaveSystem:
             from systems.crafting import CraftingSystem
             from entities.player import Player
             from entities.vehicles import VehicleManager
+
+            multiplayer_inventories = data.get('multiplayer_inventories', {})
+            game.multiplayer_inventories = (
+                multiplayer_inventories
+                if isinstance(multiplayer_inventories, dict) else {}
+            )
 
             game.grid = Grid(game.settings)
             game.grid.load_from_dict(data.get('grid', {}))

@@ -143,6 +143,8 @@ class Game:
         # Сеть (мультиплеер)
         self.network_client = None
         self.network_server = None
+        # Stable client profile IDs map to their last server-synced inventories.
+        self.multiplayer_inventories = {}
         self._pending_multiplayer = None  # ('host', port) | ('join', host, port)
 
         # UI модули (ленивая инициализация)
@@ -733,6 +735,7 @@ class Game:
         def _generate():
             """Генерация мира в фоновом потоке."""
             try:
+                self.multiplayer_inventories = {}
                 self.grid = Grid(self.settings)
                 gen = WorldGenerator()
 
@@ -810,6 +813,7 @@ class Game:
         from entities.vehicles import VehicleManager
         from config import TILE_SIZE
 
+        self.multiplayer_inventories = {}
         self.grid = Grid(self.settings)
         gen = WorldGenerator(seed=seed)
         self.world_meta = gen.generate(self.grid)
