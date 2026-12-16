@@ -306,7 +306,7 @@ class Vehicle:
         self.fuel = data.get('fuel', 0.0)
         self.alive = data.get('alive', True)
         inv = data.get('inventory')
-        if inv:
+        if inv is not None:
             self.inventory.load_from_dict(inv)
 
 

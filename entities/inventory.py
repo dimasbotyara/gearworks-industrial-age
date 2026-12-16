@@ -209,9 +209,17 @@ class Inventory:
         return [slot.to_dict() for slot in self.slots]
 
     def load_from_dict(self, data: list):
-        for i, slot_data in enumerate(data):
-            if i < self.size:
-                self.slots[i] = ItemStack.from_dict(slot_data)
+        """Replace inventory contents from serialized slots.
+
+        Clear every slot first: saves may contain fewer slots than the current
+        inventory (or an empty list), and retaining the old tail would duplicate
+        items when loading into an existing inventory.
+        """
+        self.clear()
+        if not isinstance(data, list):
+            return
+        for i, slot_data in enumerate(data[:self.size]):
+            self.slots[i] = ItemStack.from_dict(slot_data)
 
     def __repr__(self):
         items = self.get_all_items()

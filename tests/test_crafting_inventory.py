@@ -31,6 +31,19 @@ class CraftingTests(unittest.TestCase):
         restored.load_from_dict(inv.to_dict())
         self.assertEqual(restored.get_all_items(), inv.get_all_items())
 
+    def test_inventory_load_replaces_old_contents_and_clears_unused_slots(self):
+        inv = Inventory(3)
+        inv.add_item(ItemType.IRON_PLATE, 12)
+        inv.add_item(ItemType.WOOD, 4)
+
+        # Loading a shorter save must not retain items from its old trailing slots.
+        inv.load_from_dict([{'type': ItemType.COAL, 'count': 7}])
+        self.assertEqual(inv.get_all_items(), {ItemType.COAL: 7})
+
+        # Empty serialized inventories are meaningful and clear existing state.
+        inv.load_from_dict([])
+        self.assertTrue(inv.is_empty())
+
     def test_hand_craft_gear_and_cancel(self):
         inv = Inventory(3)
         inv.add_item(ItemType.IRON_PLATE, 10)
