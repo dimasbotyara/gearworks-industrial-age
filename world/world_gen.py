@@ -6,7 +6,7 @@ import random
 import math
 from config import (
     TileType, BiomeType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
-    WORLD_GEN, Colors, TILE_SIZE
+    WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE
 )
 from world.grid import Grid
 from utils import SimpleNoise
@@ -554,6 +554,11 @@ class WorldGenerator:
                             trees_data.append({
                                 'wx': wx, 'wy': wy,
                                 'radius': radius, 'green_var': green_var,
+                                # A small, deterministic portion of the
+                                # generated forest starts as a real stump.
+                                'initial_stump': (
+                                    self.rng.random() < TREE_WORLD_STUMP_CHANCE
+                                ),
                             })
 
         return trees_data

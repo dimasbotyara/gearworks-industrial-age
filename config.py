@@ -326,6 +326,15 @@ TREE_POLLUTION_ABSORB = 0.05
 TREE_DEATH_THRESHOLD = 500
 TREE_FIRE_SPREAD_CHANCE = 0.3
 
+# Жизненный цикл деревьев/пней
+TREE_WORLD_STUMP_CHANCE = 0.05
+TREE_MANUAL_STUMP_CHANCE = 0.30
+TREE_BURN_STUMP_CHANCE = 0.20
+TREE_BURN_STUMP_IGNITE_CHANCE = 0.70
+TREE_STUMP_NO_WOOD_CHANCE = 0.20
+TREE_STUMP_BURN_DURATION = 2.0
+TREE_ROOTS_DURATION = 30.0
+
 # ============================================================
 # ПАРАМЕТРЫ КУСАК И ЭВОЛЮЦИИ
 # ============================================================

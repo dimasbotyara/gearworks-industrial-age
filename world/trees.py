@@ -7,7 +7,11 @@ import random
 import pygame
 from config import (
     Colors, TILE_SIZE, TREE_POLLUTION_ABSORB,
-    TREE_DEATH_THRESHOLD, TREE_FIRE_SPREAD_CHANCE, ItemType
+    TREE_DEATH_THRESHOLD, TREE_FIRE_SPREAD_CHANCE, ItemType,
+    TREE_MANUAL_STUMP_CHANCE, TREE_BURN_STUMP_CHANCE,
+    TREE_BURN_STUMP_IGNITE_CHANCE,
+    TREE_STUMP_NO_WOOD_CHANCE, TREE_STUMP_BURN_DURATION,
+    TREE_ROOTS_DURATION,
 )
 from utils import distance_sq
 
@@ -18,7 +22,8 @@ class TreeState:
     SICK = 1       # Начинает болеть от загрязнения
     DEAD = 2       # Высохло, почти не поглощает
     BURNING = 3    # Горит
-    STUMP = 4      # Обугленный пенёк (не исчезает, но бесполезен)
+    STUMP = 4      # Visible, mineable stump
+    ROOTS = 5      # Temporary roots after a stump is destroyed
 
 
 class Tree:
@@ -38,6 +43,9 @@ class Tree:
         'pollution_absorbed', 'burn_timer', 'burn_duration',
         'green_var', 'sway_offset', 'alive',
         'shape', 'seed', 'blobs', 'light_var',
+        'stump_radius', 'stump_variant', 'stump_burning',
+        'stump_burn_timer', 'stump_burn_duration',
+        'roots_timer', 'roots_duration',
         '_color_trunk', '_color_crown', '_color_crown_light',
     )
 
@@ -48,7 +56,7 @@ class Tree:
     SHAPE_TALL = 3
 
     def __init__(self, wx: float, wy: float, radius: int = 12,
-                 green_var: int = 0):
+                 green_var: int = 0, initial_stump: bool = False):
         self.wx = wx
         self.wy = wy
         self.radius = radius
@@ -58,8 +66,18 @@ class Tree:
         self.pollution_absorbed = 0.0
         self.burn_timer = 0.0
         self.burn_duration = 4.0  # Секунд до полного сгорания
-        self.green_var = green_var  # Вариация зелёного оттенка
+        self.green_var = green_var  # Variation of green shade
         self.alive = True
+
+        # Stump/root state is independent from the crown radius. This keeps
+        # collision and rendering in sync when a tree burns down.
+        self.stump_radius = max(7, int(radius * 0.5))
+        self.stump_variant = 0
+        self.stump_burning = False
+        self.stump_burn_timer = 0.0
+        self.stump_burn_duration = TREE_STUMP_BURN_DURATION
+        self.roots_timer = 0.0
+        self.roots_duration = TREE_ROOTS_DURATION
 
         # Детерминированный «семя» вида: дерево всегда выглядит одинаково,
         # даже после сохранения/загрузки (seed зависит от позиции и радиуса).
@@ -70,6 +88,7 @@ class Tree:
 
         self.sway_offset = rng.uniform(0, math.pi * 2)  # Для покачивания/огня
         self.light_var = rng.randint(-14, 14)           # Лёгкая вариация яркости
+        self.stump_variant = rng.randrange(3)
 
         # Форма дерева: хвойные и высокие — реже, кусты — иногда
         roll = rng.random()
@@ -86,6 +105,8 @@ class Tree:
         self.blobs = self._make_blobs(rng)
 
         self._update_colors()
+        if initial_stump:
+            self.make_stump()
 
     def _make_blobs(self, rng: random.Random) -> list:
         """Сегменты кроны: (dx, dy, r_mult, shade) в единицах радиуса."""
@@ -158,9 +179,22 @@ class Tree:
             self._color_crown_light = Colors.FIRE_TIP
             self._color_trunk = (50, 30, 10)
         elif self.state == TreeState.STUMP:
-            self._color_crown = (50, 40, 30)
-            self._color_crown_light = (60, 50, 40)
-            self._color_trunk = (40, 30, 20)
+            # Brown bark with a deterministic per-tree variation.
+            shade = (self.stump_variant - 1) * 8
+            self._color_crown = (
+                max(25, 72 + shade), max(18, 46 + shade), max(12, 24 + shade)
+            )
+            self._color_crown_light = (
+                max(35, 116 + shade), max(25, 74 + shade), max(15, 35 + shade)
+            )
+            self._color_trunk = (
+                max(20, 58 + shade), max(14, 36 + shade), max(10, 18 + shade)
+            )
+        elif self.state == TreeState.ROOTS:
+            self._color_crown = (66, 42, 24)
+            self._color_crown_light = (105, 68, 34)
+            self._color_trunk = (45, 28, 18)
+
 
     def update(self, dt: float, grid, all_trees: list = None):
         """
@@ -171,8 +205,24 @@ class Tree:
         if not self.alive:
             return
 
+        # Roots are a visual trace only: no collision, mining or fire.
+        if self.state == TreeState.ROOTS:
+            self.roots_timer -= dt
+            if self.roots_timer <= 0:
+                self.roots_timer = 0.0
+                self.alive = False
+            return
+
+        # A stump remains visible and solid until it is destroyed.
         if self.state == TreeState.STUMP:
-            return  # Пень ничего не делает
+            if self.stump_burning:
+                self.stump_burn_timer += dt
+                tx = int(self.wx // TILE_SIZE)
+                ty = int(self.wy // TILE_SIZE)
+                grid.add_pollution(tx, ty, 3.0 * dt)
+                if self.stump_burn_timer >= self.stump_burn_duration:
+                    self._leave_roots()
+            return
 
         # Получаем загрязнение на тайле дерева
         tx = int(self.wx // TILE_SIZE)
@@ -196,18 +246,23 @@ class Tree:
                 for other in all_trees:
                     if other is self or not other.alive:
                         continue
-                    if other.state in (TreeState.BURNING, TreeState.STUMP):
+                    if other.state in (TreeState.BURNING, TreeState.STUMP,
+                                        TreeState.ROOTS):
                         continue
                     d_sq = distance_sq(self.wx, self.wy, other.wx, other.wy)
                     if d_sq < spread_range_sq:
                         if random.random() < TREE_FIRE_SPREAD_CHANCE * dt:
                             other.ignite()
 
-            # Сгорело
+            # Most fires leave no stump; the configured chance leaves one.
             if self.burn_timer >= self.burn_duration:
-                self.state = TreeState.STUMP
-                self.radius = max(3, self.radius // 3)
-                self._update_colors()
+                if random.random() < TREE_BURN_STUMP_CHANCE:
+                    self.make_stump()
+                    if random.random() < TREE_BURN_STUMP_IGNITE_CHANCE:
+                        self.ignite_stump()
+                else:
+                    self.alive = False
+                    self.state = TreeState.DEAD
             return
 
         # ---- ПОГЛОЩЕНИЕ ЗАГРЯЗНЕНИЯ ----
@@ -236,39 +291,128 @@ class Tree:
                 # Обновляем цвет по прогрессу болезни
                 self._update_colors()
 
+    def make_stump(self):
+        """Convert the tree into a visible, mineable stump."""
+        self.state = TreeState.STUMP
+        self.alive = True
+        self.burn_timer = 0.0
+        self.stump_burning = False
+        self.stump_burn_timer = 0.0
+        self.stump_radius = max(7, int(self.radius * 0.5))
+        self.health = max(10.0, self.stump_radius * 2.0)
+        self.max_health = self.health
+        self._update_colors()
+
+    def ignite_stump(self):
+        """Start the short burn phase of a stump."""
+        if (self.state != TreeState.STUMP or not self.alive or
+                self.stump_burning):
+            return
+        self.stump_burning = True
+        self.stump_burn_timer = 0.0
+        self._update_colors()
+
+    def _leave_roots(self):
+        """Replace a destroyed stump with fading, non-solid roots."""
+        self.state = TreeState.ROOTS
+        self.alive = True
+        self.health = 0.0
+        self.stump_burning = False
+        self.stump_burn_timer = 0.0
+        self.roots_duration = TREE_ROOTS_DURATION
+        self.roots_timer = self.roots_duration
+        self._update_colors()
+
+    def is_collidable(self) -> bool:
+        return self.alive and self.state != TreeState.ROOTS
+
+    def is_mineable(self) -> bool:
+        return self.alive and self.state != TreeState.ROOTS
+
+    def get_collision_radius(self) -> float:
+        """Return the collision radius of the currently visible object."""
+        if self.state == TreeState.STUMP:
+            return max(4.0, self.stump_radius * 0.72)
+        if self.state == TreeState.ROOTS or not self.alive:
+            return 0.0
+        return max(4.0, self.radius * 0.4)
+
+    def get_hit_radius(self) -> float:
+        """Return the projectile hit radius of the visible object."""
+        if not self.is_collidable():
+            return 0.0
+        if self.state == TreeState.STUMP:
+            return max(5.0, self.stump_radius * 1.05 + 2.0)
+        return max(5.0, self.radius * 0.85 + 2.0)
+
+    def finish_manual_chop(self) -> int:
+        """Complete one manual chop and return the wood amount."""
+        if not self.is_mineable():
+            return 0
+
+        self.health = 0.0
+        if self.state == TreeState.STUMP:
+            # Exactly one wood or nothing, according to the 80/20 rule.
+            wood = 0 if random.random() < TREE_STUMP_NO_WOOD_CHANCE else 1
+            self._leave_roots()
+            return wood
+
+        wood = random.randint(1, max(1, self.radius // 5))
+        if (self.state != TreeState.BURNING and
+                random.random() < TREE_MANUAL_STUMP_CHANCE):
+            self.make_stump()
+        else:
+            self.alive = False
+            self.state = TreeState.DEAD
+        return wood
+
     def ignite(self):
-        """Поджечь дерево."""
-        if self.state in (TreeState.BURNING, TreeState.STUMP):
+        """Ignite a tree or an already existing stump."""
+        if not self.alive or self.state == TreeState.ROOTS:
+            return
+        if self.state == TreeState.STUMP:
+            self.ignite_stump()
+            return
+        if self.state == TreeState.BURNING:
             return
         self.state = TreeState.BURNING
         self.burn_timer = 0.0
         self._update_colors()
 
-    def take_damage(self, amount: float) -> float:
+    def take_damage(self, amount: float, manual: bool = False) -> float:
         """
-        Нанести урон дереву (рубка, стрельба, взрыв).
-        Возвращает количество дерева (Wood), которое выпало.
+        Apply damage and return the wood dropped by the object.
         """
-        if not self.alive or self.state == TreeState.STUMP:
+        if not self.alive or self.state == TreeState.ROOTS:
             return 0.0
 
         self.health -= amount
         if self.health <= 0:
             self.health = 0
-            wood = 1.0  # Количество древесины
-            if self.state == TreeState.BURNING:
-                wood = 0.0  # Горящее дерево не даёт древесину
-            self.alive = False
+            if self.state == TreeState.STUMP:
+                wood = (
+                    0 if random.random() < TREE_STUMP_NO_WOOD_CHANCE
+                    else 1
+                )
+                self._leave_roots()
+                return wood
+
+            # Projectiles and vehicles keep the old behavior: an ordinary
+            # tree is removed directly, while a burning tree gives no wood.
+            wood = 0.0 if self.state == TreeState.BURNING else 1.0
+            if (manual and self.state != TreeState.BURNING and
+                    random.random() < TREE_MANUAL_STUMP_CHANCE):
+                self.make_stump()
+            else:
+                self.alive = False
+                self.state = TreeState.DEAD
             return wood
         return 0.0
 
     def chop(self, dt: float, mining_speed: float = 1.0) -> float:
-        """
-        Рубить дерево (зажатие клавиши рядом).
-        Возвращает количество добытой древесины (может быть дробным).
-        """
-        damage = mining_speed * dt * 20  # 20 урона в секунду
-        return self.take_damage(damage)
+        """Apply one tick of manual chopping damage."""
+        damage = mining_speed * dt * 20
+        return self.take_damage(damage, manual=True)
 
     def get_absorb_rate(self) -> float:
         """Текущая скорость поглощения загрязнения."""
@@ -281,40 +425,131 @@ class Tree:
         return 0.0
 
     def render(self, surface: pygame.Surface, camera):
-        """Отрисовка дерева."""
-        if not self.alive and self.state != TreeState.STUMP:
+        """Render a tree, a readable stump, or fading roots."""
+        if not self.alive and self.state not in (TreeState.STUMP, TreeState.ROOTS):
+            return
+        if self.state == TreeState.ROOTS and self.roots_timer <= 0:
             return
 
         sx, sy = camera.world_to_screen(self.wx, self.wy)
-        scaled_r = max(2, int(self.radius * camera.zoom))
+        if self.state == TreeState.STUMP:
+            visual_r = max(4, int(self.stump_radius * camera.zoom * 1.35))
+        elif self.state == TreeState.ROOTS:
+            visual_r = max(5, int(self.stump_radius * camera.zoom * 1.8))
+        else:
+            visual_r = max(2, int(self.radius * camera.zoom))
 
-        # Проверяем видимость
-        if (sx + scaled_r < 0 or sx - scaled_r > surface.get_width() or
-                sy + scaled_r < 0 or sy - scaled_r > surface.get_height()):
+        if (sx + visual_r < 0 or sx - visual_r > surface.get_width() or
+                sy + visual_r < 0 or sy - visual_r > surface.get_height()):
             return
 
         isx, isy = int(sx), int(sy)
-
+        if self.state == TreeState.ROOTS:
+            self._draw_roots(surface, isx, isy, visual_r)
+            return
         if self.state == TreeState.STUMP:
-            # Пенёк — срез ствола с кольцами
-            stump_r = max(2, int(scaled_r * 0.5))
-            pygame.draw.circle(surface, self._color_trunk,
-                               (isx, isy), stump_r)
-            pygame.draw.circle(surface, self._color_crown,
-                               (isx, isy), max(1, stump_r - 1))
-            if stump_r > 4:
-                pygame.draw.circle(surface, self._color_trunk,
-                                   (isx, isy), max(1, stump_r // 2), 1)
+            self._draw_stump(surface, isx, isy,
+                             max(3, int(self.stump_radius * camera.zoom)))
+            if self.stump_burning:
+                self._draw_fire(surface, isx, isy,
+                                max(4, int(self.stump_radius * camera.zoom)))
             return
 
         if self.shape == self.SHAPE_PINE:
-            self._draw_pine(surface, isx, isy, scaled_r)
+            self._draw_pine(surface, isx, isy, visual_r)
         else:
-            self._draw_leafy(surface, isx, isy, scaled_r)
+            self._draw_leafy(surface, isx, isy, visual_r)
 
-        # Огонь — дополнительные "языки пламени"
         if self.state == TreeState.BURNING:
-            self._draw_fire(surface, isx, isy, scaled_r)
+            self._draw_fire(surface, isx, isy, visual_r)
+
+    def _draw_stump(self, surface, isx, isy, stump_r):
+        """Draw bark, a light cut surface, rings and deterministic details."""
+        side_r = max(3, int(stump_r * 0.88))
+        top_y = isy - max(1, int(stump_r * 0.25))
+        shadow = self._shade(self._color_trunk, -12)
+        pygame.draw.ellipse(
+            surface, (18, 14, 10),
+            (isx - side_r - 1, isy - stump_r // 2 + 2,
+             side_r * 2 + 2, max(3, stump_r + 3))
+        )
+        pygame.draw.ellipse(
+            surface, shadow,
+            (isx - side_r, isy - stump_r // 2,
+             side_r * 2, max(3, stump_r + 2))
+        )
+        pygame.draw.rect(
+            surface, self._color_crown,
+            (isx - side_r, top_y, side_r * 2, max(2, stump_r // 2))
+        )
+
+        cut = (
+            max(70, min(220, 156 + self.light_var)),
+            max(48, min(180, 102 + self.light_var // 2)),
+            max(24, min(110, 48 + self.light_var // 3)),
+        )
+        cut_rect = (isx - side_r, top_y - max(1, stump_r // 5),
+                    side_r * 2, max(3, int(stump_r * 0.62)))
+        pygame.draw.ellipse(surface, cut, cut_rect)
+        pygame.draw.ellipse(
+            surface, self._color_trunk, cut_rect, max(1, stump_r // 8)
+        )
+
+        if stump_r >= 4:
+            inner = max(2, int(stump_r * 0.48))
+            ring = self._shade(self._color_trunk, 18)
+            ring_rect = (isx - inner, top_y - max(1, stump_r // 10),
+                         inner * 2, max(2, int(inner * 0.72)))
+            pygame.draw.ellipse(surface, ring, ring_rect, 1)
+            if self.stump_variant == 0:
+                pygame.draw.line(surface, self._color_trunk,
+                                 (isx - inner // 2, top_y),
+                                 (isx + inner // 3, top_y + inner // 2), 1)
+            elif self.stump_variant == 1:
+                pygame.draw.line(surface, self._color_trunk,
+                                 (isx, top_y - 1),
+                                 (isx - inner // 2, top_y + inner), 1)
+                pygame.draw.line(surface, self._color_trunk,
+                                 (isx + inner // 3, top_y + 1),
+                                 (isx + inner, top_y + inner // 2), 1)
+            else:
+                pygame.draw.circle(surface, (32, 22, 15),
+                                   (isx + inner // 3, top_y + inner // 3),
+                                   max(1, inner // 4))
+
+        root_color = self._shade(self._color_trunk, -5)
+        pygame.draw.line(surface, root_color,
+                         (isx - side_r // 2, isy + stump_r // 3),
+                         (isx - side_r - max(1, stump_r // 4),
+                          isy + stump_r // 2), 1)
+        pygame.draw.line(surface, root_color,
+                         (isx + side_r // 3, isy + stump_r // 3),
+                         (isx + side_r + max(1, stump_r // 4),
+                          isy + stump_r // 2), 1)
+
+    def _draw_roots(self, surface, isx, isy, visual_r):
+        """Draw semi-transparent roots whose alpha fades over 30 seconds."""
+        fade = max(0.0, min(1.0, self.roots_timer / self.roots_duration))
+        size = max(visual_r * 2 + 8, 12)
+        roots = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+        cx = cy = size
+        alpha = int(220 * fade)
+        root_color = (*self._color_crown_light, alpha)
+        dark_color = (*self._color_trunk, int(alpha * 0.8))
+        for index in range(5):
+            angle = self.sway_offset + index * (math.pi * 2 / 5)
+            length = visual_r * (0.85 + (index % 2) * 0.3)
+            mid_x = cx + int(math.cos(angle) * length * 0.55)
+            mid_y = cy + int(math.sin(angle) * length * 0.55)
+            end_x = cx + int(math.cos(angle) * length)
+            end_y = cy + int(math.sin(angle) * length)
+            pygame.draw.line(roots, dark_color, (cx, cy),
+                             (mid_x, mid_y), max(1, visual_r // 4))
+            pygame.draw.line(roots, root_color, (mid_x, mid_y),
+                             (end_x, end_y), max(1, visual_r // 5))
+        pygame.draw.circle(roots, (*self._color_trunk, int(alpha * 0.9)),
+                           (cx, cy), max(2, visual_r // 3))
+        surface.blit(roots, (isx - size, isy - size))
 
     @staticmethod
     def _shade(color, delta):
@@ -425,19 +660,42 @@ class Tree:
             'radius': self.radius,
             'state': self.state,
             'health': round(self.health, 1),
+            'max_health': round(self.max_health, 1),
             'pollution': round(self.pollution_absorbed, 1),
             'green_var': self.green_var,
             'alive': self.alive,
+            'burn_timer': round(self.burn_timer, 3),
+            'burn_duration': round(self.burn_duration, 3),
+            'stump_radius': self.stump_radius,
+            'stump_variant': self.stump_variant,
+            'stump_burning': self.stump_burning,
+            'stump_burn_timer': round(self.stump_burn_timer, 3),
+            'stump_burn_duration': round(self.stump_burn_duration, 3),
+            'roots_timer': round(self.roots_timer, 3),
+            'roots_duration': round(self.roots_duration, 3),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> 'Tree':
-        t = cls(data['wx'], data['wy'], data.get('radius', 12),
-                data.get('green_var', 0))
+        # Every new field has a safe default so older saves remain loadable.
+        t = cls(data.get('wx', 0), data.get('wy', 0),
+                data.get('radius', 12), data.get('green_var', 0))
         t.state = data.get('state', TreeState.HEALTHY)
         t.health = data.get('health', 50.0)
+        t.max_health = data.get('max_health', t.health)
         t.pollution_absorbed = data.get('pollution', 0.0)
         t.alive = data.get('alive', True)
+        t.burn_timer = data.get('burn_timer', 0.0)
+        t.burn_duration = data.get('burn_duration', t.burn_duration)
+        t.stump_radius = data.get('stump_radius', max(7, int(t.radius * 0.5)))
+        t.stump_variant = data.get('stump_variant', t.stump_variant)
+        t.stump_burning = data.get('stump_burning', False)
+        t.stump_burn_timer = data.get('stump_burn_timer', 0.0)
+        t.stump_burn_duration = data.get(
+            'stump_burn_duration', TREE_STUMP_BURN_DURATION
+        )
+        t.roots_duration = data.get('roots_duration', TREE_ROOTS_DURATION)
+        t.roots_timer = data.get('roots_timer', 0.0)
         t._update_colors()
         return t
 
@@ -454,14 +712,19 @@ class TreeManager:
         self._chunk_trees: dict = {}  # (cx, cy) -> [Tree, ...]
 
     def create_trees_from_data(self, trees_data: list):
-        """Создать деревья из данных генератора."""
+        """Create trees from generated or legacy world data."""
         for td in trees_data:
-            tree = Tree(td['wx'], td['wy'], td['radius'],
-                        td.get('green_var', 0))
+            tree = Tree(
+                td['wx'], td['wy'], td['radius'],
+                td.get('green_var', 0),
+                initial_stump=td.get('initial_stump', False),
+            )
             self.add_tree(tree)
 
     def add_tree(self, tree: Tree):
-        """Добавить дерево."""
+        """Add a tree to the manager and grid indexes."""
+        if tree in self.trees:
+            return
         self.trees.append(tree)
         cx = int(tree.wx // (16 * TILE_SIZE))
         cy = int(tree.wy // (16 * TILE_SIZE))
@@ -472,7 +735,7 @@ class TreeManager:
         self.grid.add_tree(tree)
 
     def remove_tree(self, tree: Tree):
-        """Удалить дерево из менеджера."""
+        """Remove a tree from all manager/grid indexes."""
         if tree in self.trees:
             self.trees.remove(tree)
         cx = int(tree.wx // (16 * TILE_SIZE))
@@ -483,36 +746,44 @@ class TreeManager:
         self.grid.remove_tree(tree)
 
     def update(self, dt: float, active_chunks: list):
-        """
-        Обновить деревья в активных чанках.
-        """
-        active_keys = set()
-        for chunk in active_chunks:
-            active_keys.add((chunk.cx, chunk.cy))
-
+        """Update trees in active chunks."""
+        active_keys = {(chunk.cx, chunk.cy) for chunk in active_chunks}
         dead_trees = []
         for key in active_keys:
             chunk_trees = self._chunk_trees.get(key, [])
             for tree in chunk_trees:
-                if not tree.alive and tree.state != TreeState.STUMP:
+                if not tree.alive:
                     dead_trees.append(tree)
                     continue
-                tree.update(dt, self.grid, chunk_trees)
+                tree.update(dt, self.grid, self.trees)
+                if not tree.alive:
+                    dead_trees.append(tree)
+
+        # Roots are short-lived visual traces. Advance them even when their
+        # chunk is outside the active simulation radius, so "30 seconds"
+        # remains a real world-time duration rather than a screen-time one.
+        for tree in self.trees:
+            key = (int(tree.wx // (16 * TILE_SIZE)),
+                   int(tree.wy // (16 * TILE_SIZE)))
+            if (tree.state == TreeState.ROOTS and key not in active_keys and
+                    tree.alive):
+                tree.update(dt, self.grid, self.trees)
+                if not tree.alive:
+                    dead_trees.append(tree)
 
         for tree in dead_trees:
             self.remove_tree(tree)
 
     def render(self, surface: pygame.Surface, camera):
-        """Отрисовка видимых деревьев."""
+        """Render visible trees and their temporary remains."""
         min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
-
         for cy in range(min_cy, max_cy):
             for cx in range(min_cx, max_cx):
                 for tree in self._chunk_trees.get((cx, cy), []):
                     tree.render(surface, camera)
 
     def get_tree_at(self, wx: float, wy: float, radius: float = 16) -> Tree:
-        """Найти ближайшее дерево к мировой точке (по чанкам, без перебора всех)."""
+        """Find a nearby mineable tree/stump, never roots."""
         r_sq = radius * radius
         best = None
         best_dist = float('inf')
@@ -522,7 +793,7 @@ class TreeManager:
         for dcx in range(-span, span + 1):
             for dcy in range(-span, span + 1):
                 for tree in self._chunk_trees.get((cx + dcx, cy + dcy), []):
-                    if not tree.alive:
+                    if not tree.is_mineable():
                         continue
                     d = distance_sq(wx, wy, tree.wx, tree.wy)
                     if d < r_sq and d < best_dist:
@@ -531,10 +802,7 @@ class TreeManager:
         return best
 
     def get_tree_hit(self, wx: float, wy: float) -> Tree:
-        """
-        Дерево, чья крона перекрывает точку (для попаданий пуль/снарядов).
-        Пули останавливаются о видимую крону, а не о «невидимый» радиус.
-        """
+        """Find the visible tree/stump hit by a projectile."""
         best = None
         best_dist = float('inf')
         cx = int(wx // (16 * TILE_SIZE))
@@ -542,9 +810,9 @@ class TreeManager:
         for dcx in range(-1, 2):
             for dcy in range(-1, 2):
                 for tree in self._chunk_trees.get((cx + dcx, cy + dcy), []):
-                    if not tree.alive or tree.state == TreeState.STUMP:
+                    hit_r = tree.get_hit_radius()
+                    if hit_r <= 0:
                         continue
-                    hit_r = tree.radius * 0.85 + 2
                     d = distance_sq(wx, wy, tree.wx, tree.wy)
                     if d < hit_r * hit_r and d < best_dist:
                         best = tree
@@ -553,17 +821,15 @@ class TreeManager:
 
     def get_trees_in_radius(self, wx: float, wy: float,
                             radius: float) -> list:
-        """Все деревья в радиусе."""
+        """Return solid trees/stumps in a radius, excluding roots."""
         r_sq = radius * radius
         result = []
         cx = int(wx // (16 * TILE_SIZE))
         cy = int(wy // (16 * TILE_SIZE))
-        # Проверяем соседние чанки
         for dcx in range(-1, 2):
             for dcy in range(-1, 2):
-                for tree in self._chunk_trees.get(
-                        (cx + dcx, cy + dcy), []):
-                    if not tree.alive:
+                for tree in self._chunk_trees.get((cx + dcx, cy + dcy), []):
+                    if not tree.is_collidable():
                         continue
                     if distance_sq(wx, wy, tree.wx, tree.wy) <= r_sq:
                         result.append(tree)
@@ -574,8 +840,12 @@ class TreeManager:
                 if t.alive or t.state == TreeState.STUMP]
 
     def load_from_dict(self, data: list):
+        # A manager can be reused; clear stale grid indexes first.
+        for tree in self.trees[:]:
+            self.grid.remove_tree(tree)
         self.trees.clear()
         self._chunk_trees.clear()
-        for td in data:
+        for td in data or []:
             tree = Tree.from_dict(td)
-            self.add_tree(tree)
+            if tree.alive:
+                self.add_tree(tree)

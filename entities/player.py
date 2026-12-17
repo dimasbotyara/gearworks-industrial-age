@@ -249,12 +249,19 @@ class Player:
         if hasattr(grid, 'all_trees'):
             from utils import distance_sq
             for tree in grid.all_trees:
-                if not tree.alive:
+                if hasattr(tree, 'is_collidable'):
+                    if not tree.is_collidable():
+                        continue
+                    tree_collision_r = tree.get_collision_radius()
+                else:
+                    if not getattr(tree, 'alive', False):
+                        continue
+                    tree_collision_r = max(4, tree.radius * 0.4)
+                if tree_collision_r <= 0:
                     continue
-                tree_collision_r = max(4, tree.radius * 0.4)
+
                 min_dist = r + tree_collision_r
                 min_dist_sq = min_dist * min_dist
-
                 d_sq = distance_sq(result_x, result_y, tree.wx, tree.wy)
                 if d_sq < min_dist_sq and d_sq > 0:
                     d = math.sqrt(d_sq)
@@ -271,6 +278,11 @@ class Player:
         if self.mining_target is None:
             self.mining_progress = 0.0
             self.mining_total = 0.0
+            return
+
+        if (hasattr(self.mining_target, 'is_mineable') and
+                not self.mining_target.is_mineable()):
+            self.stop_mining()
             return
 
         if hasattr(self.mining_target, 'wx'):
@@ -319,7 +331,11 @@ class Player:
         item_type = None
         amount = 0
 
-        if hasattr(target, 'chop'):
+        if hasattr(target, 'finish_manual_chop'):
+            item_type = ItemType.WOOD
+            amount = target.finish_manual_chop()
+        elif hasattr(target, 'chop'):
+            # Compatibility path for older resource-like tree objects.
             target.health = 0
             target.alive = False
             item_type = ItemType.WOOD
@@ -358,7 +374,9 @@ class Player:
         self.mining_progress = 0.0
         self.mining_total = 0.0
 
-        if hasattr(target, 'alive') and not target.alive:
+        if hasattr(target, 'is_mineable') and not target.is_mineable():
+            self.mining_target = None
+        elif hasattr(target, 'alive') and not target.alive:
             self.mining_target = None
         elif hasattr(target, 'resource_amount') and target.resource_amount <= 0:
             self.mining_target = None
@@ -382,6 +400,8 @@ class Player:
             self.floating_texts.pop(0)
 
     def start_mining(self, target):
+        if hasattr(target, 'is_mineable') and not target.is_mineable():
+            return
         if target is self.mining_target:
             return
         self.mining_target = target
