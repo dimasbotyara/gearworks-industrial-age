@@ -34,7 +34,7 @@ def create_game(language):
     pygame.mixer.init()
     screen = pygame.display.set_mode((1280, 720))
     settings = dict(DEFAULT_SETTINGS, language=language, first_launch=False,
-                    screen_width=1280, screen_height=720, show_grid=True)
+                    screen_width=1280, screen_height=720, show_grid=False)
     return Game(screen, pygame.time.Clock(), settings, MemorySettings())
 
 

@@ -5,7 +5,7 @@ world/world_gen.py — Процедурная генерация мира.
 import random
 import math
 from config import (
-    TileType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
+    TileType, BiomeType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
     WORLD_GEN, Colors, TILE_SIZE
 )
 from world.grid import Grid
@@ -24,6 +24,77 @@ class WorldGenerator:
         self.spawn_y = center
         self.spawn_clear_radius = 30
 
+        # Один маленький редкий зелёный оазис на карту. Центр и размер
+        # зависят от seed, поэтому мультиплеер и сохранения видят ту же
+        # зону, а рядом со стартом она не появляется.
+        self.green_biome_center = self._choose_green_biome_center()
+        self.green_biome_radius = self.rng.randint(
+            WORLD_GEN['green_biome_radius_min'],
+            WORLD_GEN['green_biome_radius_max'],
+        )
+        self.green_biome_phase = self.seed * 0.00073
+
+    def _choose_green_biome_center(self) -> tuple:
+        margin = max(70, WORLD_GEN['green_biome_radius_max'] + 12)
+        for _ in range(100):
+            tx = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            ty = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            if math.hypot(tx - self.spawn_x, ty - self.spawn_y) > 180:
+                return tx, ty
+        return (
+            max(margin, self.spawn_x - 220),
+            max(margin, self.spawn_y - 150),
+        )
+
+    def _green_biome_strength(self, tx: int, ty: int) -> float:
+        """Плавная органичная маска зелёного биома (0..1)."""
+        cx, cy = self.green_biome_center
+        distance = math.hypot(tx - cx, ty - cy)
+        radius = self.green_biome_radius
+        # Плавная волна слегка «рвёт» край, но не создаёт квадратных
+        # ступеней и не требует ещё одного дорогого шума на миллион тайлов.
+        phase = self.green_biome_phase
+        edge_noise = 0.5 + 0.5 * math.sin(
+            tx * 0.055 + math.sin(ty * 0.031 + phase) * 1.7 + phase
+        )
+        effective_radius = radius * (0.90 + edge_noise * 0.20)
+        fade = max(10.0, radius * 0.28)
+        value = (effective_radius + fade - distance) / fade
+        value = max(0.0, min(1.0, value))
+        # Smoothstep — цвет земли мягко возвращается к коричневому.
+        return value * value * (3.0 - 2.0 * value)
+
+    def _apply_biomes(self, grid: Grid):
+        """Назначить биомам плавную маску до генерации воды и ресурсов."""
+        for cx in range(WORLD_SIZE_CHUNKS):
+            for cy in range(WORLD_SIZE_CHUNKS):
+                chunk = grid.get_chunk(cx, cy)
+                for ly in range(CHUNK_SIZE):
+                    for lx in range(CHUNK_SIZE):
+                        tx = cx * CHUNK_SIZE + lx
+                        ty = cy * CHUNK_SIZE + ly
+                        tile = chunk.tiles[ly][lx]
+                        blend = self._green_biome_strength(tx, ty)
+                        tile.biome_blend = blend
+                        tile.biome = (
+                            BiomeType.GREEN if blend >= 0.55
+                            else BiomeType.NORMAL
+                        )
+                        # Начальный цвет уже содержит плавный коричневый
+                        # шум. Здесь только смешиваем его с зелёной палитрой,
+                        # не пересчитывая шум повторно для каждого тайла.
+                        normal = tile.color
+                        green = (
+                            min(255, normal[0] - 8),
+                            min(255, normal[1] + 30),
+                            min(255, normal[2] + 8),
+                        )
+                        tile.color = tuple(
+                            int(normal[index] * (1.0 - blend)
+                            + green[index] * blend)
+                            for index in range(3)
+                        )
+
     def generate(self, grid: Grid, progress_callback=None) -> dict:
         print(f"[WorldGen] Генерация мира с сидом {self.seed}...")
 
@@ -34,6 +105,7 @@ class WorldGenerator:
 
         progress(0.0, "Инициализация чанков...")
         self._init_chunks(grid)
+        self._apply_biomes(grid)
 
         progress(0.1, "Генерация озёр...")
         self._generate_water(grid)
@@ -76,6 +148,11 @@ class WorldGenerator:
             'seed': self.seed,
             'spawn_tx': self.spawn_x,
             'spawn_ty': self.spawn_y,
+            'green_biome': {
+                'tx': self.green_biome_center[0],
+                'ty': self.green_biome_center[1],
+                'radius': self.green_biome_radius,
+            },
             'nests': nests_data,
             'trees': trees_data,
         }
@@ -97,7 +174,7 @@ class WorldGenerator:
     def _generate_water(self, grid: Grid):
         """Озёра через шум Перлина."""
         scale = 0.04
-        threshold = 0.65
+        threshold = WORLD_GEN.get('water_threshold', 0.72)
 
         for cx in range(WORLD_SIZE_CHUNKS):
             for cy in range(WORLD_SIZE_CHUNKS):
@@ -115,8 +192,20 @@ class WorldGenerator:
                             octaves=3, persistence=0.5
                         )
                         n = (n + 1) / 2
+                        tile = chunk.tiles[ly][lx]
+                        local_threshold = threshold
+                        if tile.biome_blend >= 0.25:
+                            # В зелёном оазисе больше ручьёв и озёр,
+                            # но сама зона остаётся маленькой.
+                            green_threshold = WORLD_GEN.get(
+                                'green_biome_water_threshold', 0.50
+                            )
+                            local_threshold = (
+                                threshold * (1.0 - tile.biome_blend)
+                                + green_threshold * tile.biome_blend
+                            )
 
-                        if n > threshold:
+                        if n > local_threshold:
                             chunk.set_tile_type(lx, ly, TileType.WATER, 0)
 
     def _calculate_water_depth(self, grid: Grid):
@@ -252,6 +341,10 @@ class WorldGenerator:
                     tile = grid.get_tile(tx, ty)
                     if tile is None or tile.is_water:
                         continue
+                    # В зелёном биоме только трава, деревья и вода —
+                    # рудные жилы не прорезают этот природный остров.
+                    if tile.biome == BiomeType.GREEN:
+                        continue
 
                     # Уже занято другим ресурсом
                     if tile.tile_type not in (TileType.GROUND, tile_type):
@@ -328,6 +421,8 @@ class WorldGenerator:
                     tile = grid.get_tile(tx, ty)
                     if tile is None or tile.is_water:
                         continue
+                    if tile.biome == BiomeType.GREEN:
+                        continue
                     edge_factor = 1.0 - (dist / radius) ** 2
                     jitter = self.rng.uniform(0.7, 1.3)
                     amount = max(100, int(base_amount * edge_factor * jitter))
@@ -350,18 +445,21 @@ class WorldGenerator:
         self._place_vein(grid, sx + 10, sy + 15, TileType.COPPER,
                          radius=5, amount=base_amount)
 
-        # Маленькое озеро с глубиной
-        for dy in range(-4, 5):
-            for dx in range(-4, 5):
+        # Маленькое стартовое озеро — компактнее, чтобы вода не
+        # доминировала вокруг первых ресурсов.
+        lake_radius = 3
+        for dy in range(-lake_radius, lake_radius + 1):
+            for dx in range(-lake_radius, lake_radius + 1):
                 dist = math.sqrt(dx * dx + dy * dy)
-                if dist <= 4:
+                if dist <= lake_radius:
                     tx, ty = sx - 20 + dx, sy + dy
                     if grid.is_valid_tile(tx, ty):
                         grid.set_tile_type(tx, ty, TileType.WATER)
                         tile = grid.get_tile(tx, ty)
                         if tile:
                             # Глубина пропорциональна расстоянию от края
-                            depth = max(0.0, min(1.0, (4 - dist) / 4))
+                            depth = max(0.0, min(1.0,
+                                (lake_radius - dist) / lake_radius))
                             tile.water_depth = depth
                             tile.color = tile._get_water_color()
 
@@ -382,6 +480,8 @@ class WorldGenerator:
                 tile = grid.get_tile(tx, ty)
                 if tile is None or tile.is_water:
                     continue
+                if tile.biome == BiomeType.GREEN:
+                    continue
 
                 # Шум для неровных краёв
                 n = self.noise.octave_noise(
@@ -399,7 +499,8 @@ class WorldGenerator:
 
     def _generate_forests(self, grid: Grid) -> list:
         scale = 0.06
-        threshold = 0.62
+        normal_threshold = 0.62
+        green_threshold = 0.38
         trees_data = []
 
         for cx in range(WORLD_SIZE_CHUNKS):
@@ -421,16 +522,35 @@ class WorldGenerator:
                             octaves=2, persistence=0.6
                         )
                         n = (n + 1) / 2
+                        green_strength = tile.biome_blend
+                        threshold = (
+                            green_threshold if green_strength >= 0.25
+                            else normal_threshold
+                        )
 
                         if n > threshold:
-                            if self.rng.random() < 0.4:
+                            # В оазисе лес заметно плотнее, но не сплошной:
+                            # между кронами остаются поля настоящей травы.
+                            skip_chance = (
+                                0.10 if green_strength >= 0.55
+                                else 0.24 if green_strength >= 0.25
+                                else 0.4
+                            )
+                            if self.rng.random() < skip_chance:
                                 continue
                             offset_x = self.rng.uniform(4, 28)
                             offset_y = self.rng.uniform(4, 28)
                             wx = tx * 32 + offset_x
                             wy = ty * 32 + offset_y
-                            radius = self.rng.randint(11, 18)
-                            green_var = self.rng.randint(-26, 26)
+                            radius = self.rng.randint(
+                                12 if green_strength >= 0.55 else 11,
+                                19 if green_strength >= 0.55 else 18,
+                            )
+                            green_var = (
+                                self.rng.randint(0, 30)
+                                if green_strength >= 0.25
+                                else self.rng.randint(-26, 26)
+                            )
                             trees_data.append({
                                 'wx': wx, 'wy': wy,
                                 'radius': radius, 'green_var': green_var,

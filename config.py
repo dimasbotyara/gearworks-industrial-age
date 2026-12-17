@@ -170,6 +170,12 @@ class TileType:
     TREE = 6
 
 
+class BiomeType:
+    """Типы природных зон. NORMAL — обычная индустриальная земля."""
+    NORMAL = 0
+    GREEN = 1
+
+
 # ============================================================
 # ТИПЫ ПРЕДМЕТОВ
 # ============================================================
@@ -469,7 +475,9 @@ DEFAULT_SETTINGS = {
     "ambient_volume": 0.4,
     "fullscreen": False,
     "vsync": True,
-    "show_grid": True,
+    # Клеточная сетка отключена по умолчанию: природные зоны и жилы
+    # выглядят цельными, а не собранными из квадратов.
+    "show_grid": False,
     "show_pollution": True,
     "show_power_areas": False,
     "render_distance": 3,
@@ -1228,8 +1236,14 @@ WORLD_GEN = {
     "iron_clusters": 35,
     "copper_clusters": 25,
     "oil_clusters": 8,
-    "water_lakes": 15,
+    # Вода теперь заметно реже; отдельные зелёные биомы получают
+    # собственный более низкий порог и остаются «влажными».
+    "water_lakes": 10,
+    "water_threshold": 0.72,
+    "green_biome_water_threshold": 0.50,
     "forest_density": 0.3,
+    "green_biome_radius_min": 34,
+    "green_biome_radius_max": 52,
     "biter_nests": 20,
     "biter_nest_min_distance": 200,
     "resource_min_amount": 1000,

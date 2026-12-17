@@ -3,7 +3,44 @@ world/tile.py — Тайл: одна клетка сетки мира.
 Хранит тип поверхности, количество ресурса, глубину воды.
 """
 import math
-from config import TileType, Colors
+from config import TileType, BiomeType, Colors
+
+
+def _hash01(x: int, y: int, seed: int = 0) -> float:
+    """Детерминированный псевдослучайный шум без глобального RNG."""
+    value = (
+        int(x) * 374761393
+        + int(y) * 668265263
+        + int(seed) * 1442695041
+    ) & 0xFFFFFFFF
+    value ^= value >> 13
+    value = (value * 1274126177) & 0xFFFFFFFF
+    value ^= value >> 16
+    return (value & 0xFFFFFFFF) / 4294967295.0
+
+
+def _smooth_noise(x: int, y: int, cell_size: int, seed: int = 0) -> float:
+    """Плавный value-noise: соседние клетки не дают резких полос."""
+    cell_size = max(1, int(cell_size))
+    gx = math.floor(x / cell_size)
+    gy = math.floor(y / cell_size)
+    fx = (x - gx * cell_size) / cell_size
+    fy = (y - gy * cell_size) / cell_size
+
+    # Smoothstep убирает изломы на границах крупных зон.
+    fx = fx * fx * (3.0 - 2.0 * fx)
+    fy = fy * fy * (3.0 - 2.0 * fy)
+    a = _hash01(gx, gy, seed)
+    b = _hash01(gx + 1, gy, seed)
+    c = _hash01(gx, gy + 1, seed)
+    d = _hash01(gx + 1, gy + 1, seed)
+    top = a + (b - a) * fx
+    bottom = c + (d - c) * fx
+    return top + (bottom - top) * fy
+
+
+def _clamp_channel(value: float) -> int:
+    return max(0, min(255, int(round(value))))
 
 
 TILE_BASE_COLORS = {
@@ -22,6 +59,7 @@ class Tile:
         'tx', 'ty', 'tile_type', 'resource_amount', 'resource_max',
         'building', 'pollution', 'color', 'is_water', 'variation',
         'water_timer', '_base_color', '_polluted', 'water_depth',
+        'biome', 'biome_blend',
     )
 
     def __init__(self, tx: int, ty: int, tile_type: int = TileType.GROUND,
@@ -36,6 +74,10 @@ class Tile:
         self.water_timer = 0.0
         self._polluted = False
         self.water_depth = 0.0  # 0.0 = берег, 1.0 = глубина
+        # Плавная сила зелёной зоны нужна и для цвета перехода:
+        # 0 — обычная земля, 1 — центр зелёного биома.
+        self.biome = BiomeType.NORMAL
+        self.biome_blend = 0.0
 
         self.is_water = (tile_type == TileType.WATER)
         self.variation = 0
@@ -68,47 +110,40 @@ class Tile:
         base = self._base_color
 
         if self.tile_type == TileType.GROUND:
-            # Хеш-рандом на основе координат — никаких sin-паттернов
-            h = ((self.tx * 374761393 + self.ty * 668265263) ^ 0x5DEECE66D) & 0xFFFFFFFF
-            # Извлекаем несколько независимых значений из хеша
-            r1 = ((h >> 0) & 0xFF) / 255.0  # 0..1
-            r2 = ((h >> 8) & 0xFF) / 255.0
-            r3 = ((h >> 16) & 0xFF) / 255.0
+            # Не используем ступенчатые блоки tx // N: они давали на
+            # границах зон резкие почти чёрные полосы. Три масштаба
+            # плавного шума дают случайную, но цельную землю.
+            broad = _smooth_noise(self.tx, self.ty, 56, 11)
+            fine = _smooth_noise(self.tx, self.ty, 5, 37)
 
-            # Второй хеш для крупных пятен (берём соседние координаты)
-            bx = self.tx // 5
-            by = self.ty // 5
-            h2 = ((bx * 797003437 + by * 912364861) ^ 0xABCDEF01) & 0xFFFFFFFF
-            r4 = ((h2 >> 0) & 0xFF) / 255.0
-
-            # Третий хеш для совсем больших зон
-            zx = self.tx // 17
-            zy = self.ty // 13
-            h3 = ((zx * 1299709 + zy * 1500450271) ^ 0x13375EED) & 0xFFFFFFFF
-            r5 = ((h3 >> 0) & 0xFF) / 255.0
-
-            # Микс: мелкий шум + средние пятна + большие зоны
-            offset = int((r1 - 0.5) * 8 + (r2 - 0.5) * 4 + (r4 - 0.5) * 12 + (r5 - 0.5) * 8)
-
-            # Сдвиг оттенка от больших зон
-            hue = int((r5 - 0.5) * 6 + (r3 - 0.5) * 3)
-
-            return (
-                max(0, min(255, base[0] + offset + hue)),
-                max(0, min(255, base[1] + offset)),
-                max(0, min(255, base[2] + offset - hue)),
+            normal = (
+                base[0] + (broad - 0.5) * 12 + (fine - 0.5) * 6,
+                base[1] + (broad - 0.5) * 10 + (fine - 0.5) * 6,
+                base[2] + (broad - 0.5) * 8 + (fine - 0.5) * 5,
+            )
+            green = (
+                48 + (broad - 0.5) * 12 + (fine - 0.5) * 7,
+                82 + (broad - 0.5) * 14 + (fine - 0.5) * 7,
+                43 + (broad - 0.5) * 10 + (fine - 0.5) * 6,
+            )
+            blend = max(0.0, min(1.0, self.biome_blend))
+            return tuple(
+                _clamp_channel(normal[index] * (1.0 - blend) + green[index] * blend)
+                for index in range(3)
             )
 
         if self.tile_type == TileType.WATER:
             return self._get_water_color()
 
-        # Ресурсы — тоже через хеш
-        h = ((self.tx * 48611 + self.ty * 95929) ^ 0xDEADBEEF) & 0xFFFFFFFF
-        offset = int((((h >> 0) & 0xFF) / 255.0 - 0.5) * 10)
+        # Фон жилы не однотонный: крупный и мелкий шум слегка гуляют по
+        # оттенку, но остаются в палитре конкретной руды.
+        broad = _smooth_noise(self.tx, self.ty, 12, self.tile_type * 31)
+        fine = _smooth_noise(self.tx, self.ty, 4, self.tile_type * 47)
+        offset = (broad - 0.5) * 22 + (fine - 0.5) * 10
         return (
-            max(0, min(255, base[0] + offset)),
-            max(0, min(255, base[1] + offset)),
-            max(0, min(255, base[2] + offset)),
+            _clamp_channel(base[0] + offset),
+            _clamp_channel(base[1] + offset * 0.92),
+            _clamp_channel(base[2] + offset * 0.82),
         )
 
     def deplete(self, amount: float = 1.0) -> float:
@@ -175,6 +210,8 @@ class Tile:
             'max': self.resource_max,
             'pollution': round(self.pollution, 2),
             'water_depth': round(self.water_depth, 2),
+            'biome': self.biome,
+            'biome_blend': round(self.biome_blend, 3),
         }
 
     @classmethod
@@ -187,8 +224,12 @@ class Tile:
         t.resource_max = data.get('max', 0)
         t.pollution = data.get('pollution', 0.0)
         t.water_depth = data.get('water_depth', 0.0)
+        t.biome = data.get('biome', BiomeType.NORMAL)
+        t.biome_blend = data.get('biome_blend', 0.0)
         if t.tile_type == TileType.WATER:
             t.color = t._get_water_color()
+        else:
+            t.color = t._pick_color()
         return t
 
     def __repr__(self):
