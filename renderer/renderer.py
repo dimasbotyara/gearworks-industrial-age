@@ -132,8 +132,14 @@ class WorldRenderer:
         step = 1
         if span_x * span_y > 400:
             step = 2
-        for ty in range(min_ty, max_ty, step):
-            for tx in range(min_tx, max_tx, step):
+        # Привязываем прореживание к мировому нулю, а не к краю экрана.
+        # Раньше при каждом сдвиге камеры min_tx/min_ty менялись и при
+        # step=2 выбирался другой набор «рыбок»/бликов: стоим — стабильно,
+        # идём — рисунок воды перескакивает.
+        start_tx = min_tx + ((-min_tx) % step)
+        start_ty = min_ty + ((-min_ty) % step)
+        for ty in range(start_ty, max_ty, step):
+            for tx in range(start_tx, max_tx, step):
                 tile = self.game.grid.get_tile(tx, ty)
                 if tile is None or tile.tile_type != _TT.WATER:
                     continue

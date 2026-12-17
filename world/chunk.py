@@ -242,6 +242,17 @@ class Chunk:
                 py = ly * TILE_SIZE
 
                 color = tile.color
+                is_ore = tile.tile_type in (
+                    TileType.COAL, TileType.IRON, TileType.COPPER
+                )
+                is_oil = tile.tile_type == TileType.OIL
+                is_water = tile.tile_type == TileType.WATER
+
+                # У руды нет единого «плоского» цвета: Tile уже хранит
+                # детерминированный мягкий шум, а этот небольшой сдвиг
+                # убирает повторяющиеся квадраты даже внутри одной жилы.
+                if is_ore:
+                    color = self._ore_surface_color(tile)
 
                 # Загрязнение
                 if show_pollution and tile.pollution > 5.0:
@@ -254,25 +265,108 @@ class Chunk:
                     )
 
                 tile_rect = pygame.Rect(px, py, TILE_SIZE, TILE_SIZE)
-                pygame.draw.rect(self._surface, color, tile_rect)
+                if is_ore:
+                    # Заполняем чуть за край клетки: у рудной жилы нет
+                    # белой/тёмной шахматной сетки и резких квадратов.
+                    ore_rect = pygame.Rect(
+                        max(0, px - 1), max(0, py - 1),
+                        min(CHUNK_PIXEL_SIZE - max(0, px - 1), TILE_SIZE + 2),
+                        min(CHUNK_PIXEL_SIZE - max(0, py - 1), TILE_SIZE + 2),
+                    )
+                    pygame.draw.rect(self._surface, color, ore_rect)
+                    self._draw_ore_edges(lx, ly, tile, px, py, grid)
+                    # Никаких старых кристаллов, прожилок и рамок: жила
+                    # читается цветовым шумом и мягким переходом к земле.
+                else:
+                    pygame.draw.rect(self._surface, color, tile_rect)
 
-                is_resource = tile.tile_type in (
-                    TileType.COAL, TileType.IRON, TileType.COPPER, TileType.OIL
-                )
-                is_water = tile.tile_type == TileType.WATER
-
-                if is_resource or is_water:
+                if is_water:
                     self._draw_seamless_borders(lx, ly, tile, px, py, grid)
                     if not low_quality:
                         self._draw_tile_details(lx, ly, tile, px, py)
-                else:
-                    # Детали земли
+                elif is_oil:
                     if not low_quality:
-                        self._draw_ground_details(lx, ly, tile, px, py)
-                    if show_grid:
-                        pygame.draw.rect(
-                            self._surface, Colors.GRID_LINE, tile_rect, 1
-                        )
+                        self._draw_tile_details(lx, ly, tile, px, py)
+                elif not is_ore and not low_quality:
+                    # Детали земли
+                    self._draw_ground_details(lx, ly, tile, px, py)
+
+                # Сетка остаётся опциональной только для обычной земли.
+                # У руд, воды и нефти нет клеточных рамок.
+                if (show_grid and not is_ore and not is_water
+                        and not is_oil):
+                    pygame.draw.rect(
+                        self._surface, Colors.GRID_LINE, tile_rect, 1
+                    )
+
+    def _neighbor_tile(self, lx: int, ly: int, dx: int, dy: int, grid=None):
+        """Сосед тайла с учётом границ чанка."""
+        nx = lx + dx
+        ny = ly + dy
+        if 0 <= nx < CHUNK_SIZE and 0 <= ny < CHUNK_SIZE:
+            return self.tiles[ny][nx]
+        if grid is None:
+            return None
+        abs_tx = self.cx * CHUNK_SIZE + lx + dx
+        abs_ty = self.cy * CHUNK_SIZE + ly + dy
+        return grid.get_tile(abs_tx, abs_ty)
+
+    def _draw_ore_edges(self, lx: int, ly: int, tile, px: int, py: int,
+                        grid=None):
+        """Мягко растворить край жилы в соседнем грунте.
+
+        Это не рамка: четыре полуплавных оттенка уходят внутрь руды,
+        поэтому на стыке коричневого грунта и угля/железа нет чёрной
+        клеточной границы, но форма месторождения всё ещё читается.
+        """
+        ts = TILE_SIZE
+        ore_color = self._ore_surface_color(tile)
+        fade = 3
+        edges = (
+            (0, -1, (px + 1, py), (px + ts - 2, py), 0, 1),
+            (0, 1, (px + 1, py + ts - 1), (px + ts - 2, py + ts - 1), 0, -1),
+            (-1, 0, (px, py + 1), (px, py + ts - 2), 1, 0),
+            (1, 0, (px + ts - 1, py + 1), (px + ts - 1, py + ts - 2), -1, 0),
+        )
+        for dx, dy, start, end, inside_x, inside_y in edges:
+            neighbor = self._neighbor_tile(lx, ly, dx, dy, grid)
+            if neighbor is not None and neighbor.tile_type in (
+                    TileType.COAL, TileType.IRON, TileType.COPPER):
+                continue
+            target = getattr(neighbor, 'color', Colors.GROUND)
+            for distance in range(1, fade + 1):
+                mix = distance / (fade + 1.0)
+                edge_color = tuple(
+                    int(ore_color[index] * (1.0 - mix)
+                        + target[index] * mix)
+                    for index in range(3)
+                )
+                offset_x = inside_x * distance
+                offset_y = inside_y * distance
+                pygame.draw.line(
+                    self._surface, edge_color,
+                    (start[0] + offset_x, start[1] + offset_y),
+                    (end[0] + offset_x, end[1] + offset_y),
+                    1,
+                )
+
+    def _ore_surface_color(self, tile):
+        """Случайный, но воспроизводимый фон руды без ореола/текстуры."""
+        seed = (
+            tile.tx * 1103515245
+            + tile.ty * 12345
+            + tile.tile_type * 2654435761
+        ) & 0xFFFFFFFF
+        seed ^= seed >> 13
+        variation = ((seed & 0xFF) / 255.0 - 0.5) * 18.0
+        # Небольшой цветовой сдвиг делает пятно живым, не превращая
+        # железо в медь, а уголь — в землю.
+        hue_shift = (((seed >> 8) & 0xFF) / 255.0 - 0.5) * 6.0
+        return (
+            max(0, min(255, int(tile.color[0] + variation + hue_shift))),
+            max(0, min(255, int(tile.color[1] + variation))),
+            max(0, min(255, int(tile.color[2] + variation - hue_shift))),
+        )
 
     def _draw_ground_details(self, lx: int, ly: int, tile, px: int, py: int):
         """Детали земли — камушки, трещинки, трава."""
@@ -320,6 +414,31 @@ class Chunk:
             # Второй стебелёк рядом
             pygame.draw.circle(surf, grass_color,
                               (gx + rng.randint(-2, 2), gy + rng.randint(-2, 2)), 1)
+
+        # Зелёный биом — настоящая трава, а не просто другой фон.
+        # Положение каждой травинки детерминировано координатами тайла,
+        # поэтому при движении камеры рисунок не перескакивает.
+        green_strength = getattr(tile, 'biome_blend', 0.0)
+        if green_strength > 0.18:
+            blade_count = 2 + int(green_strength * 6)
+            grass_rng = random.Random(
+                (self.cx * 92821 + self.cy * 68917 + lx * 31337 + ly * 7919)
+                & 0xFFFFFFFF
+            )
+            for _ in range(blade_count):
+                bx = px + grass_rng.randint(3, ts - 4)
+                by = py + grass_rng.randint(5, ts - 3)
+                height = grass_rng.randint(3, 6)
+                lean = grass_rng.choice((-2, -1, 1, 2))
+                blade_color = (
+                    48 + int(green_strength * 18),
+                    112 + int(green_strength * 54),
+                    42 + int(green_strength * 20),
+                )
+                pygame.draw.line(
+                    surf, blade_color, (bx, by),
+                    (bx + lean, by - height), 1
+                )
 
     def _draw_seamless_borders(self, lx: int, ly: int, tile: 'Tile',
                                px: int, py: int, grid=None):
@@ -523,7 +642,8 @@ class Chunk:
                 tile = self.tiles[ly][lx]
                 if (tile.tile_type != TileType.GROUND or
                         tile.pollution > 0.1 or
-                        tile.resource_amount > 0):
+                        tile.resource_amount > 0 or
+                        getattr(tile, 'biome_blend', 0.0) > 0.05):
                     changed_tiles.append(tile.to_dict())
         return {
             'cx': self.cx,
