@@ -3,6 +3,7 @@ network/client.py — Клиент мультиплеера.
 Подключается к серверу, отправляет действия, получает обновления.
 """
 import asyncio
+import logging
 import threading
 import time
 import uuid
@@ -12,6 +13,9 @@ from network.protocol import (
     make_player_update, make_build, make_demolish,
     make_shoot, make_chat
 )
+
+
+logger = logging.getLogger("gearworks.network.client")
 
 
 class RemotePlayer:
@@ -152,7 +156,7 @@ class GameClient:
             target=self._run_client, daemon=True, name="gearworks-net-client"
         )
         self._thread.start()
-        print(f"[Client] Подключаюсь к {host}:{port}...")
+        logger.info("Connecting to multiplayer server at %s:%d...", host, self.port)
 
     def disconnect(self):
         self.should_reconnect = False
@@ -174,6 +178,8 @@ class GameClient:
         asyncio.set_event_loop(self._loop)
         try:
             self._loop.run_until_complete(self._client_main())
+        except Exception:
+            logger.exception("Multiplayer client stopped unexpectedly.")
         finally:
             try:
                 pending = asyncio.all_tasks(self._loop)
@@ -205,8 +211,8 @@ class GameClient:
                 await self._client_loop(uri)
             except asyncio.CancelledError:
                 break
-            except Exception as e:
-                print(f"[Client] Ошибка: {e}")
+            except Exception as exc:
+                logger.warning("Multiplayer connection failed: %s", exc)
 
             self.connected = False
             self._ws = None
@@ -216,7 +222,10 @@ class GameClient:
 
             self.reconnect_attempts += 1
             if self.reconnect_attempts > self.max_reconnect_attempts:
-                print("[Client] Превышено число попыток переподключения")
+                logger.error(
+                    "Maximum reconnect attempts reached (%d).",
+                    self.max_reconnect_attempts,
+                )
                 self.status = "error"
                 self.should_reconnect = False
                 break
@@ -224,8 +233,10 @@ class GameClient:
             self.reconnecting = True
             self.status = "reconnecting"
             delay = min(self._reconnect_delay_current, 15.0)
-            print(f"[Client] Переподключение через {delay:.1f}с "
-                  f"({self.reconnect_attempts}/{self.max_reconnect_attempts})...")
+            logger.warning(
+                "Reconnecting in %.1f seconds (attempt %d/%d)...",
+                delay, self.reconnect_attempts, self.max_reconnect_attempts,
+            )
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
@@ -236,7 +247,7 @@ class GameClient:
         self.reconnecting = False
         if self.status not in ("error", "disconnected"):
             self.status = "disconnected"
-        print("[Client] Отключён")
+        logger.info("Multiplayer client disconnected.")
 
     async def _client_loop(self, uri):
         async with websockets.connect(
@@ -248,7 +259,7 @@ class GameClient:
             self.reconnect_attempts = 0
             self._reconnect_delay_current = self.reconnect_delay
             self.status = "connected"
-            print("[Client] Подключён!")
+            logger.info("Connected to the multiplayer server.")
 
             # Отправляем рукопожатие с постоянным ID профиля для загрузки
             # инвентаря с хоста после переподключения.
@@ -302,8 +313,8 @@ class GameClient:
             raw = self._recv_queue.pop(0)
             try:
                 self._process_message(raw)
-            except Exception as e:
-                print(f"[Client] Ошибка обработки сообщения: {e}")
+            except Exception as exc:
+                logger.warning("Could not process a server message: %s", exc)
 
         # Отправляем изменившийся инвентарь на хост после получения снимка.
         self._send_inventory_update()
@@ -333,7 +344,7 @@ class GameClient:
 
         if msg_type == MessageType.HANDSHAKE_ACK:
             self.player_id = data.get('id')
-            print(f"[Client] Мой ID: {self.player_id}")
+            logger.info("Assigned multiplayer player ID: %s.", self.player_id)
 
         elif msg_type == MessageType.INVENTORY_SYNC:
             if data.get('profile_id') == self.profile_id:
@@ -361,12 +372,12 @@ class GameClient:
                 if pid == 'host':
                     rp.nickname = 'Host'
                 self.remote_players[pid] = rp
-                print(f"[Client] Игрок присоединился: {pid}")
+                logger.info("Remote player joined: %s.", pid)
 
         elif msg_type == MessageType.PLAYER_LEAVE:
             pid = data.get('id')
             self.remote_players.pop(pid, None)
-            print(f"[Client] Игрок вышел: {pid}")
+            logger.info("Remote player left: %s.", pid)
 
         elif msg_type == MessageType.BUILD:
             self._apply_remote_build(data)
@@ -497,7 +508,7 @@ class GameClient:
 
     def _apply_world_sync(self, data):
         """Применить полную синхронизацию мира."""
-        print("[Client] Получена синхронизация мира")
+        logger.info("Received world synchronization from the host.")
         game = self.game
 
         # Если сид отличается — пересоздаём мир, чтобы совпадал с хостом.

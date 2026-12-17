@@ -2,14 +2,20 @@
 world/world_gen.py — Процедурная генерация мира.
 Жилы ресурсов через шум Перлина, вода с глубиной, леса, гнёзда.
 """
-import random
+import logging
 import math
+import random
+import time
 from config import (
     TileType, BiomeType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
     WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE
 )
+from core.console import log_success
 from world.grid import Grid
 from utils import SimpleNoise
+
+
+logger = logging.getLogger("gearworks.worldgen")
 
 
 class WorldGenerator:
@@ -85,53 +91,71 @@ class WorldGenerator:
                         tile.color = tile._pick_color()
 
     def generate(self, grid: Grid, progress_callback=None) -> dict:
-        print(f"[WorldGen] Генерация мира с сидом {self.seed}...")
+        started_at = time.perf_counter()
+        logger.info(
+            "Starting world generation: seed=%d, size=%d x %d tiles "
+            "(%d x %d chunks).",
+            self.seed, WORLD_SIZE_TILES, WORLD_SIZE_TILES,
+            WORLD_SIZE_CHUNKS, WORLD_SIZE_CHUNKS,
+        )
 
-        def progress(p, msg):
-            print(f"[WorldGen] {msg} ({int(p*100)}%)")
+        def progress(value, log_message, ui_message=None):
+            percent = int(value * 100)
+            logger.info("World generation: %s (%d%%).", log_message, percent)
             if progress_callback:
-                progress_callback(p, msg)
+                progress_callback(value, ui_message or log_message)
 
-        progress(0.0, "Инициализация чанков...")
+        progress(0.0, "Initializing world chunks", "Инициализация чанков...")
         self._init_chunks(grid)
+
+        progress(0.05, "Applying biome layout", "Настройка биомов...")
         self._apply_biomes(grid)
 
-        progress(0.1, "Генерация озёр...")
+        progress(0.1, "Generating lakes", "Генерация озёр...")
         self._generate_water(grid)
 
-        progress(0.2, "Расчёт глубины воды...")
+        progress(0.2, "Calculating water depth", "Расчёт глубины воды...")
         self._calculate_water_depth(grid)
 
-        progress(0.3, "Генерация жил угля...")
+        progress(0.3, "Generating coal deposits", "Генерация жил угля...")
         self._generate_resource_veins(grid, TileType.COAL,
                                        WORLD_GEN['coal_clusters'],
                                        scale=0.08, threshold=0.62)
 
-        progress(0.4, "Генерация жил железа...")
+        progress(0.4, "Generating iron deposits", "Генерация жил железа...")
         self._generate_resource_veins(grid, TileType.IRON,
                                        WORLD_GEN['iron_clusters'],
                                        scale=0.07, threshold=0.60)
 
-        progress(0.5, "Генерация жил меди...")
+        progress(0.5, "Generating copper deposits", "Генерация жил меди...")
         self._generate_resource_veins(grid, TileType.COPPER,
                                        WORLD_GEN['copper_clusters'],
                                        scale=0.09, threshold=0.63)
 
-        progress(0.6, "Генерация нефти...")
+        progress(0.6, "Generating oil fields", "Генерация нефти...")
         self._generate_resource(grid, TileType.OIL,
                                 WORLD_GEN['oil_clusters'],
                                 amount_min=800, amount_max=3000)
 
-        progress(0.65, "Посадка лесов...")
+        progress(0.65, "Planting forests", "Посадка лесов...")
         trees_data = self._generate_forests(grid)
 
-        progress(0.80, "Размещение гнёзд кусак...")
+        progress(0.8, "Placing enemy nests", "Размещение гнёзд кусак...")
         nests_data = self._generate_biter_nests(grid)
 
-        progress(0.90, "Генерация стартовых месторождений...")
+        progress(0.9, "Adding starting resources", "Генерация стартовых месторождений...")
         self._generate_start_resources(grid)
 
-        progress(1.0, "Мир готов!")
+        progress(1.0, "World generation complete", "Мир готов!")
+        log_success(
+            logger,
+            "World ready in %.2f seconds: spawn=(%d, %d), "
+            "green biome center=(%d, %d) radius=%d, %d trees, %d enemy nests.",
+            time.perf_counter() - started_at,
+            self.spawn_x, self.spawn_y,
+            self.green_biome_center[0], self.green_biome_center[1],
+            self.green_biome_radius, len(trees_data), len(nests_data),
+        )
 
         return {
             'seed': self.seed,

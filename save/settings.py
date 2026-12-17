@@ -2,6 +2,7 @@
 save/settings.py — Менеджер настроек и ника. Хранит в отдельном файле от сохранений мира.
 """
 import json
+import logging
 import os
 from config import DEFAULT_SETTINGS
 from paths import settings_path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pygame
 
 SETTINGS_FILE = settings_path()
+logger = logging.getLogger("gearworks.settings")
 
 def detect_screen_resolution():
     """Определить нативное разрешение монитора."""
@@ -50,9 +52,13 @@ class SettingsManager:
                 for key, value in DEFAULT_SETTINGS.items():
                     if key not in data:
                         data[key] = value
+                logger.info("Loaded settings from '%s'.", self.filepath)
                 return data
             except (json.JSONDecodeError, IOError) as e:
-                print(f"[Settings] Ошибка загрузки: {e}")
+                logger.warning(
+                    "Could not load settings from '%s' (%s); using defaults.",
+                    self.filepath, e,
+                )
                 data = dict(DEFAULT_SETTINGS)
                 w, h = detect_screen_resolution()
                 data['screen_width'] = w
@@ -61,6 +67,7 @@ class SettingsManager:
                 return data
 
         # Первый запуск — определяем разрешение
+        logger.info("No settings file found at '%s'; creating default settings.", self.filepath)
         data = dict(DEFAULT_SETTINGS)
         w, h = detect_screen_resolution()
         data['screen_width'] = w
@@ -76,7 +83,7 @@ class SettingsManager:
             with open(self.filepath, 'w', encoding='utf-8') as f:
                 json.dump(settings, f, indent=2, ensure_ascii=False)
         except IOError as e:
-            print(f"[Settings] Ошибка сохранения настроек: {e}")
+            logger.error("Could not save settings to '%s': %s", self.filepath, e)
 
     def reset(self):
         """Сбросить настройки на дефолтные."""

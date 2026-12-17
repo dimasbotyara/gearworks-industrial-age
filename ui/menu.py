@@ -7,11 +7,15 @@ ui/menu.py — Главное меню: Одиночная, Мультиплее
 (1280x720, 1920x1080, 2560x1440, полный экран и т.д.).
 Стиль — тёплая палитра Gruvbox.
 """
+import logging
 import math
 import pygame
 from config import Colors
 from utils import draw_text, create_font, scale_ui
 from core.translations import t, set_language
+
+
+logger = logging.getLogger("gearworks.ui.menu")
 
 
 class Button:
@@ -518,8 +522,8 @@ class MainMenu:
             try:
                 self._lan_scanner = LanScanner()
                 self._lan_scanner.start()
-            except Exception as e:
-                print(f"[LAN] Ошибка запуска сканера: {e}")
+            except Exception as exc:
+                logger.warning("Could not start the LAN game scanner: %s", exc)
                 self._lan_scanner = None
         self._lan_scan_timer = 0.0
         self._refresh_lan_hosts()

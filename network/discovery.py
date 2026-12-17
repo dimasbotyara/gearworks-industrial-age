@@ -2,6 +2,7 @@
 network/discovery.py — Автообнаружение хостов в локальной сети (UDP broadcast).
 """
 import json
+import logging
 import socket
 import threading
 import time
@@ -9,6 +10,7 @@ import time
 
 DISCOVERY_PORT = 7779
 DISCOVERY_MAGIC = "gearworks_host"
+logger = logging.getLogger("gearworks.network.discovery")
 
 
 class LanBeacon:
@@ -141,8 +143,8 @@ class LanScanner:
                     pass
             try:
                 sock.bind(("", self.discovery_port))
-            except OSError as e:
-                print(f"[LAN] Не удалось запустить сканер: {e}")
+            except OSError as exc:
+                logger.warning("Could not start the LAN scanner: %s", exc)
                 return
             sock.settimeout(1.0)
 
