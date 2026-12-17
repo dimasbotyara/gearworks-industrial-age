@@ -6,8 +6,9 @@ import math
 from config import TileType, BiomeType, Colors
 
 
+# Kept for resource backgrounds: unlike ground, ore color variation is
+# intentionally smooth so a deposit reads as one material with local shades.
 def _hash01(x: int, y: int, seed: int = 0) -> float:
-    """Детерминированный псевдослучайный шум без глобального RNG."""
     value = (
         int(x) * 374761393
         + int(y) * 668265263
@@ -20,14 +21,11 @@ def _hash01(x: int, y: int, seed: int = 0) -> float:
 
 
 def _smooth_noise(x: int, y: int, cell_size: int, seed: int = 0) -> float:
-    """Плавный value-noise: соседние клетки не дают резких полос."""
     cell_size = max(1, int(cell_size))
     gx = math.floor(x / cell_size)
     gy = math.floor(y / cell_size)
     fx = (x - gx * cell_size) / cell_size
     fy = (y - gy * cell_size) / cell_size
-
-    # Smoothstep убирает изломы на границах крупных зон.
     fx = fx * fx * (3.0 - 2.0 * fx)
     fy = fy * fy * (3.0 - 2.0 * fy)
     a = _hash01(gx, gy, seed)
@@ -110,25 +108,50 @@ class Tile:
         base = self._base_color
 
         if self.tile_type == TileType.GROUND:
-            # Не используем ступенчатые блоки tx // N: они давали на
-            # границах зон резкие почти чёрные полосы. Три масштаба
-            # плавного шума дают случайную, но цельную землю.
-            broad = _smooth_noise(self.tx, self.ty, 56, 11)
-            fine = _smooth_noise(self.tx, self.ty, 5, 37)
+            # Сохраняем старую «пиксельную» фактуру земли: мелкий хеш,
+            # пятна среднего размера и крупные вариации. Биом меняет только
+            # палитру поверх этой фактуры, а не сглаживает сам грунт.
+            h = ((self.tx * 374761393 + self.ty * 668265263)
+                 ^ 0x5DEECE66D) & 0xFFFFFFFF
+            r1 = ((h >> 0) & 0xFF) / 255.0
+            r2 = ((h >> 8) & 0xFF) / 255.0
+            r3 = ((h >> 16) & 0xFF) / 255.0
 
+            bx = self.tx // 5
+            by = self.ty // 5
+            h2 = ((bx * 797003437 + by * 912364861)
+                  ^ 0xABCDEF01) & 0xFFFFFFFF
+            r4 = ((h2 >> 0) & 0xFF) / 255.0
+
+            zx = self.tx // 17
+            zy = self.ty // 13
+            h3 = ((zx * 1299709 + zy * 1500450271)
+                  ^ 0x13375EED) & 0xFFFFFFFF
+            r5 = ((h3 >> 0) & 0xFF) / 255.0
+
+            offset = int(
+                (r1 - 0.5) * 8 + (r2 - 0.5) * 4
+                + (r4 - 0.5) * 12 + (r5 - 0.5) * 8
+            )
+            hue = int((r5 - 0.5) * 6 + (r3 - 0.5) * 3)
             normal = (
-                base[0] + (broad - 0.5) * 12 + (fine - 0.5) * 6,
-                base[1] + (broad - 0.5) * 10 + (fine - 0.5) * 6,
-                base[2] + (broad - 0.5) * 8 + (fine - 0.5) * 5,
+                max(0, min(255, base[0] + offset + hue)),
+                max(0, min(255, base[1] + offset)),
+                max(0, min(255, base[2] + offset - hue)),
             )
-            green = (
-                48 + (broad - 0.5) * 12 + (fine - 0.5) * 7,
-                82 + (broad - 0.5) * 14 + (fine - 0.5) * 7,
-                43 + (broad - 0.5) * 10 + (fine - 0.5) * 6,
-            )
+
+            # Переход биома остаётся плавным, но только по оттенку.
             blend = max(0.0, min(1.0, self.biome_blend))
+            if blend <= 0.0:
+                return normal
+            green = (
+                max(0, min(255, normal[0] - 8)),
+                max(0, min(255, normal[1] + 30)),
+                max(0, min(255, normal[2] + 8)),
+            )
             return tuple(
-                _clamp_channel(normal[index] * (1.0 - blend) + green[index] * blend)
+                _clamp_channel(normal[index] * (1.0 - blend)
+                              + green[index] * blend)
                 for index in range(3)
             )
 
