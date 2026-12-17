@@ -41,6 +41,7 @@ from buildings.turrets import GunTurret, LaserTurret, FlameTurret
 from buildings.rails import Rail, TrainStation
 from buildings.rocket_silo import RocketSilo
 from utils import draw_text, create_font, draw_progress_bar, scale_ui, distance_tile
+from core.translations import t, set_language
 
 
 class GameState:
@@ -155,6 +156,14 @@ class Game:
         self._minimap = None
         self._chat = None
         self._world_renderer = None
+
+        # Пауза: отдельный кликабельный экран поверх игрового мира.
+        # Меню паузы не зависит от горячих клавиш — мышью доступны
+        # продолжение, настройки, главное меню и выход из приложения.
+        self._pause_screen = 'main'
+        self._pause_buttons = None
+        self._pause_settings_buttons = None
+        self._pause_sliders = None
 
         # Метаданные мира
         self.world_meta = None
@@ -286,6 +295,162 @@ class Game:
                 refresh()
 
     # ================================================================
+    # МЕНЮ ПАУЗЫ
+    # ================================================================
+    def _ensure_pause_ui(self):
+        """Создать и разложить кнопки паузы.
+
+        Кнопки используют тот же стиль, что и главное меню, но сами
+        являются частью Game: возврат в игру не теряет текущий мир.
+        """
+        from ui.menu import Button, Slider
+
+        if self._pause_buttons is None:
+            self._pause_buttons = [
+                Button(t("pause_continue"), 'continue', self.font_medium),
+                Button(t("pause_settings"), 'settings', self.font_medium),
+                Button(t("pause_main_menu"), 'main_menu', self.font_medium),
+                Button(t("pause_quit"), 'quit', self.font_medium),
+            ]
+        if self._pause_sliders is None:
+            self._pause_sliders = [
+                Slider(t("settings_master_vol"),
+                       self.settings.get('master_volume', 0.7),
+                       self.font_small),
+                Slider(t("settings_music_vol"),
+                       self.settings.get('music_volume', 0.5),
+                       self.font_small),
+                Slider(t("settings_sfx_vol"),
+                       self.settings.get('sfx_volume', 0.8),
+                       self.font_small),
+                Slider(t("settings_particles"),
+                       self.settings.get('particle_density', 1.0),
+                       self.font_small),
+            ]
+        if self._pause_settings_buttons is None:
+            self._pause_settings_buttons = [
+                Button('', 'toggle_lang', self.font_medium),
+                Button('', 'toggle_lowq', self.font_medium),
+                Button(t("settings_back"), 'back', self.font_medium),
+            ]
+
+        sw, sh = self.screen.get_size()
+        btn_w = max(scale_ui(300), min(scale_ui(440), int(sw * 0.30)))
+        btn_h = scale_ui(50)
+        gap = scale_ui(12)
+        cx = sw // 2
+
+        def place(buttons, top, height=btn_h, spacing=gap):
+            y = top
+            for button in buttons:
+                button.font = self.font_medium
+                button.rect = pygame.Rect(cx - btn_w // 2, y,
+                                          btn_w, height)
+                y += height + spacing
+
+        place(self._pause_buttons, int(sh * 0.30))
+
+        # Настройки паузы используют реальные текущие значения и тот же
+        # Slider, что и главное меню.
+        slider_w = max(scale_ui(320), min(scale_ui(480), int(sw * 0.34)))
+        slider_h = scale_ui(14)
+        slider_x = cx - slider_w // 2
+        row_h = scale_ui(58)
+        slider_top = int(sh * 0.22)
+        for i, slider in enumerate(self._pause_sliders):
+            slider.font = self.font_small
+            slider.value_font = self.font_small
+            slider.label = (
+                t(("settings_master_vol", "settings_music_vol",
+                   "settings_sfx_vol", "settings_particles")[i])
+            )
+            slider.rect = pygame.Rect(slider_x, slider_top + i * row_h,
+                                      slider_w, slider_h)
+
+        settings_top = slider_top + len(self._pause_sliders) * row_h + scale_ui(10)
+        place(self._pause_settings_buttons, settings_top,
+              height=scale_ui(46), spacing=scale_ui(10))
+
+        # Переводим надписи при смене языка без пересоздания UI.
+        self._pause_buttons[0].text = t("pause_continue")
+        self._pause_buttons[1].text = t("pause_settings")
+        self._pause_buttons[2].text = t("pause_main_menu")
+        self._pause_buttons[3].text = t("pause_quit")
+        self._pause_settings_buttons[0].text = (
+            f"{t('settings_language')}: "
+            f"{t('lang_' + self.settings.get('language', 'en'))}"
+        )
+        low_q = t("settings_on") if self.settings.get('low_quality_mode', False) else t("settings_off")
+        self._pause_settings_buttons[1].text = (
+            f"{t('settings_low_quality')}: {low_q}"
+        )
+        self._pause_settings_buttons[2].text = t("settings_back")
+
+    def _apply_pause_settings(self):
+        """Сохранить значения, изменённые в настройках паузы."""
+        if self._pause_sliders is None:
+            return
+        self.settings['master_volume'] = self._pause_sliders[0].value
+        self.settings['music_volume'] = self._pause_sliders[1].value
+        self.settings['sfx_volume'] = self._pause_sliders[2].value
+        self.settings['particle_density'] = self._pause_sliders[3].value
+        self.sound.update_volumes(self.settings)
+        if self._world_renderer is not None:
+            self._world_renderer.particles.density = self.settings.get(
+                'particle_density', 1.0
+            )
+        self.settings_manager.save(self.settings)
+
+    def _handle_pause_input(self) -> str:
+        """Обработать мышь/клавиатуру в меню паузы."""
+        self._ensure_pause_ui()
+        clicked = self.input.mouse_left_pressed
+        mouse_pos = self.input.mouse_screen
+
+        if self._pause_screen == 'main':
+            for button in self._pause_buttons:
+                result = button.update(mouse_pos, clicked)
+                if result == 'continue':
+                    self._pause_screen = 'main'
+                    self.state = GameState.PLAYING
+                    return None
+                if result == 'settings':
+                    self._pause_screen = 'settings'
+                    return None
+                if result == 'main_menu':
+                    self._apply_pause_settings()
+                    self.disconnect_network()
+                    self._pause_screen = 'main'
+                    self.menu.screen = 'main'
+                    self.state = GameState.MENU
+                    return None
+                if result == 'quit':
+                    self._apply_pause_settings()
+                    self.disconnect_network()
+                    return 'quit'
+        else:
+            for slider in self._pause_sliders:
+                slider.update(mouse_pos, self.input.mouse_left, clicked)
+            for button in self._pause_settings_buttons:
+                result = button.update(mouse_pos, clicked)
+                if result == 'toggle_lang':
+                    language = self.settings.get('language', 'en')
+                    language = 'ru' if language == 'en' else 'en'
+                    self.settings['language'] = language
+                    set_language(language)
+                    if self._menu is not None:
+                        self._menu._update_texts()
+                elif result == 'toggle_lowq':
+                    value = not self.settings.get('low_quality_mode', False)
+                    self.settings['low_quality_mode'] = value
+                    if self.grid is not None:
+                        self.grid.low_quality = value
+                elif result == 'back':
+                    self._apply_pause_settings()
+                    self._pause_screen = 'main'
+        return None
+
+    # ================================================================
     # ОБРАБОТКА СОБЫТИЙ
     # ================================================================
     def handle_events(self, events) -> bool:
@@ -327,7 +492,18 @@ class Game:
 
         elif self.state == GameState.PAUSED:
             if self.input.is_action('escape'):
-                self.state = GameState.PLAYING
+                if self._pause_screen == 'settings':
+                    self._apply_pause_settings()
+                    self._pause_screen = 'main'
+                else:
+                    self.state = GameState.PLAYING
+            elif self.input.is_action('quicksave'):
+                self.save_game("quicksave.json")
+            elif self.input.is_action('quickload'):
+                self.load_game("quicksave.json")
+            else:
+                if self._handle_pause_input() == 'quit':
+                    return False
 
         elif self.state == GameState.INVENTORY:
             if self.input.is_action('escape') or self.input.is_action('inventory'):
@@ -352,6 +528,7 @@ class Game:
             elif self.building_ui.visible:
                 self.building_ui.close()
             else:
+                self._pause_screen = 'main'
                 self.state = GameState.PAUSED
 
         # A building panel is modal: clicks and the wheel belong to the panel,
@@ -449,6 +626,19 @@ class Game:
         if inp.is_action('quickload'):
             self.load_game("quicksave.json")
 
+    def _emit_shot_particles(self, bullet_data: dict, angle: float,
+                             rifle: bool = False):
+        """Добавить искры, дым и гильзу для выстрела игрока."""
+        if not self.settings.get('low_quality_mode', False):
+            particles = self.world_renderer.particles
+            particles.emit_muzzle(
+                bullet_data.get('muzzle_x', bullet_data['x']),
+                bullet_data.get('muzzle_y', bullet_data['y']),
+                angle,
+                count=7 if rifle else 5,
+            )
+            particles.emit_shell(self.player.x, self.player.y, angle)
+
     def _handle_shooting(self):
         """Обработка стрельбы."""
         if self.player.in_vehicle:
@@ -476,6 +666,10 @@ class Game:
                     self.sound.play('pistol_shot')
                 elif weapon == ItemType.RIFLE:
                     self.sound.play('rifle_shot')
+                self._emit_shot_particles(
+                    bullet_data, bullet_data.get('angle', self.player.angle),
+                    rifle=(weapon == ItemType.RIFLE)
+                )
                 # Синхронизация
                 if self.network_client:
                     self.network_client.send_shoot(
@@ -1224,10 +1418,6 @@ class Game:
         # Полоски прогресса добычи/сноса
         self._render_mining_overlays()
 
-        # Удалённые игроки (мультиплеер)
-        if self.network_client and self.network_client.connected:
-            self.network_client.render_remote_players(self.screen, self.camera)
-
     def _render_mining_overlays(self):
         """Полоски прогресса: снос зданий и ручная добыча (руды/деревья)."""
         # Снос здания
@@ -1263,26 +1453,56 @@ class Game:
         draw_progress_bar(self.screen, x, y, w, h, frac, color)
 
     def _render_pause(self):
-        """Экран паузы."""
+        """Кликабельный экран паузы поверх игрового мира."""
+        self._ensure_pause_ui()
+
         # Полупрозрачный оверлей
         overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 120))
+        overlay.fill((0, 0, 0, 150))
         self.screen.blit(overlay, (0, 0))
 
         sw, sh = self.screen.get_size()
-        draw_text(self.screen, "ПАУЗА", sw // 2, sh // 2 - 60,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
-        draw_text(self.screen, "ESC — продолжить", sw // 2, sh // 2,
-                  self.font_medium, Colors.UI_TEXT_DIM, anchor="center")
-        draw_text(self.screen, "F5 — быстрое сохранение", sw // 2, sh // 2 + 30,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
-        draw_text(self.screen, "F9 — быстрая загрузка", sw // 2, sh // 2 + 55,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        if self._pause_screen == 'settings':
+            buttons = self._pause_settings_buttons
+            first = self._pause_sliders[0].rect
+            last = buttons[-1].rect
+            panel = pygame.Rect(
+                first.x - scale_ui(32), first.y - scale_ui(44),
+                first.w + scale_ui(64),
+                last.bottom - first.y + scale_ui(78),
+            )
+            self._draw_ui_panel(self.screen, panel)
+            draw_text(self.screen, t("settings_title"), sw // 2,
+                      panel.y + scale_ui(16), self.font_large,
+                      Colors.UI_HIGHLIGHT, anchor="center")
+            for slider in self._pause_sliders:
+                slider.render(self.screen)
+            for button in buttons:
+                button.render(self.screen)
+            return
 
+        buttons = self._pause_buttons
+        first = buttons[0].rect
+        last = buttons[-1].rect
+        panel = pygame.Rect(
+            first.x - scale_ui(30), first.y - scale_ui(76),
+            first.w + scale_ui(60),
+            last.bottom - first.y + scale_ui(112),
+        )
+        self._draw_ui_panel(self.screen, panel)
+        draw_text(self.screen, t("pause_title"), sw // 2,
+                  panel.y + scale_ui(28), self.font_large,
+                  Colors.UI_HIGHLIGHT, anchor="center")
+        for button in buttons:
+            button.render(self.screen)
+
+        draw_text(self.screen, t("pause_hint"), sw // 2,
+                  panel.bottom - scale_ui(18), self.font_small,
+                  Colors.UI_TEXT_DIM, anchor="center")
+
+        # Сетевой статус оставляем видимым, но не вмешиваем в кнопки.
         if self.network_server:
-            draw_text(self.screen, f"HOST (port {self.network_server.port})",
-                      sw // 2, sh // 2 + 95,
-                      self.font_small, Colors.UI_HIGHLIGHT, anchor="center")
+            status = f"HOST (port {self.network_server.port})"
         elif self.network_client:
             st = getattr(self.network_client, 'status', None)
             if st == 'connected':
@@ -1297,9 +1517,24 @@ class Game:
                 status = "CONNECTING..."
             else:
                 status = "DISCONNECTED"
-            draw_text(self.screen, f"MULTIPLAYER: {status}",
-                      sw // 2, sh // 2 + 95,
-                      self.font_small, Colors.UI_HIGHLIGHT, anchor="center")
+        else:
+            status = None
+        if status:
+            draw_text(self.screen, status, sw // 2,
+                      panel.bottom + scale_ui(18), self.font_small,
+                      Colors.UI_HIGHLIGHT, anchor="center")
+
+    def _draw_ui_panel(self, surface, rect):
+        """Панель паузы в стиле MainMenu без зависимости от MainMenu."""
+        radius = scale_ui(12)
+        shadow = pygame.Rect(rect.x + scale_ui(3), rect.y + scale_ui(4),
+                             rect.w, rect.h)
+        pygame.draw.rect(surface, Colors.UI_SHADOW, shadow,
+                         border_radius=radius)
+        pygame.draw.rect(surface, Colors.UI_PANEL, rect,
+                         border_radius=radius)
+        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, rect,
+                         width=max(1, scale_ui(2)), border_radius=radius)
 
     def _render_victory(self):
         """Экран победы."""

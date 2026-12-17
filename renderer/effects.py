@@ -87,6 +87,74 @@ class ParticleSystem:
                 p.rotation = angle
                 count -= 1
 
+    def emit_muzzle(self, x, y, angle, count=4):
+        """Вспышка выстрела: искры вперёд + дымок."""
+        count = max(1, int(count * self.density))
+        for p in self.particles:
+            if not p.alive and count > 0:
+                p.alive = True
+                p.type = 'spark'
+                p.x = x
+                p.y = y
+                spread = random.uniform(-0.35, 0.35)
+                speed = random.uniform(120, 260)
+                p.vx = math.cos(angle + spread) * speed
+                p.vy = math.sin(angle + spread) * speed
+                p.life = random.uniform(0.06, 0.18)
+                p.max_life = p.life
+                p.color = random.choice([(255, 240, 160), (255, 200, 80),
+                                         (255, 255, 220)])
+                p.size = random.uniform(2, 3.5)
+                p.gravity = 0
+                p.rotation = angle + spread
+                count -= 1
+        # Дымок из дула
+        self.emit_smoke(x + math.cos(angle) * 6, y + math.sin(angle) * 6,
+                        count=1)
+
+    def emit_shell(self, x, y, angle):
+        """Вылетающая гильза: жёлтая искра вбок с гравитацией."""
+        for p in self.particles:
+            if not p.alive:
+                p.alive = True
+                p.type = 'spark'
+                p.x = x
+                p.y = y
+                perp = angle + math.pi / 2
+                speed = random.uniform(60, 110)
+                p.vx = math.cos(perp) * speed
+                p.vy = math.sin(perp) * speed - 30
+                p.life = random.uniform(0.25, 0.45)
+                p.max_life = p.life
+                p.color = (240, 200, 60)
+                p.size = random.uniform(1.5, 2.5)
+                p.gravity = 220
+                p.rotation = perp
+                return
+
+    def emit_impact(self, x, y, count=5):
+        """Попадание пули: искры + дымок + пылинки."""
+        count = max(1, int(count * self.density))
+        for p in self.particles:
+            if not p.alive and count > 0:
+                p.alive = True
+                p.type = 'spark'
+                p.x = x
+                p.y = y
+                a = random.uniform(0, math.pi * 2)
+                speed = random.uniform(40, 160)
+                p.vx = math.cos(a) * speed
+                p.vy = math.sin(a) * speed
+                p.life = random.uniform(0.1, 0.35)
+                p.max_life = p.life
+                p.color = random.choice([(255, 220, 120), (200, 200, 200),
+                                         (255, 160, 60)])
+                p.size = random.uniform(1.5, 3)
+                p.gravity = 120
+                p.rotation = a
+                count -= 1
+        self.emit_smoke(x, y, count=1)
+
     def emit_fire(self, x, y, count=4):
         """Огонь с мерцанием."""
         count = max(1, int(count * self.density))
@@ -106,6 +174,11 @@ class ParticleSystem:
                 p.gravity = -30
                 p.rot_speed = random.uniform(-5, 5)
                 count -= 1
+
+    def clear(self):
+        """Сбросить короткоживущие частицы при низком качестве."""
+        for p in self.particles:
+            p.alive = False
 
     def update(self, dt):
         for p in self.particles:

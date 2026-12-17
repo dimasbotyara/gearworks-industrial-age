@@ -107,9 +107,19 @@ class Player:
         # ============================================
         # АНИМАЦИЯ (НОВОЕ — только в Player, не в FloatingText!)
         # ============================================
-        self._leg_anim = 0.0      # Таймер анимации ног
+        self._leg_anim = 0.0      # Фаза анимации ног (растёт от пройденного пути)
         self._body_bob = 0.0      # Покачивание тела
-        self._is_moving = False   # Движется ли игрок
+        self._is_moving = False   # Реально движется ли игрок (не уперт в стену)
+
+        # Отдача и дульная вспышка после выстрела
+        self._recoil = 0.0        # 1.0 сразу после выстрела -> 0
+        self._muzzle_timer = 0.0  # Остаток времени вспышки
+        self._muzzle_seed = 0     # Случайный поворот вспышки на каждый выстрел
+
+        # Кэш повёрнутых спрайтов шляпы/оружия: (ключ) -> Surface.
+        # Вращение каждый кадр даёт дрожание (размер поверхности плавает)
+        # и мусор в памяти, поэтому вращаем один раз на квантованный угол.
+        self._sprite_cache = {}
 
         # Дать стартовые предметы
         self._give_starting_items()
@@ -152,6 +162,7 @@ class Player:
 
         if move_x != 0 or move_y != 0:
             nx, ny = normalize(move_x, move_y)
+            old_x, old_y = self.x, self.y
             new_x = self.x + nx * self.speed * dt
             new_y = self.y + ny * self.speed * dt
 
@@ -161,19 +172,35 @@ class Player:
             self.x = new_x
             self.y = new_y
 
-            # Анимация ходьбы
-            self._is_moving = True
-            self._leg_anim += dt * 8
-            self._body_bob = math.sin(self._leg_anim) * 2
+            # Анимация ходьбы — только если реально сдвинулись.
+            # Упершись в воду/стену/дерево клавиши нажаты, но смещения нет,
+            # и раньше анимация всё равно играла (игрок «бежал на месте»).
+            moved = math.hypot(new_x - old_x, new_y - old_y)
+            if moved > 0.05:
+                self._is_moving = True
+                # Фаза от пройденного пути, а не от dt: анимация не
+                # дёргается при плавающем FPS и на диагонали.
+                self._leg_anim += moved * 0.10
+                self._body_bob = math.sin(self._leg_anim) * 1.0
+            else:
+                self._is_moving = False
+                self._body_bob *= max(0.0, 1.0 - dt * 10)
+                if abs(self._body_bob) < 0.05:
+                    self._body_bob = 0.0
         else:
             # Стоим — плавно останавливаем анимацию
             self._is_moving = False
-            self._leg_anim = 0.0
-            self._body_bob = 0.0
+            self._body_bob *= max(0.0, 1.0 - dt * 10)
+            if abs(self._body_bob) < 0.05:
+                self._body_bob = 0.0
 
         # Таймеры
         if self.shoot_timer > 0:
             self.shoot_timer -= dt
+        if self._muzzle_timer > 0:
+            self._muzzle_timer -= dt
+        if self._recoil > 0:
+            self._recoil = max(0.0, self._recoil - dt * 7.0)
         if self.invincible_timer > 0:
             self.invincible_timer -= dt
 
@@ -270,7 +297,7 @@ class Player:
         self.mining_progress += dt
 
         if self.mining_progress >= self.mining_total:
-            self._complete_mining(target_x, target_y)
+            self._complete_mining(target_x, target_y, grid)
 
     def _get_mining_duration(self) -> float:
         target = self.mining_target
@@ -282,7 +309,7 @@ class Player:
             return 2.0
         return 1.0
 
-    def _complete_mining(self, target_x, target_y):
+    def _complete_mining(self, target_x, target_y, grid=None):
         """Завершение добычи."""
         import random
         target = self.mining_target
@@ -309,6 +336,11 @@ class Player:
                 amount = random.randint(1, 3)
                 amount = min(amount, tile.resource_amount)
                 tile.deplete(amount)
+                # Текстура руды зависит от остатка — перестроить чанк
+                if grid is not None:
+                    chunk = grid.get_chunk_at_tile(tile.tx, tile.ty)
+                    if chunk is not None:
+                        chunk.mark_dirty()
                 if tile.resource_amount <= 0:
                     self.mining_target = None
 
@@ -413,13 +445,21 @@ class Player:
             return None
         self.inventory.remove_item(ammo, 1)
         self.shoot_timer = cooldown
+        # Отдача + вспышка для анимации выстрела
+        self._recoil = 1.0
+        self._muzzle_timer = 0.07
+        self._muzzle_seed += 1
+        # Пуля стартует у дула, а не из центра тела
+        muzzle_dist = self.radius * 1.7
         return {
-            'x': self.x,
-            'y': self.y,
+            'x': self.x + math.cos(self.angle) * muzzle_dist,
+            'y': self.y + math.sin(self.angle) * muzzle_dist,
             'angle': self.angle,
             'damage': damage,
             'speed': speed,
             'owner': 'player',
+            'muzzle_x': self.x + math.cos(self.angle) * muzzle_dist,
+            'muzzle_y': self.y + math.sin(self.angle) * muzzle_dist,
         }
 
     def equip_weapon(self, slot: int):
@@ -456,16 +496,25 @@ class Player:
     def get_tile_pos(self) -> tuple:
         return world_to_tile(self.x, self.y)
 
-    def render(self, surface: pygame.Surface, camera):
+    def render(self, surface: pygame.Surface, camera, show_nickname=False):
+        """
+        Отрисовка локального игрока.
+
+        show_nickname=False по умолчанию: собственный ник над головой
+        не показывается (он виден только другим игрокам). Удалённые
+        игроки рисуются через RemotePlayer и свой ник сохраняют.
+        """
         if not self.alive:
             return
         if self.in_vehicle:
             return
 
         sx, sy = camera.world_to_screen(self.x, self.y)
-        isx = int(sx)
-        isy = int(sy + self._body_bob)
-        r = max(4, int(self.radius * camera.zoom))
+        # round(), а не int(): усечение даёт неравномерные шаги в 1px
+        # и видимое дрожание, особенно на диагонали.
+        isx = round(sx)
+        isy = round(sy + self._body_bob)
+        r = max(4, round(self.radius * camera.zoom))
 
         if self.invincible_timer > 0:
             if int(self.invincible_timer * 10) % 2 == 0:
@@ -479,12 +528,14 @@ class Player:
         # 2. Ноги (под телом)
         self._render_legs_topdown(surface, isx, isy, r, camera)
 
-        # 3. Тело + шляпа (тело рисуется внутри метода, ДО шляпы)
-        self._render_hat_topdown(surface, isx, isy, r, camera)
-
-        # 4. Оружие (поверх всего)
+        # 3. Оружие — ПОД шляпой: рукоять уходит под поля, виден только
+        # ствол, торчащий из-под шляпы. Раньше оружие рисовалось поверх
+        # шляпы и «залезало» на неё.
         if self.weapon:
             self._render_weapon_topdown(surface, isx, isy, r, camera)
+
+        # 4. Тело + шляпа (поверх рукояти оружия)
+        self._render_hat_topdown(surface, isx, isy, r, camera)
 
         # 5. Полоска здоровья
         if self.health < self.max_health:
@@ -499,8 +550,9 @@ class Player:
                               self.health / self.max_health,
                               Colors.UI_HEALTH_GREEN)
 
-        # 6. Ник
-        if camera.zoom > 0.5:
+        # 6. Ник — только если явно попросили (для локального игрока
+        # по умолчанию скрыт, см. show_nickname).
+        if show_nickname and camera.zoom > 0.5:
             from utils import create_font, draw_text
             font = create_font(max(9, int(11 * camera.zoom)), bold=True)
             draw_text(surface, self.nickname,
@@ -547,7 +599,7 @@ class Player:
         При ходьбе кружки двигаются вперёд/назад
         вдоль направления взгляда.
         """
-        leg_r = max(2, int(r * 0.32))
+        leg_r = max(2, round(r * 0.32))
         leg_color = (40, 100, 55)
         leg_outline = (20, 60, 30)
 
@@ -557,27 +609,20 @@ class Player:
         fwd_x = math.cos(self.angle)
         fwd_y = math.sin(self.angle)
 
-        # Расстояние ног от центра в стороны
-        side_dist = int(r * 0.55)
+        # Расстояние ног от центра в стороны (float, округляем в конце)
+        side_dist = r * 0.55
 
-        # Анимация: ноги двигаются вперёд/назад при ходьбе
+        # Анимация: ноги двигаются вперёд/назад при ходьбе.
+        # Всё считаем во float и округляем один раз на выходе —
+        # промежуточные int() давали дрожание на диагонали.
         if self._is_moving:
-            # Левая нога вперёд = правая назад и наоборот
-            swing = math.sin(self._leg_anim) * int(r * 0.4)
+            swing = math.sin(self._leg_anim) * r * 0.4
         else:
             swing = 0.0
 
         for side, phase in ((-1, 1), (1, -1)):
-            # Боковое смещение
-            bx = int(perp_x * side_dist * side)
-            by = int(perp_y * side_dist * side)
-
-            # Анимационное смещение вдоль направления
-            ax = int(fwd_x * swing * phase)
-            ay = int(fwd_y * swing * phase)
-
-            lx = isx + bx + ax
-            ly = isy + by + ay
+            lx = round(isx + perp_x * side_dist * side + fwd_x * swing * phase)
+            ly = round(isy + perp_y * side_dist * side + fwd_y * swing * phase)
 
             # Тень ноги
             pygame.draw.circle(surface, (0, 0, 0, 40), (lx + 1, ly + 1), leg_r)
@@ -587,9 +632,9 @@ class Player:
             pygame.draw.circle(surface, leg_outline, (lx, ly), leg_r, 1)
 
             # Ботинок (чуть темнее, маленький круг)
-            boot_r = max(1, int(leg_r * 0.5))
-            boot_x = lx + int(fwd_x * leg_r * 0.3 * phase)
-            boot_y = ly + int(fwd_y * leg_r * 0.3 * phase)
+            boot_r = max(1, round(leg_r * 0.5))
+            boot_x = round(lx + fwd_x * leg_r * 0.3 * phase)
+            boot_y = round(ly + fwd_y * leg_r * 0.3 * phase)
             pygame.draw.circle(surface, (25, 60, 30), (boot_x, boot_y), boot_r)
 
     def _render_hat_topdown(self, surface, isx, isy, r, camera):
@@ -625,162 +670,252 @@ class Player:
                                max(2, r // 3))
 
         # ============================================
-        # ШЛЯПА — вытянутый эллипс, повёрнутый к курсору
+        # ШЛЯПА — инженерная каска/шляпа, повёрнутая к курсору.
+        # Дизайн: поля + тулья + тонкая тёмная лента у основания тульи.
+        # Никаких ярких колец/полосок посередине и вмятины.
+        # Базовый спрайт рисуется один раз и кэшируется по углу.
         # ============================================
-        # Размеры эллипса (длинная ось вдоль взгляда)
-        brim_long = int(r * 0.88)  # Длинная полуось (вперёд-назад)
-        brim_short = int(r * 0.78)  # Короткая полуось (в стороны)
+        hat = self._get_hat_sprite(r, camera)
+        if hat is not None:
+            rect = hat.get_rect(center=(isx, isy))
+            surface.blit(hat, rect)
 
-        crown_long = int(r * 0.55)
-        crown_short = int(r * 0.45)
+    # ------------------------------------------------------------------
+    # Кэшированные спрайты (шляпа и оружие)
+    # ------------------------------------------------------------------
+    def _rotated_cached(self, base: pygame.Surface, cache_key, angle_rad: float):
+        """Повернуть базовый спрайт, закэшировав результат по углу.
 
-        # Создаём поверхность для шляпы (рисуем без поворота, потом вращаем)
-        hat_size = (brim_long + 4) * 2
-        hat_surf = pygame.Surface((hat_size, hat_size), pygame.SRCALPHA)
-        cx, cy = hat_size // 2, hat_size // 2
+        Угол квантуется до целого градуса: pygame.transform.rotate каждый
+        кадр даёт поверхность разного размера (bounding box), из-за чего
+        спрайт визуально «плавает» на 1px — это и было дрожание.
+        """
+        deg = int(round(math.degrees(angle_rad))) % 360
+        key = (cache_key, deg)
+        cached = self._sprite_cache.get(key)
+        if cached is None:
+            # pygame вращает против часовой, а угол в игре — по часовой (y вниз)
+            cached = pygame.transform.rotate(base, -deg)
+            # Кэш не должен расти бесконечно при смене зума/брони
+            if len(self._sprite_cache) > 800:
+                self._sprite_cache.clear()
+            self._sprite_cache[key] = cached
+        return cached
 
-        # ---- Тень полей ----
-        shadow_rect = (cx - brim_long + 2, cy - brim_short + 2,
-                       brim_long * 2, brim_short * 2)
-        pygame.draw.ellipse(hat_surf, (0, 0, 0, 50), shadow_rect)
+    def _get_hat_sprite(self, r: int, camera):
+        """Базовый (неповёрнутый) спрайт шляпы + поворот из кэша."""
+        armor_key = self.armor or 'none'
+        base_key = ('hat_base', r, armor_key)
+        base = self._sprite_cache.get(base_key)
+        if base is None:
+            base = self._build_hat_base(r, camera)
+            self._sprite_cache[base_key] = base
+        return self._rotated_cached(base, ('hat', r, armor_key), self.angle)
 
-        # ---- Поля (внешний эллипс) ----
-        brim_color = (85, 52, 18)
-        brim_shadow = (55, 32, 8)
-        brim_highlight = (115, 75, 28)
-
-        brim_rect = (cx - brim_long, cy - brim_short,
-                     brim_long * 2, brim_short * 2)
-        pygame.draw.ellipse(hat_surf, brim_color, brim_rect)
-        pygame.draw.ellipse(hat_surf, brim_shadow, brim_rect,
-                            max(1, int(2 * camera.zoom)))
-
-        # Блик на полях (эллипс поменьше, сверху-слева)
-        if brim_long > 6:
-            hl_w = int(brim_long * 0.6)
-            hl_h = int(brim_short * 0.5)
-            hl_rect = (cx - brim_long + int(brim_long * 0.15),
-                       cy - brim_short + int(brim_short * 0.15),
-                       hl_w, hl_h)
-            hl_surf = pygame.Surface((hl_w, hl_h), pygame.SRCALPHA)
-            pygame.draw.ellipse(hl_surf, (*brim_highlight, 80), (0, 0, hl_w, hl_h))
-            hat_surf.blit(hl_surf, (hl_rect[0], hl_rect[1]))
-
-        # ---- Лента (кольцевой эллипс между полями и тульей) ----
-        band_long = int((brim_long + crown_long) / 2)
-        band_short = int((brim_short + crown_short) / 2)
-        band_width = max(1, int((brim_short - crown_short) * 0.4))
-
+    def _build_hat_base(self, r: int, camera) -> pygame.Surface:
+        """Нарисовать шляпу «лицом» вправо (+X), без поворота."""
+        # Палитра по броне: фетровая шляпа / лёгкий шлем / тяжёлый шлем
         if self.armor == ItemType.ARMOR_HEAVY:
-            band_color = Colors.STEEL_LIGHT
+            brim = (105, 110, 115)
+            brim_edge = (70, 75, 80)
+            crown = (135, 140, 145)
+            crown_edge = (90, 95, 100)
+            band = (55, 58, 62)
+            stitch = (80, 85, 90)
         elif self.armor == ItemType.ARMOR_LIGHT:
-            band_color = (80, 160, 80)
+            brim = (95, 120, 85)
+            brim_edge = (65, 88, 58)
+            crown = (115, 140, 100)
+            crown_edge = (80, 105, 70)
+            band = (50, 62, 40)
+            stitch = (75, 95, 62)
         else:
-            band_color = Colors.YELLOW_WARN
+            brim = (122, 88, 48)
+            brim_edge = (88, 60, 30)
+            crown = (142, 106, 62)
+            crown_edge = (100, 70, 36)
+            band = (62, 42, 20)
+            stitch = (95, 66, 34)
 
-        band_rect = (cx - band_long, cy - band_short,
-                     band_long * 2, band_short * 2)
-        pygame.draw.ellipse(hat_surf, band_color, band_rect, band_width)
+        brim_long = max(3, round(r * 0.92))
+        brim_short = max(3, round(r * 0.82))
+        crown_long = max(2, round(r * 0.58))
+        crown_short = max(2, round(r * 0.48))
 
-        # ---- Тулья (внутренний эллипс, тёмный) ----
-        crown_color = (50, 28, 6)
-        crown_top = (68, 40, 12)
+        pad = 4
+        w = (brim_long + pad) * 2
+        h = (brim_short + pad) * 2
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, cy = w // 2, h // 2
 
-        crown_rect = (cx - crown_long, cy - crown_short,
-                      crown_long * 2, crown_short * 2)
-        pygame.draw.ellipse(hat_surf, crown_color, crown_rect)
+        # Мягкая тень полей (сдвинута вниз — свет сверху)
+        pygame.draw.ellipse(
+            surf, (0, 0, 0, 45),
+            (cx - brim_long + 1, cy - brim_short + 2,
+             brim_long * 2, brim_short * 2))
 
-        # Блик на тулье
+        # Поля: тёмный край, затем основной цвет, затем тонкая строчка
+        pygame.draw.ellipse(
+            surf, brim_edge,
+            (cx - brim_long, cy - brim_short,
+             brim_long * 2, brim_short * 2))
+        inset = max(1, round(r * 0.12))
+        pygame.draw.ellipse(
+            surf, brim,
+            (cx - brim_long + inset, cy - brim_short + inset,
+             (brim_long - inset) * 2, (brim_short - inset) * 2))
+        # Строчка по полям (тонкий контур чуть внутри края)
+        if brim_long > 6:
+            pygame.draw.ellipse(
+                surf, stitch,
+                (cx - brim_long + inset + 1, cy - brim_short + inset + 1,
+                 (brim_long - inset - 1) * 2, (brim_short - inset - 1) * 2),
+                1)
+
+        # Блик на полях слева-сверху (в локальных координатах шляпы)
+        if brim_long > 6:
+            hl = pygame.Surface((brim_long, brim_short), pygame.SRCALPHA)
+            pygame.draw.ellipse(
+                hl, (255, 235, 190, 55),
+                (0, 0, brim_long, brim_short))
+            surf.blit(hl, (cx - brim_long + 2, cy - brim_short + 1))
+
+        # Тулья: тёмный контур + основной цвет
+        pygame.draw.ellipse(
+            surf, crown_edge,
+            (cx - crown_long, cy - crown_short,
+             crown_long * 2, crown_short * 2))
+        cin = max(1, round(r * 0.10))
+        pygame.draw.ellipse(
+            surf, crown,
+            (cx - crown_long + cin, cy - crown_short + cin,
+             (crown_long - cin) * 2, (crown_short - cin) * 2))
+
+        # Тонкая тёмная лента у основания тульи (1-2px, без ярких цветов)
+        band_w = max(1, round(r * 0.14))
+        pygame.draw.ellipse(
+            surf, band,
+            (cx - crown_long - 1, cy - crown_short - 1,
+             (crown_long + 1) * 2, (crown_short + 1) * 2),
+            band_w)
+
+        # Мягкий блик на тулье
         if crown_long > 4:
-            chl_w = int(crown_long * 0.7)
-            chl_h = int(crown_short * 0.6)
-            chl_surf = pygame.Surface((chl_w, chl_h), pygame.SRCALPHA)
-            pygame.draw.ellipse(chl_surf, (*crown_top, 120), (0, 0, chl_w, chl_h))
-            hat_surf.blit(chl_surf, (cx - crown_long + int(crown_long * 0.1),
-                                     cy - crown_short + int(crown_short * 0.1)))
+            hl2 = pygame.Surface((crown_long, crown_short), pygame.SRCALPHA)
+            pygame.draw.ellipse(
+                hl2, (255, 240, 200, 70),
+                (0, 0, crown_long, crown_short))
+            surf.blit(hl2, (cx - crown_long + 1, cy - crown_short + 1))
 
-        # ---- Складки/вмятина на тулье (декор) ----
-        if crown_long > 5:
-            dent_w = int(crown_long * 0.5)
-            dent_h = max(1, int(crown_short * 0.15))
-            dent_rect = (cx - dent_w // 2, cy - dent_h // 2, dent_w, dent_h)
-            pygame.draw.ellipse(hat_surf, (40, 22, 4, 100), dent_rect)
+        return surf
 
-        # ---- Пряжка/значок (спереди, по длинной оси) ----
-        if brim_long > 8:
-            badge_x = cx + int(brim_long * 0.7)
-            badge_y = cy
-            badge_r = max(2, int(band_width * 1.2))
-            # Фон пряжки
-            pygame.draw.circle(hat_surf, (180, 150, 30), (badge_x, badge_y), badge_r)
-            pygame.draw.circle(hat_surf, Colors.YELLOW_WARN, (badge_x, badge_y),
-                               max(1, badge_r - 1))
-            # Блик
-            pygame.draw.circle(hat_surf, (255, 240, 120),
-                               (badge_x - 1, badge_y - 1), max(1, badge_r // 2))
+    def _get_weapon_sprite(self, r: int, camera):
+        """Базовый спрайт оружия (ствол смотрит в +X) + поворот из кэша."""
+        base_key = ('weapon_base', r, self.weapon)
+        base = self._sprite_cache.get(base_key)
+        if base is None:
+            base = self._build_weapon_base(r, camera)
+            self._sprite_cache[base_key] = base
+        return self._rotated_cached(base, ('weapon', r, self.weapon), self.angle)
 
-        # ---- Загнутый край (передний) ----
-        if brim_long > 8:
-            edge_start = (cx + int(brim_long * 0.85), cy - int(brim_short * 0.3))
-            edge_end = (cx + int(brim_long * 0.85), cy + int(brim_short * 0.3))
-            pygame.draw.line(hat_surf, (100, 65, 25),
-                             edge_start, edge_end, max(1, int(2 * camera.zoom)))
+    def _build_weapon_base(self, r: int, camera) -> pygame.Surface:
+        """Пистолет/автомат видом сверху: ствол смотрит вправо.
 
-        # ============================================
-        # ПОВОРОТ — вращаем всю шляпу к курсору
-        # ============================================
-        angle_deg = -math.degrees(self.angle)  # pygame вращает против часовой
-        rotated_hat = pygame.transform.rotate(hat_surf, angle_deg)
-        rot_rect = rotated_hat.get_rect(center=(isx, isy))
-        surface.blit(rotated_hat, rot_rect)
+        Центр поверхности совпадает с центром игрока. Поэтому после
+        поворота к курсору ствол не «плавает» вокруг шляпы, а рукоять
+        действительно остаётся под полями и в правой руке.
+        """
+        is_rifle = (self.weapon == ItemType.RIFLE)
+        barrel_len = max(6, round(r * (2.1 if is_rifle else 1.55)))
+        body_w = max(2, round(r * (0.30 if is_rifle else 0.38)))
+        grip_len = max(3, round(r * (0.55 if is_rifle else 0.45)))
+        pad = 3
+        # Полотно симметрично относительно центра тела: ствол уходит
+        # только в +X, но центр вращения находится в середине полотна.
+        w = barrel_len * 2 + pad * 2
+        h = body_w + grip_len + pad * 2
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, cy = w // 2, h // 2
+
+        slide = (52, 54, 60)
+        slide_hi = (110, 114, 122)
+        grip = (96, 64, 34)
+        grip_dark = (66, 42, 20)
+
+        # Рукоять (вниз от затвора, под шляпой)
+        grip_w = max(2, body_w // 2)
+        grip_x0 = cx - grip_w // 2
+        pygame.draw.rect(surf, grip_dark,
+                         (grip_x0 - 1, cy, grip_w + 2, grip_len + 1))
+        pygame.draw.rect(surf, grip,
+                         (grip_x0, cy, grip_w, grip_len))
+
+        # Ствол/затвор: тёмная подложка + светлая верхняя грань
+        pygame.draw.rect(surf, slide,
+                         (cx, cy - body_w // 2 - 1, barrel_len, body_w + 2))
+        pygame.draw.rect(surf, slide_hi,
+                         (cx, cy - body_w // 2, barrel_len, max(1, body_w // 2)))
+        # Мушка на конце ствола
+        pygame.draw.rect(surf, slide,
+                         (cx + barrel_len - 2, cy - body_w // 2 - 1,
+                          2, body_w + 2))
+
+        if is_rifle:
+            # Магазин под стволом + приклад у центра
+            mag_x = cx + round(barrel_len * 0.45)
+            pygame.draw.rect(surf, grip_dark,
+                             (mag_x, cy + body_w // 2, 3, grip_len // 2 + 2))
+            pygame.draw.rect(surf, grip,
+                             (cx - 4, cy - body_w // 2 - 1,
+                              4, body_w + 2))
+
+        return surf
 
     def _render_weapon_topdown(self, surface, isx, isy, r, camera):
-        """Оружие — торчит из-под полей шляпы в сторону курсора."""
-        weapon_start = int(r * 0.6)  # Начало у края тульи
-        weapon_end = int(r * 1.6)  # Конец за полями
+        """Оружие под шляпой: спрайт со смещением в правую руку и откатом.
 
-        start_x = int(isx + math.cos(self.angle) * weapon_start)
-        start_y = int(isy + math.sin(self.angle) * weapon_start)
-        end_x = int(isx + math.cos(self.angle) * weapon_end)
-        end_y = int(isy + math.sin(self.angle) * weapon_end)
+        Порядок отрисовки в render(): оружие рисуется ДО шляпы, поэтому
+        рукоять и основание ствола скрыты под полями, а дуло торчит
+        наружу. Смещение вбок (правая рука) убирает пересечение
+        с центром шляпы.
+        """
+        if not self.weapon:
+            return
+        sprite = self._get_weapon_sprite(r, camera)
+        # Правая рука: перпендикуляр вправо от направления взгляда
+        perp_x = -math.sin(self.angle)
+        perp_y = math.cos(self.angle)
+        side = r * 0.38
+        # Откат: оружие уходит назад вдоль взгляда при выстреле
+        kick = self._recoil * r * 0.35
+        fwd_x = math.cos(self.angle)
+        fwd_y = math.sin(self.angle)
+        ox = round(isx + perp_x * side - fwd_x * kick)
+        oy = round(isy + perp_y * side - fwd_y * kick)
+        rect = sprite.get_rect(center=(ox, oy))
+        surface.blit(sprite, rect)
 
-        if self.weapon == ItemType.RIFLE:
-            # Длинный ствол
-            weapon_w = max(2, int(3 * camera.zoom))
-            pygame.draw.line(surface, Colors.STEEL_DARK,
-                             (start_x, start_y), (end_x, end_y),
-                             weapon_w + 1)
-            pygame.draw.line(surface, Colors.STEEL,
-                             (start_x, start_y), (end_x, end_y),
-                             weapon_w)
-            # Приклад (перпендикулярная полоска)
-            stock_x = start_x - int(math.cos(self.angle) * int(r * 0.3))
-            stock_y = start_y - int(math.sin(self.angle) * int(r * 0.3))
-            perp_x = -math.sin(self.angle)
-            perp_y = math.cos(self.angle)
-            stock_w = max(3, int(r * 0.4))
-            pygame.draw.line(surface, Colors.RUST,
-                             (int(stock_x + perp_x * stock_w),
-                              int(stock_y + perp_y * stock_w)),
-                             (int(stock_x - perp_x * stock_w),
-                              int(stock_y - perp_y * stock_w)),
-                             max(2, int(2 * camera.zoom)))
-        else:
-            # Пистолет — короткий и толстый
-            weapon_w = max(2, int(4 * camera.zoom))
-            short_end_x = int(isx + math.cos(self.angle) * int(r * 1.3))
-            short_end_y = int(isy + math.sin(self.angle) * int(r * 1.3))
-            pygame.draw.line(surface, Colors.STEEL_DARK,
-                             (start_x, start_y),
-                             (short_end_x, short_end_y),
-                             weapon_w)
-
-        # Дульный огонь при стрельбе
-        if self.shoot_timer > 0.25:
+        # Дульная вспышка: звезда + свечение у дула, пока _muzzle_timer > 0
+        if self._muzzle_timer > 0:
             from renderer.primitives import draw_glow
-            draw_glow(surface, (end_x, end_y),
-                      max(4, int(8 * camera.zoom)),
-                      Colors.MUZZLE_FLASH, 0.8)
+            muzzle_dist = r * 1.7
+            mx = round(isx + perp_x * side + fwd_x * (muzzle_dist - kick))
+            my = round(isy + perp_y * side + fwd_y * (muzzle_dist - kick))
+            flash_r = max(4, round(r * 0.85))
+            draw_glow(surface, (mx, my), flash_r * 2,
+                      Colors.MUZZLE_FLASH, 0.85)
+            # Лучи звезды (поворот зависит от номера выстрела)
+            rot = self._muzzle_seed * 0.7
+            for i in range(4):
+                a = self.angle + rot + i * (math.pi / 2)
+                ex = round(mx + math.cos(a) * flash_r)
+                ey = round(my + math.sin(a) * flash_r)
+                pygame.draw.line(surface, (255, 230, 130),
+                                 (mx, my), (ex, ey),
+                                 max(1, round(r * 0.12)))
+            pygame.draw.circle(surface, (255, 250, 220), (mx, my),
+                               max(2, round(r * 0.28)))
+
 
     def to_dict(self) -> dict:
         return {
