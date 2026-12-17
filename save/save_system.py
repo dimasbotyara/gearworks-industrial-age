@@ -20,7 +20,7 @@ class SaveSystem:
         """Сохранить всё состояние мира."""
         try:
             data = {
-                'version': 1,
+                'version': 2,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
                 'player': game.player.to_dict(),
