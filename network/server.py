@@ -4,6 +4,7 @@ WebSocket сервер на asyncio + websockets.
 """
 import asyncio
 import json
+import logging
 import threading
 import time
 import websockets
@@ -12,6 +13,9 @@ from network.protocol import (
     make_player_update
 )
 from network.discovery import LanBeacon
+
+
+logger = logging.getLogger("gearworks.network.server")
 
 
 class GameServer:
@@ -58,10 +62,10 @@ class GameServer:
             )
             self._beacon.start()
         except Exception as e:
-            print(f"[Server] Не удалось запустить LAN beacon: {e}")
+            logger.warning("Could not start the LAN host advertisement: %s", e)
             self._beacon = None
 
-        print(f"[Server] Запущен на {self.host}:{self.port}")
+        logger.info("Starting multiplayer server on %s:%d.", self.host, self.port)
 
     def stop(self):
         """Остановить сервер."""
@@ -76,13 +80,16 @@ class GameServer:
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._thread:
             self._thread.join(timeout=3)
-        print("[Server] Остановлен")
+        logger.info("Multiplayer server stopped.")
 
     def _run_server(self):
         """Запуск asyncio loop в потоке."""
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._serve())
+        try:
+            self._loop.run_until_complete(self._serve())
+        except Exception:
+            logger.exception("Multiplayer server stopped unexpectedly.")
 
     async def _serve(self):
         """Основной серверный цикл."""
@@ -90,7 +97,7 @@ class GameServer:
             self._handle_client, self.host, self.port,
             max_size=10 * 1024 * 1024,  # 10MB макс сообщение
         )
-        print(f"[Server] Слушаю {self.host}:{self.port}")
+        logger.info("Listening for multiplayer connections on %s:%d.", self.host, self.port)
 
         # Фоновая синхронизация
         sync_task = asyncio.ensure_future(self._sync_loop())
@@ -110,7 +117,7 @@ class GameServer:
             'nickname': 'Unknown',
             'connected_at': time.time(),
         }
-        print(f"[Server] Подключился: {client_id}")
+        logger.info("Multiplayer client connected: %s.", client_id)
 
         try:
             # Отправляем рукопожатие
@@ -135,15 +142,15 @@ class GameServer:
 
         except websockets.exceptions.ConnectionClosed:
             pass
-        except Exception as e:
-            print(f"[Server] Ошибка клиента {client_id}: {e}")
+        except Exception as exc:
+            logger.warning("Error while handling multiplayer client %s: %s", client_id, exc)
         finally:
             # Отключение
             leave_msg = encode(MessageType.PLAYER_LEAVE, {'id': client_id})
             await self._broadcast(leave_msg, exclude=websocket)
             self.clients.pop(websocket, None)
             self.player_states.pop(client_id, None)
-            print(f"[Server] Отключился: {client_id}")
+            logger.info("Multiplayer client disconnected: %s.", client_id)
 
     async def _process_message(self, websocket, raw):
         """Обработать сообщение от клиента."""

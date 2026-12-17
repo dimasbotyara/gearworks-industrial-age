@@ -1,12 +1,15 @@
 """
 utils.py — Общие утилиты: математика, хелперы, Безье-кривые, перлин и т.д.
 """
+import logging
 import math
 import random
 import pygame
 import os
 from config import TILE_SIZE, CHUNK_SIZE
 from paths import resource_path
+
+logger = logging.getLogger("gearworks.fonts")
 
 FONT_DIR = resource_path("assets/fonts")
 
@@ -364,8 +367,8 @@ def create_font(size, bold=False):
     if path and os.path.exists(path):
         try:
             font = pygame.font.Font(path, scaled_size)
-        except Exception as e:
-            print(f"[Font] Не удалось загрузить {path}: {e}")
+        except Exception as exc:
+            logger.warning("Could not load font '%s': %s", path, exc)
 
     if font is None:
         try:

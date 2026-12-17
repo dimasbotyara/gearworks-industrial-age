@@ -2,6 +2,7 @@
 core/game.py — Главный игровой цикл, управление состояниями.
 Связывает все системы воедино.
 """
+import logging
 import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
@@ -42,6 +43,9 @@ from buildings.rails import Rail, TrainStation
 from buildings.rocket_silo import RocketSilo
 from utils import draw_text, create_font, draw_progress_bar, scale_ui, distance_tile
 from core.translations import t, set_language
+
+
+logger = logging.getLogger("gearworks.game")
 
 
 class GameState:
@@ -185,6 +189,11 @@ class Game:
         self._building_update_interval = 0.1
         self._turret_scan_timer = 0.0
         self._turret_scan_interval = 0.3
+        logger.debug(
+            "Game core ready (display=%sx%s, fullscreen=%s).",
+            screen.get_width(), screen.get_height(),
+            bool(settings.get('fullscreen', False)),
+        )
 
     # ================================================================
     # ЛЕНИВЫЕ СВОЙСТВА UI
@@ -274,6 +283,11 @@ class Game:
         self.settings['screen_width'] = sw
         self.settings['screen_height'] = sh
         self.settings_manager.save(self.settings)
+        logger.info(
+            "Display mode changed to %s (%sx%s, UI scale %.2fx).",
+            "fullscreen" if self.settings.get('fullscreen') else "windowed",
+            sw, sh, config_module.UI_SCALE,
+        )
 
     def _refresh_fonts(self):
         """Пересоздать шрифты после смены масштаба UI."""
@@ -920,6 +934,7 @@ class Game:
         """Начать новую игру. Генерация в отдельном потоке чтобы не зависало."""
         import threading
 
+        logger.info("Starting a new world generation in the background.")
         self.state = GameState.LOADING
         self._loading_progress = 0.0
         self._loading_message = "Инициализация..."
@@ -982,17 +997,19 @@ class Game:
                 self._loading_done = True
 
             except Exception as e:
-                import traceback
-                traceback.print_exc()
+                logger.exception("World generation worker failed.")
                 self._loading_error = str(e)
                 self._loading_done = True
 
         # Запускаем генерацию в отдельном потоке
-        thread = threading.Thread(target=_generate, daemon=True)
+        thread = threading.Thread(
+            target=_generate, daemon=True, name="gearworks-world-generator"
+        )
         thread.start()
 
     def _generate_world_sync(self, seed=None):
         """Синхронная генерация мира (для multiplayer join по seed хоста)."""
+        logger.info("Generating the host-synchronized world (seed=%s).", seed)
         from world.grid import Grid
         from world.world_gen import WorldGenerator
         from world.trees import TreeManager
@@ -1046,13 +1063,14 @@ class Game:
     def save_game(self, filename: str = "savegame.json"):
         """Сохранить игру."""
         from save.save_system import SaveSystem
+        logger.info("Saving game to '%s'...", filename)
         saver = SaveSystem()
-        if saver.save(filename, self):
-            print(f"[Game] Игра сохранена: {filename}")
+        saver.save(filename, self)
 
     def load_game(self, filename: str = "savegame.json"):
         """Загрузить игру."""
         from save.save_system import SaveSystem
+        logger.info("Loading game save '%s'...", filename)
         saver = SaveSystem()
         if saver.load(filename, self):
             # Сбрасываем UI
@@ -1065,8 +1083,6 @@ class Game:
             self.last_built_tile = None
             self.last_demolished_tile = None
             self.state = GameState.PLAYING
-        else:
-            print(f"[Game] Не удалось загрузить: {filename}")
 
     # ================================================================
     # МУЛЬТИПЛЕЕР
@@ -1105,15 +1121,15 @@ class Game:
                 port = int(pending[1])
                 self.disconnect_network()
                 self.start_server(port=port)
-                print(f"[Game] Хост запущен на порту {port}")
+                logger.info("Hosting a multiplayer game on port %d.", port)
             elif mode == 'join':
                 host = str(pending[1])
                 port = int(pending[2])
                 self.disconnect_network()
                 self.connect_to_server(host, port)
-                print(f"[Game] Подключение к {host}:{port}...")
-        except Exception as e:
-            print(f"[Game] Ошибка мультиплеера: {e}")
+                logger.info("Joining the multiplayer server at %s:%d.", host, port)
+        except Exception:
+            logger.exception("Could not start the requested multiplayer session.")
 
     # ================================================================
     # ОБНОВЛЕНИЕ
@@ -1128,10 +1144,14 @@ class Game:
             # Проверяем, завершилась ли генерация
             if self._loading_done:
                 if self._loading_error:
-                    print(f"[Game] Ошибка генерации: {self._loading_error}")
+                    logger.error(
+                        "World generation failed: %s. Returning to the main menu.",
+                        self._loading_error,
+                    )
                     self._pending_multiplayer = None
                     self.state = GameState.MENU
                 else:
+                    logger.info("World is ready; entering gameplay.")
                     self.sound.play_music('game_ambient')
                     self.state = GameState.PLAYING
                     self._apply_pending_multiplayer()

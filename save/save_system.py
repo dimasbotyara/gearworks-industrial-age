@@ -2,12 +2,15 @@
 save/save_system.py — Сохранение/загрузка мира в JSON.
 """
 import json
+import logging
 import os
 import time
+from core.console import log_success
 from paths import saves_path
 
 
 SAVE_DIR = saves_path()
+logger = logging.getLogger("gearworks.save")
 
 
 class SaveSystem:
@@ -46,17 +49,21 @@ class SaveSystem:
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=None, ensure_ascii=False)
 
-            print(f"[Save] Сохранено: {filepath}")
+            log_success(
+                logger,
+                "Saved game to '%s' (%d buildings, seed=%s).",
+                filepath, len(data['buildings']), data.get('seed'),
+            )
             return True
-        except Exception as e:
-            print(f"[Save] Ошибка сохранения: {e}")
+        except Exception:
+            logger.exception("Failed to save game to '%s'.", filename)
             return False
 
     def load(self, filename: str, game) -> bool:
         """Загрузить состояние мира."""
         filepath = os.path.join(SAVE_DIR, filename)
         if not os.path.exists(filepath):
-            print(f"[Save] Файл не найден: {filepath}")
+            logger.warning("Save file not found: '%s'.", filepath)
             return False
 
         try:
@@ -132,12 +139,14 @@ class SaveSystem:
             game.camera.snap_to(game.player.x, game.player.y)
             game.world_meta = {'seed': data.get('seed', 0)}
 
-            print(f"[Save] Загружено: {filepath}")
+            log_success(
+                logger,
+                "Loaded game from '%s' (seed=%s, %d buildings).",
+                filepath, data.get('seed', 0), len(data.get('buildings', [])),
+            )
             return True
-        except Exception as e:
-            print(f"[Save] Ошибка загрузки: {e}")
-            import traceback
-            traceback.print_exc()
+        except Exception:
+            logger.exception("Failed to load game from '%s'.", filepath)
             return False
 
     def _load_buildings(self, buildings_data: list, game):

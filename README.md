@@ -75,7 +75,10 @@ python main.py
 ```
 
 On first launch, select a language, then choose **Singleplayer**. The game starts
-in fullscreen by default; use **F11** to toggle it.
+in fullscreen by default; use **F11** to toggle it. Terminal logs are in English
+and use ANSI colors when attached to a terminal; no extra logging dependency is
+required. Set `NO_COLOR=1` to disable colors, `FORCE_COLOR=1` to force them, or
+`GEARWORKS_LOG_LEVEL=DEBUG` for extra diagnostics.
 
 ## 🕹️ Controls
 
