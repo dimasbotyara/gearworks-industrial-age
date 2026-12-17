@@ -191,14 +191,86 @@ def get_item_icon(item_type: str, size: int = 24) -> pygame.Surface:
     # Разные формы для категорий
     if item_type in (ItemType.COAL, ItemType.IRON_ORE,
                      ItemType.COPPER_ORE, ItemType.STONE):
-        # Сырьё — неровный "камень" (многоугольник)
+        # Руды/камень: скала + прожилки/кристаллы (как на тайлах в мире)
+        rock = (96, 90, 84) if item_type != ItemType.COAL else (38, 38, 46)
+        if item_type == ItemType.COPPER_ORE:
+            rock = (92, 82, 72)
+        elif item_type == ItemType.STONE:
+            rock = (120, 118, 112)
         points = [
             (qr, 2), (size - qr, 3),
             (size - 2, half), (size - qr, size - 3),
             (qr, size - 2), (2, half),
         ]
-        pygame.draw.polygon(surf, color, points)
-        pygame.draw.polygon(surf, (255, 255, 255, 60), points, 1)
+        pygame.draw.polygon(surf, rock, points)
+        pygame.draw.polygon(surf, (255, 255, 255, 70), points, 1)
+        # Тёмная подложка снизу для объёма
+        pygame.draw.polygon(surf, (0, 0, 0, 50),
+                            [(2, half), (qr, size - 2),
+                             (size - qr, size - 3), (size - 2, half)])
+        import random as _random
+        seed = sum((index + 1) * ord(char)
+                   for index, char in enumerate(item_type))
+        rng = _random.Random(seed & 0xFFFF)
+        if item_type == ItemType.COAL:
+            for _ in range(3):
+                bx = rng.randint(5, size - 6)
+                by = rng.randint(5, size - 6)
+                s = rng.randint(2, 3)
+                pygame.draw.polygon(surf, (18, 18, 24),
+                                    [(bx, by - s), (bx + s, by),
+                                     (bx, by + s), (bx - s, by)])
+                pygame.draw.polygon(surf, (90, 95, 115),
+                                    [(bx, by - s), (bx + s, by), (bx, by)])
+        elif item_type == ItemType.IRON_ORE:
+            for _ in range(3):
+                sx = rng.randint(4, size - 5)
+                sy = rng.randint(4, size - 5)
+                ex = max(2, min(size - 3, sx + rng.randint(-4, 4)))
+                ey = max(2, min(size - 3, sy + rng.randint(-4, 4)))
+                pygame.draw.line(surf, (120, 78, 48), (sx, sy), (ex, ey), 2)
+                pygame.draw.line(surf, (205, 200, 195), (sx, sy), (ex, ey), 1)
+        elif item_type == ItemType.COPPER_ORE:
+            for _ in range(3):
+                sx = rng.randint(4, size - 5)
+                sy = rng.randint(4, size - 5)
+                ex = max(2, min(size - 3, sx + rng.randint(-5, 5)))
+                ey = max(2, min(size - 3, sy + rng.randint(-5, 5)))
+                pygame.draw.line(surf, (150, 88, 42), (sx, sy), (ex, ey), 2)
+                pygame.draw.line(surf, (220, 150, 80), (sx, sy), (ex, ey), 1)
+            if rng.random() < 0.6:
+                pygame.draw.circle(surf, (95, 165, 105),
+                                   (rng.randint(6, size - 7),
+                                    rng.randint(6, size - 7)), 2)
+        else:  # STONE — трещинки
+            for _ in range(2):
+                sx = rng.randint(5, size - 6)
+                sy = rng.randint(5, size - 6)
+                pygame.draw.line(surf, (80, 78, 74), (sx, sy),
+                                 (sx + rng.randint(-4, 4),
+                                  sy + rng.randint(-4, 4)), 1)
+
+    elif item_type == ItemType.CRUDE_OIL:
+        # Нефтяная лужа: тёмный глянец + радужный отблеск
+        pygame.draw.ellipse(surf, (35, 18, 48),
+                            (2, half - 4, size - 4, 9))
+        pygame.draw.ellipse(surf, (80, 35, 100),
+                            (4, half - 3, size - 8, 6))
+        pygame.draw.ellipse(surf, (150, 110, 190, 160),
+                            (6, half - 2, size // 2, 3))
+
+    elif item_type == ItemType.WATER_PUMP:
+        # Водяной насос: бирюзовая вода внизу + металлическая помпа.
+        pygame.draw.ellipse(surf, (45, 120, 150, 220),
+                            (2, half, size - 4, half - 3))
+        pygame.draw.arc(surf, (170, 225, 235),
+                        (4, half + 1, size - 8, half - 5), 0, 3.14, 1)
+        pygame.draw.rect(surf, (75, 82, 88),
+                         (half - 3, 4, 6, half + 2), border_radius=2)
+        pygame.draw.rect(surf, (150, 155, 160),
+                         (half - 5, 3, 10, 3), border_radius=1)
+        pygame.draw.line(surf, (205, 230, 235),
+                         (half, 6), (half, half - 1), 1)
 
     elif item_type in (ItemType.IRON_PLATE, ItemType.COPPER_PLATE,
                        ItemType.STEEL_PLATE):
@@ -265,10 +337,27 @@ def get_item_icon(item_type: str, size: int = 24) -> pygame.Surface:
         pygame.draw.circle(surf, (90, 60, 35), (size - 4, half), 3)
 
     elif item_type in (ItemType.PISTOL, ItemType.RIFLE):
-        # Оружие — L-образный силуэт
-        gun_color = ITEM_ICON_COLORS.get(item_type, (80, 80, 80))
-        pygame.draw.rect(surf, gun_color, (3, half - 2, size - 8, 4))
-        pygame.draw.rect(surf, gun_color, (half, half - 2, 4, half))
+        # Оружие — силуэт сверху: затвор, ствол, рукоять, спусковая скоба
+        slide = (52, 54, 60)
+        slide_hi = (120, 124, 132)
+        grip = (96, 64, 34)
+        if item_type == ItemType.PISTOL:
+            # Затвор
+            pygame.draw.rect(surf, slide, (3, half - 3, size - 10, 6))
+            pygame.draw.rect(surf, slide_hi, (3, half - 3, size - 10, 2))
+            # Ствол (мушка)
+            pygame.draw.rect(surf, slide, (size - 8, half - 2, 5, 4))
+            # Рукоять
+            pygame.draw.rect(surf, grip, (half - 1, half + 2, 5, half - 2))
+            # Спусковая скоба
+            pygame.draw.rect(surf, slide, (half - 4, half + 1, 3, 3), 1)
+        else:
+            # Автомат: длинный ствол, магазин, приклад
+            pygame.draw.rect(surf, slide, (2, half - 2, size - 6, 4))
+            pygame.draw.rect(surf, slide_hi, (2, half - 2, size - 6, 1))
+            pygame.draw.rect(surf, slide, (size - 6, half - 1, 4, 2))
+            pygame.draw.rect(surf, grip, (half + 2, half + 1, 4, half - 2))
+            pygame.draw.rect(surf, grip, (2, half - 3, 4, 6))
 
     else:
         # Дефолт — квадрат с буквой

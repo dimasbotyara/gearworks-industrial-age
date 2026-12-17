@@ -31,6 +31,10 @@ class Chunk:
 
         self._surface = None
         self._dirty = True
+        # Кэш масштабированных поверхностей: {(w, h): Surface}.
+        # Без него каждый кадр все видимые чанки заново масштабировались
+        # (pygame.transform.scale 512x512), что и давало лаги на макс. зуме.
+        self._scaled_cache: dict = {}
 
         self.total_pollution = 0.0
         self.biter_nest = None
@@ -169,7 +173,8 @@ class Chunk:
                show_grid: bool = True,
                show_pollution: bool = True,
                low_quality: bool = False,
-               grid=None):
+               grid=None,
+               allow_rebuild: bool = True):
         sx, sy = camera.world_to_screen(self.world_x, self.world_y)
 
         # ✅ Вычисляем правый нижний угол по координатам СЛЕДУЮЩЕГО чанка,
@@ -190,20 +195,42 @@ class Chunk:
             return
 
         if self._dirty or self._surface is None:
-            self._rebuild_surface(show_grid, show_pollution, low_quality, grid)
-            self._dirty = False
+            if allow_rebuild:
+                self._rebuild_surface(show_grid, show_pollution,
+                                      low_quality, grid)
+                self._dirty = False
+            elif self._surface is None:
+                # Бюджет перестроек на кадр исчерпан: рисуем заглушку,
+                # чанк достроится в следующих кадрах (без зависания).
+                pygame.draw.rect(surface, Colors.GROUND, chunk_rect)
+                return
+            # Иначе рисуем старую поверхность (устаревшую на 1 кадр)
 
         if draw_w != CHUNK_PIXEL_SIZE or draw_h != CHUNK_PIXEL_SIZE:
-            scaled = pygame.transform.scale(
-                self._surface, (draw_w, draw_h)
-            )
+            scaled = self._get_scaled(draw_w, draw_h)
             surface.blit(scaled, (int(sx), int(sy)))
         else:
             surface.blit(self._surface, (int(sx), int(sy)))
 
+    def _get_scaled(self, draw_w: int, draw_h: int) -> pygame.Surface:
+        """Масштабированная поверхность чанка из кэша (по размеру).
+
+        Зум меняется дискретно, поэтому разных размеров мало, и повторное
+        масштабирование каждый кадр не нужно.
+        """
+        key = (draw_w, draw_h)
+        cached = self._scaled_cache.get(key)
+        if cached is None:
+            cached = pygame.transform.scale(self._surface, key)
+            if len(self._scaled_cache) > 16:
+                self._scaled_cache.clear()
+            self._scaled_cache[key] = cached
+        return cached
+
     def _rebuild_surface(self, show_grid: bool, show_pollution: bool,
                          low_quality: bool, grid=None):
         """Перестроить кэшированную поверхность чанка."""
+        self._scaled_cache.clear()
         self._surface = pygame.Surface(
             (CHUNK_PIXEL_SIZE, CHUNK_PIXEL_SIZE), pygame.SRCALPHA
         )
@@ -294,9 +321,13 @@ class Chunk:
             pygame.draw.circle(surf, grass_color,
                               (gx + rng.randint(-2, 2), gy + rng.randint(-2, 2)), 1)
 
-    def _draw_seamless_borders(self, lx: int, ly: int, tile,
+    def _draw_seamless_borders(self, lx: int, ly: int, tile: 'Tile',
                                px: int, py: int, grid=None):
-        """Плавные границы — мягкий переход вместо резких линий."""
+        """
+        Границы ресурсного/водного тайла только там, где сосед другого
+        типа (включая соседние чанки). Для воды — песчаный берег с пеной,
+        для руд — мягкий переход к земле.
+        """
         my_type = tile.tile_type
         ts = TILE_SIZE
         abs_tx = self.cx * CHUNK_SIZE + lx
@@ -304,9 +335,9 @@ class Chunk:
         surf = self._surface
 
         neighbors = [
-            (0, -1, px, py, px + ts, py),  # верх
+            (0, -1, px, py, px + ts, py),          # верх
             (0, 1, px, py + ts, px + ts, py + ts),  # низ
-            (-1, 0, px, py, px, py + ts),  # лево
+            (-1, 0, px, py, px, py + ts),           # лево
             (1, 0, px + ts, py, px + ts, py + ts),  # право
         ]
 
@@ -314,7 +345,6 @@ class Chunk:
             neighbor_type = None
             nx = lx + dx
             ny = ly + dy
-
             if 0 <= nx < CHUNK_SIZE and 0 <= ny < CHUNK_SIZE:
                 neighbor_type = self.tiles[ny][nx].tile_type
             elif grid is not None:
@@ -329,306 +359,153 @@ class Chunk:
                 continue
 
             if my_type == TileType.WATER:
-                # Мягкий берег — градиентный переход
-                # Полоска земляного цвета (1px) + полупрозрачный переход (3px внутрь)
-                shore_color = (55, 48, 38)
-
-                # Тонкая линия берега
-                pygame.draw.line(surf, shore_color, (x1, y1), (x2, y2), 1)
-
-                # Полупрозрачный градиент внутрь воды (мягкий переход)
-                fade_depth = 4
-                for i in range(1, fade_depth + 1):
-                    alpha = max(0, 50 - i * 12)
-                    if alpha <= 0:
-                        break
-
-                    fade_surf = pygame.Surface((ts, ts), pygame.SRCALPHA)
-
-                    if dx == 0 and dy == -1:  # сосед сверху → берег сверху
-                        pygame.draw.line(fade_surf, (*shore_color, alpha),
-                                         (0, i), (ts, i), 1)
-                    elif dx == 0 and dy == 1:  # берег снизу
-                        pygame.draw.line(fade_surf, (*shore_color, alpha),
-                                         (0, ts - 1 - i), (ts, ts - 1 - i), 1)
-                    elif dx == -1:  # берег слева
-                        pygame.draw.line(fade_surf, (*shore_color, alpha),
-                                         (i, 0), (i, ts), 1)
-                    elif dx == 1:  # берег справа
-                        pygame.draw.line(fade_surf, (*shore_color, alpha),
-                                         (ts - 1 - i, 0), (ts - 1 - i, ts), 1)
-
-                    surf.blit(fade_surf, (px, py))
-
+                # Песчаный берег: светлая полоска + пена точечками
+                shore = (150, 132, 95)
+                pygame.draw.line(surf, shore, (x1, y1), (x2, y2), 2)
+                # Пена: короткие светлые штрихи со стороны воды
+                import random as _random
+                rng = _random.Random(abs_tx * 13 + abs_ty * 29 + dx * 7 + dy * 11)
+                steps = 4
+                for s in range(steps):
+                    t = (s + 0.5) / steps
+                    fx = int(x1 + (x2 - x1) * t)
+                    fy = int(y1 + (y2 - y1) * t)
+                    # Сдвиг внутрь воды (от берега)
+                    ix = fx - dx * 2
+                    iy = fy - dy * 2
+                    foam = (210, 225, 230)
+                    pygame.draw.circle(surf, foam, (ix, iy), 1)
+                    if rng.random() < 0.5:
+                        pygame.draw.circle(surf, foam, (ix - dx, iy - dy), 1)
             else:
-                # Ресурсы — тонкая плавная граница
-                edge_color = (
-                    (tile.color[0] * 2 + Colors.GROUND[0]) // 3,
-                    (tile.color[1] * 2 + Colors.GROUND[1]) // 3,
-                    (tile.color[2] * 2 + Colors.GROUND[2]) // 3,
-                )
-                pygame.draw.line(surf, edge_color, (x1, y1), (x2, y2), 1)
-
-    def _draw_tile_details(self, lx: int, ly: int, tile,
-                           px: int, py: int, grid=None):
-        """Улучшенные детали ресурсных тайлов."""
-        import random
-        import math
-        ts = TILE_SIZE
-        half = ts // 2
-        surf = self._surface
-
-        if tile.tile_type == TileType.COAL:
-            rng = random.Random(lx * 31 + ly * 97 + self.cx * 7 + self.cy * 13)
-
-            # Кристаллические грани
-            for _ in range(3):
-                bx = px + rng.randint(3, ts - 4)
-                by = py + rng.randint(3, ts - 4)
-                size = rng.randint(2, 4)
-                # Маленький ромб
-                points = [
-                    (bx, by - size),
-                    (bx + size, by),
-                    (bx, by + size),
-                    (bx - size, by),
-                ]
-                pygame.draw.polygon(surf, Colors.COAL_SHINE, points)
-                pygame.draw.polygon(surf, (35, 35, 45), points, 1)
-
-            # Блики
-            for _ in range(2):
-                bx = px + rng.randint(5, ts - 6)
-                by = py + rng.randint(5, ts - 6)
-                pygame.draw.circle(surf, (55, 55, 70), (bx, by), 1)
-
-        elif tile.tile_type == TileType.IRON:
-            rng = random.Random(lx * 41 + ly * 83 + self.cx * 11 + self.cy * 17)
-
-            # Прожилки — извилистые линии
-            for _ in range(3):
-                sx = px + rng.randint(2, ts - 3)
-                sy = py + rng.randint(2, ts - 3)
-                for seg in range(rng.randint(2, 4)):
-                    ex = sx + rng.randint(-4, 4)
-                    ey = sy + rng.randint(-4, 4)
-                    ex = max(px + 1, min(px + ts - 2, ex))
-                    ey = max(py + 1, min(py + ts - 2, ey))
-                    pygame.draw.line(surf, Colors.IRON_SHINE,
-                                    (sx, sy), (ex, ey), 1)
-                    sx, sy = ex, ey
-
-            # Металлические блики
-            for _ in range(2):
-                bx = px + rng.randint(4, ts - 5)
-                by = py + rng.randint(4, ts - 5)
-                pygame.draw.circle(surf, (190, 185, 180), (bx, by),
-                                  rng.randint(1, 2))
-
-        elif tile.tile_type == TileType.COPPER:
-            rng = random.Random(lx * 53 + ly * 71 + self.cx * 19 + self.cy * 23)
-
-            # Медные прожилки — толще и ярче
-            for _ in range(2):
-                sx = px + rng.randint(2, ts - 3)
-                sy = py + rng.randint(2, ts - 3)
-                for seg in range(rng.randint(3, 5)):
-                    ex = sx + rng.randint(-5, 5)
-                    ey = sy + rng.randint(-5, 5)
-                    ex = max(px + 1, min(px + ts - 2, ex))
-                    ey = max(py + 1, min(py + ts - 2, ey))
-                    width = rng.choice([1, 1, 2])
-                    pygame.draw.line(surf, Colors.COPPER_SHINE,
-                                    (sx, sy), (ex, ey), width)
-                    sx, sy = ex, ey
-
-            # Зеленоватая патина (окисление)
-            if rng.random() < 0.3:
-                gx = px + rng.randint(4, ts - 5)
-                gy = py + rng.randint(4, ts - 5)
-                pygame.draw.circle(surf, (100, 170, 110), (gx, gy), 2)
-
-        elif tile.tile_type == TileType.OIL:
-            rng = random.Random(lx * 67 + ly * 59 + self.cx * 29 + self.cy * 31)
-            cx, cy = px + half, py + half
-
-            # Маслянистая лужа (несколько переливающихся кругов)
-            for _ in range(2):
-                ox = cx + rng.randint(-6, 6)
-                oy = cy + rng.randint(-6, 6)
-                r = rng.randint(3, 6)
-                # Радужный отблеск
-                rainbow = rng.choice([
-                    Colors.OIL_SHINE,
-                    (90, 40, 110),
-                    (70, 50, 100),
-                ])
-                oil_surf = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-                pygame.draw.circle(oil_surf, (*rainbow, 120), (r, r), r)
-                surf.blit(oil_surf, (ox - r, oy - r))
-
-            # Пузырьки
-            for _ in range(3):
-                bx = cx + rng.randint(-10, 10)
-                by = cy + rng.randint(-10, 10)
-                pygame.draw.circle(surf, Colors.OIL_SHINE, (bx, by), 1)
-
-        elif tile.tile_type == TileType.WATER:
-            rng = random.Random(lx * 47 + ly * 73 + self.cx * 3 + self.cy * 11)
-            depth = getattr(tile, 'water_depth', 0.5)
-
-            # Рябь на мелководье
-            if depth < 0.4:
-                cx, cy = px + half, py + half
-                ripple_color = (
-                    min(255, tile.color[0] + 25),
-                    min(255, tile.color[1] + 20),
-                    min(255, tile.color[2] + 15),
-                )
-                # Несколько дуг
-                for _ in range(rng.randint(1, 3)):
-                    rx = px + rng.randint(4, ts - 5)
-                    ry = py + rng.randint(4, ts - 5)
-                    rw = rng.randint(6, 14)
-                    rh = rng.randint(3, 6)
-                    pygame.draw.arc(surf, ripple_color,
-                                   (rx, ry, rw, rh), 0, 3.14, 1)
-
-            # Глубокие блики (каустика) — только на средней глубине
-            elif depth < 0.7:
-                for _ in range(rng.randint(1, 2)):
-                    bx = px + rng.randint(3, ts - 4)
-                    by = py + rng.randint(3, ts - 4)
-                    caustic_color = (
-                        min(255, tile.color[0] + 15),
-                        min(255, tile.color[1] + 20),
-                        min(255, tile.color[2] + 25),
-                    )
-                    pygame.draw.circle(surf, caustic_color, (bx, by), 2)
-
-            # Тёмное дно на глубине
-            if depth > 0.8:
-                dark_surf = pygame.Surface((ts, ts), pygame.SRCALPHA)
-                dark_surf.fill((0, 0, 10, 30))
-                surf.blit(dark_surf, (px, py))
-
-        # Индикатор истощения ресурса
-        if tile.is_resource() and tile.resource_max > 0:
-            frac = tile.get_resource_fraction()
-            if frac < 0.3:
-                warn_color = (180, 40, 40)
-                s = 4
-                pygame.draw.polygon(surf, warn_color, [
-                    (px + ts - s, py),
-                    (px + ts, py),
-                    (px + ts, py + s),
-                ])
-
-    def _draw_seamless_borders(self, lx: int, ly: int, tile: 'Tile',
-                               px: int, py: int, grid=None):
-        """
-        Рисуем границу ресурсного/водного тайла только там,
-        где сосед другого типа, включая соседние чанки.
-        """
-        my_type = tile.tile_type
-        ts = TILE_SIZE
-
-        abs_tx = self.cx * CHUNK_SIZE + lx
-        abs_ty = self.cy * CHUNK_SIZE + ly
-
-        neighbors = [
-            (0, -1, px, py, px + ts, py),  # верх
-            (0, 1, px, py + ts, px + ts, py + ts),  # низ
-            (-1, 0, px, py, px, py + ts),  # лево
-            (1, 0, px + ts, py, px + ts, py + ts),  # право
-        ]
-
-        for dx, dy, x1, y1, x2, y2 in neighbors:
-            neighbor_type = None
-
-            nx = lx + dx
-            ny = ly + dy
-
-            if 0 <= nx < CHUNK_SIZE and 0 <= ny < CHUNK_SIZE:
-                neighbor_type = self.tiles[ny][nx].tile_type
-            elif grid is not None:
-                neighbor_tile = grid.get_tile(abs_tx + dx, abs_ty + dy)
-                if neighbor_tile is None:
-                    continue
-                neighbor_type = neighbor_tile.tile_type
-            else:
-                continue
-
-            if neighbor_type != my_type:
+                # Руда: мягкий переход к земле (2px, приглушённый)
                 edge_color = (
                     (tile.color[0] + Colors.GROUND[0]) // 2,
                     (tile.color[1] + Colors.GROUND[1]) // 2,
                     (tile.color[2] + Colors.GROUND[2]) // 2,
                 )
-                pygame.draw.line(
-                    self._surface, edge_color, (x1, y1), (x2, y2), 2
-                )
+                pygame.draw.line(surf, edge_color, (x1, y1), (x2, y2), 2)
 
     def _draw_tile_details(self, lx: int, ly: int, tile: 'Tile',
                            px: int, py: int):
-        """Детали ресурсных тайлов (блики, прожилки)."""
+        """Детали ресурсных тайлов и воды: фактура, блики, прожилки.
+
+        Всё детерминировано по координатам (Random с seed), поэтому
+        текстура не «мигает» между перестройками чанка. Количество
+        кристаллов/прожилок зависит от остатка ресурса.
+        """
+        import random
         ts = TILE_SIZE
         half = ts // 2
         surf = self._surface
+        frac = tile.get_resource_fraction() if tile.is_resource() else 1.0
 
         if tile.tile_type == TileType.COAL:
-            import random
             rng = random.Random(lx * 31 + ly * 97 + self.cx * 7 + self.cy * 13)
-            for _ in range(2):
+            # Тёмная скала под кристаллами
+            pygame.draw.rect(surf, (32, 32, 40), (px + 2, py + 2, ts - 4, ts - 4))
+            n = max(1, round(4 * frac))
+            for _ in range(n):
                 bx = px + rng.randint(4, ts - 5)
                 by = py + rng.randint(4, ts - 5)
-                pygame.draw.circle(surf, Colors.COAL_SHINE, (bx, by),
-                                   rng.randint(1, 2))
+                size = rng.randint(2, 4)
+                # Гранёный кристалл: ромб + блик на верхней грани
+                points = [(bx, by - size), (bx + size, by),
+                          (bx, by + size), (bx - size, by)]
+                pygame.draw.polygon(surf, (18, 18, 24), points)
+                top = [(bx, by - size), (bx + size, by), (bx, by)]
+                pygame.draw.polygon(surf, Colors.COAL_SHINE, top)
+                pygame.draw.polygon(surf, (60, 60, 75), points, 1)
+                pygame.draw.circle(surf, (120, 125, 145), (bx, by - size + 1), 1)
 
         elif tile.tile_type == TileType.IRON:
-            import random
             rng = random.Random(lx * 41 + ly * 83 + self.cx * 11 + self.cy * 17)
-            cx, cy = px + half, py + half
-            # Прожилки — небольшие линии
-            for _ in range(2):
+            # Серо-коричневая скала
+            pygame.draw.rect(surf, (96, 90, 84), (px + 2, py + 2, ts - 4, ts - 4))
+            n = max(1, round(3 * frac))
+            for _ in range(n):
                 sx = px + rng.randint(3, ts - 4)
                 sy = py + rng.randint(3, ts - 4)
-                ex = sx + rng.randint(-5, 5)
-                ey = sy + rng.randint(-5, 5)
-                pygame.draw.line(surf, Colors.IRON_SHINE,
-                                 (sx, sy), (ex, ey), 1)
+                for _seg in range(rng.randint(2, 4)):
+                    ex = max(px + 1, min(px + ts - 2, sx + rng.randint(-5, 5)))
+                    ey = max(py + 1, min(py + ts - 2, sy + rng.randint(-5, 5)))
+                    pygame.draw.line(surf, (120, 78, 48), (sx, sy), (ex, ey), 2)
+                    pygame.draw.line(surf, Colors.IRON_SHINE, (sx, sy), (ex, ey), 1)
+                    sx, sy = ex, ey
+            for _ in range(max(1, round(2 * frac))):
+                bx = px + rng.randint(4, ts - 5)
+                by = py + rng.randint(4, ts - 5)
+                pygame.draw.circle(surf, (205, 200, 195), (bx, by), 1)
+                pygame.draw.circle(surf, (150, 145, 140), (bx + 1, by + 1), 1)
 
         elif tile.tile_type == TileType.COPPER:
-            import random
             rng = random.Random(lx * 53 + ly * 71 + self.cx * 19 + self.cy * 23)
-            for _ in range(2):
+            pygame.draw.rect(surf, (92, 82, 72), (px + 2, py + 2, ts - 4, ts - 4))
+            n = max(1, round(3 * frac))
+            for _ in range(n):
                 sx = px + rng.randint(3, ts - 4)
                 sy = py + rng.randint(3, ts - 4)
-                ex = sx + rng.randint(-6, 6)
-                ey = sy + rng.randint(-6, 6)
-                pygame.draw.line(surf, Colors.COPPER_SHINE,
-                                 (sx, sy), (ex, ey), 1)
+                for _seg in range(rng.randint(3, 5)):
+                    ex = max(px + 1, min(px + ts - 2, sx + rng.randint(-6, 6)))
+                    ey = max(py + 1, min(py + ts - 2, sy + rng.randint(-6, 6)))
+                    pygame.draw.line(surf, (150, 88, 42), (sx, sy), (ex, ey), 2)
+                    pygame.draw.line(surf, Colors.COPPER_SHINE, (sx, sy), (ex, ey), 1)
+                    sx, sy = ex, ey
+            # Зелёная патина (окисление меди)
+            if rng.random() < 0.45:
+                gx = px + rng.randint(4, ts - 5)
+                gy = py + rng.randint(4, ts - 5)
+                pygame.draw.circle(surf, (95, 165, 105), (gx, gy), 2)
+                pygame.draw.circle(surf, (130, 195, 140), (gx, gy), 1)
 
         elif tile.tile_type == TileType.OIL:
-            cx, cy = px + half, py + half
-            import random
             rng = random.Random(lx * 67 + ly * 59 + self.cx * 29 + self.cy * 31)
-            r = rng.randint(3, 5)
-            pygame.draw.circle(surf, Colors.OIL_SHINE, (cx, cy), r)
-            # Маленькие пузырьки
-            for _ in range(2):
-                bx = cx + rng.randint(-8, 8)
-                by = cy + rng.randint(-8, 8)
-                pygame.draw.circle(surf, Colors.OIL_SHINE, (bx, by), 1)
+            cx, cy = px + half, py + half
+            # Глянцевая лужа с радужным отблеском
+            for _ in range(3):
+                ox = cx + rng.randint(-7, 7)
+                oy = cy + rng.randint(-7, 7)
+                r = rng.randint(4, 7)
+                rainbow = rng.choice([
+                    Colors.OIL_SHINE, (95, 45, 115), (70, 55, 105),
+                    (45, 70, 110),
+                ])
+                oil_surf = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+                pygame.draw.circle(oil_surf, (*rainbow, 130), (r, r), r)
+                surf.blit(oil_surf, (ox - r, oy - r))
+            for _ in range(3):
+                bx = cx + rng.randint(-10, 10)
+                by = cy + rng.randint(-10, 10)
+                pygame.draw.circle(surf, (150, 110, 190), (bx, by), 1)
 
         elif tile.tile_type == TileType.WATER:
-            cx, cy = px + half, py + half
-            pygame.draw.arc(surf, Colors.WATER_LIGHT,
-                            (cx - 6, cy - 3, 12, 6), 0, 3.14, 1)
+            rng = random.Random(lx * 47 + ly * 73 + self.cx * 3 + self.cy * 11)
+            depth = getattr(tile, 'water_depth', 0.5)
+            base = tile.color
+            # Глубина: тёмная виньетка в центре глубокой воды
+            if depth > 0.55:
+                dark = pygame.Surface((ts, ts), pygame.SRCALPHA)
+                dark.fill((0, 5, 18, int(30 + depth * 50)))
+                surf.blit(dark, (px, py))
+            # Светлые блики-каустики (статичные, анимация — оверлеем)
+            n = 2 if depth < 0.7 else 1
+            for _ in range(n):
+                bx = px + rng.randint(4, ts - 5)
+                by = py + rng.randint(4, ts - 5)
+                caustic = (min(255, base[0] + 28), min(255, base[1] + 32),
+                           min(255, base[2] + 30))
+                pygame.draw.ellipse(surf, caustic, (bx - 3, by - 1, 6, 3))
+            # Рябь на мелководье: короткие дуги
+            if depth < 0.45:
+                ripple = (min(255, base[0] + 35), min(255, base[1] + 38),
+                          min(255, base[2] + 35))
+                for _ in range(rng.randint(1, 2)):
+                    rx = px + rng.randint(3, ts - 8)
+                    ry = py + rng.randint(3, ts - 6)
+                    pygame.draw.arc(surf, ripple, (rx, ry, 9, 5), 0, 3.14, 1)
 
-        # Индикатор истощения
+        # Индикатор истощения ресурса
         if tile.is_resource() and tile.resource_max > 0:
-            frac = tile.get_resource_fraction()
             if frac < 0.3:
                 warn_color = (180, 40, 40)
                 s = 4
@@ -637,6 +514,7 @@ class Chunk:
                     (px + ts, py),
                     (px + ts, py + s),
                 ])
+
 
     def to_dict(self) -> dict:
         changed_tiles = []

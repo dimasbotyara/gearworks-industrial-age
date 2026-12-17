@@ -196,6 +196,9 @@ class CombatSystem:
         self.lasers = []
         self.flames = []
         self.explosions = []
+        # События попаданий забирает WorldRenderer и превращает в
+        # короткие искры/дым. Очередь отделяет логику боя от рендера.
+        self.impact_events = []
 
         # Статистика
         self.total_kills = 0
@@ -269,6 +272,7 @@ class CombatSystem:
                         )
                     elif random.random() < 0.15:
                         tree.ignite()
+                    self._record_impact(bullet.x, bullet.y)
                     bullet.alive = False
                     continue
 
@@ -286,6 +290,7 @@ class CombatSystem:
                             bullet.damage,
                             targets, buildings, grid, tree_manager, pollution_system
                         )
+                    self._record_impact(bullet.x, bullet.y)
                     bullet.alive = False
 
         # Обновляем лазеры
@@ -314,6 +319,11 @@ class CombatSystem:
             if not exp.alive:
                 self.explosions.remove(exp)
 
+    def _record_impact(self, x: float, y: float):
+        """Поставить визуальный эффект попадания в очередь рендера."""
+        if len(self.impact_events) < 64:
+            self.impact_events.append((x, y))
+
     def _check_bullet_hit(self, bullet, targets) -> bool:
         """Проверить попадание пули в цель."""
         hit_radius_sq = (12) ** 2  # Радиус попадания
@@ -326,6 +336,7 @@ class CombatSystem:
             d = distance_sq(bullet.x, bullet.y, tx, ty)
             if d < hit_radius_sq:
                 target.take_damage(bullet.damage)
+                self._record_impact(bullet.x, bullet.y)
                 bullet.alive = False
                 if not target.alive:
                     self.total_kills += 1
@@ -536,3 +547,4 @@ class CombatSystem:
         self.lasers.clear()
         self.flames.clear()
         self.explosions.clear()
+        self.impact_events.clear()

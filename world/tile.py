@@ -43,13 +43,13 @@ class Tile:
         self.color = self._pick_color()
 
     def _get_water_color(self):
-        """Вода — еле заметный переход глубины."""
+        """Вода — читаемый градиент глубины: бирюзовое мелководье ->
+        синяя середина -> тёмно-синяя глубина."""
         d = max(0.0, min(1.0, self.water_depth))
 
-        # Все оттенки близкие, разница минимальная
-        shallow = (38, 72, 88)
-        mid = (32, 62, 78)
-        deep = (26, 52, 68)
+        shallow = (52, 118, 138)
+        mid = (36, 88, 122)
+        deep = (22, 52, 92)
 
         if d < 0.5:
             t = d / 0.5
@@ -142,37 +142,24 @@ class Tile:
         return not self.is_water
 
     def update(self, dt: float):
+        """Лёгкое покачивание цвета воды.
+
+        ВАЖНО: чанк рисуется из кэшированной поверхности и перестраивается
+        только по mark_dirty(), поэтому дёргать tile.color каждый кадр
+        бессмысленно (и дорого). Анимация воды делается оверлеем бликов
+        в WorldRenderer; здесь только таймер и загрязнение.
+        """
         if self.tile_type == TileType.WATER:
             self.water_timer += dt
-
-            # Волны на основе глубины + времени
-            d = self.water_depth
-            wave = (math.sin(
-                self.water_timer * 0.8 + self.tx * 0.3 + self.ty * 0.2
-            ) + 1) / 2
-
-            # Амплитуда волн зависит от глубины (мелко = больше волн)
-            wave_strength = (1.0 - d * 0.5) * 15
-
-            base = self._get_water_color()
-
-            if self.pollution > 200:
-                self._polluted = True
+            self._polluted = self.pollution > 200
+            if self._polluted:
                 p_factor = min(1.0, self.pollution / 500)
-                r = int(base[0] + wave * wave_strength + p_factor * 20)
-                g = int(base[1] + wave * wave_strength * 0.5 + p_factor * 10)
-                b = int(base[2] - p_factor * 40 + wave * wave_strength * 0.3)
-            else:
-                self._polluted = False
-                r = int(base[0] + wave * wave_strength)
-                g = int(base[1] + wave * wave_strength * 0.8)
-                b = int(base[2] + wave * wave_strength * 0.5)
-
-            self.color = (
-                max(0, min(255, r)),
-                max(0, min(255, g)),
-                max(0, min(255, b)),
-            )
+                base = self._get_water_color()
+                self.color = (
+                    max(0, min(255, int(base[0] + p_factor * 20))),
+                    max(0, min(255, int(base[1] + p_factor * 10))),
+                    max(0, min(255, int(base[2] - p_factor * 40))),
+                )
 
     def get_resource_fraction(self) -> float:
         if self.resource_max <= 0:

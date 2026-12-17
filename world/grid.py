@@ -326,20 +326,31 @@ class Grid:
     # =========================================================
     # РЕНДЕР
     # =========================================================
+    # Сколько чанков можно перестроить за один кадр. При максимальном
+    # отдалении видно >100 чанков: без бюджета первый кадр после зума
+    # перестраивал все поверхности сразу и зависал на секунды.
+    REBUILD_BUDGET_PER_FRAME = 8
+
     def render(self, surface: pygame.Surface, camera):
-        """Отрисовка всех видимых чанков."""
+        """Отрисовка всех видимых чанков (с бюджетом перестроек)."""
         min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
 
+        budget = self.REBUILD_BUDGET_PER_FRAME
         for cy in range(min_cy, max_cy):
             for cx in range(min_cx, max_cx):
                 if 0 <= cx < WORLD_SIZE_CHUNKS and 0 <= cy < WORLD_SIZE_CHUNKS:
                     chunk = self.get_chunk(cx, cy)
+                    needs_rebuild = chunk._dirty or chunk._surface is None
+                    allow = budget > 0
+                    if needs_rebuild and allow:
+                        budget -= 1
                     chunk.render(
                         surface, camera,
                         show_grid=self.show_grid,
                         show_pollution=self.show_pollution,
                         low_quality=self.low_quality,
                         grid=self,
+                        allow_rebuild=allow,
                     )
 
     # =========================================================

@@ -87,38 +87,85 @@ class WorldRenderer:
         if self.game.combat:
             self.game.combat.render(surface, camera)
 
-        # 10. Частицы
+        # 10. Частицы. Даже в low quality очищаем пул, чтобы выключенный
+        # режим не накапливал старые вспышки и не показывал их позже.
         if not low_q:
             self._update_and_render_particles(surface, camera)
+        else:
+            self.particles.clear()
+            if self.game.combat:
+                self.game.combat.impact_events.clear()
 
         # 11. Превью строительства (ghost)
         self._render_build_ghost(surface, camera)
 
     def _render_tiles(self, surface, camera):
-        """Отрисовка тайлов через чанковую систему."""
+        """Отрисовка тайлов через чанковую систему + анимированные блики воды."""
         if self.game.grid is None:
             return
 
         self.game.grid.render(surface, camera)
 
-        # Обновляем анимацию воды для видимых тайлов
-        min_tx, min_ty, max_tx, max_ty = camera.get_visible_tile_range()
-        count = 0
-        # Обновляем только каждый 3й тайл для производительности
-        step = 3 if self.game.settings.get('low_quality_mode', False) else 1
+        # Анимация воды — лёгкий оверлей бликов поверх кэша чанка.
+        # Раньше здесь каждый кадр перебирались ВСЕ видимые тайлы
+        # (на макс. отдалении — десятки тысяч) и дёргался tile.color,
+        # который всё равно не попадал на экран без перестройки чанка.
+        self._render_water_glints(surface, camera)
 
+        min_tx, min_ty, max_tx, max_ty = camera.get_visible_tile_range()
+        self.stats['tiles_drawn'] = (max_tx - min_tx) * (max_ty - min_ty)
+
+    def _render_water_glints(self, surface, camera):
+        """Движущиеся блики на воде: дешёвые штрихи, фаза от координат+времени."""
+        import math as _math
+        from config import TileType as _TT
+        low_q = self.game.settings.get('low_quality_mode', False)
+        # На макс. отдалении блики нечитаемы — пропускаем совсем
+        if camera.zoom < 0.45 or low_q:
+            return
+        t = pygame.time.get_ticks() / 1000.0
+        glints = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        min_tx, min_ty, max_tx, max_ty = camera.get_visible_tile_range()
+        # Ограничиваем работу: не больше ~400 тайлов за кадр
+        span_x = max_tx - min_tx
+        span_y = max_ty - min_ty
+        step = 1
+        if span_x * span_y > 400:
+            step = 2
         for ty in range(min_ty, max_ty, step):
             for tx in range(min_tx, max_tx, step):
                 tile = self.game.grid.get_tile(tx, ty)
-                if tile and tile.tile_type == 1:  # WATER
-                    tile.update(0.016)  # ~60fps dt
-                    count += 1
-
-        self.stats['tiles_drawn'] = (max_tx - min_tx) * (max_ty - min_ty)
+                if tile is None or tile.tile_type != _TT.WATER:
+                    continue
+                # Фаза волны: бегущая волна по диагонали + локальный сдвиг
+                phase = _math.sin(t * 1.6 + tx * 0.45 + ty * 0.3)
+                if phase < 0.55:
+                    continue
+                sx, sy = camera.world_to_screen(
+                    tx * TILE_SIZE + TILE_SIZE / 2,
+                    ty * TILE_SIZE + TILE_SIZE / 2)
+                if not (0 <= sx <= surface.get_width() and
+                        0 <= sy <= surface.get_height()):
+                    continue
+                w = max(3, int(TILE_SIZE * camera.zoom * 0.35))
+                alpha = int(40 + 60 * (phase - 0.55) / 0.45)
+                glint_h = max(2, int(w * 0.5))
+                pygame.draw.ellipse(
+                    glints, (190, 225, 235, alpha),
+                    (int(sx) - w, int(sy) - int(w * 0.25),
+                     w * 2, glint_h))
+        surface.blit(glints, (0, 0))
 
     def _update_and_render_particles(self, surface, camera):
         """Обновление и рендер частиц."""
         dt = 0.016  # Приблизительный dt
+
+        # Эффекты попаданий приходят из логики боя, чтобы рендерер
+        # не создавал частицы напрямую внутри collision-кода.
+        if self.game.combat and self.game.combat.impact_events:
+            for x, y in self.game.combat.impact_events[:32]:
+                self.particles.emit_impact(x, y, count=5)
+            self.game.combat.impact_events.clear()
 
         # Дым от работающих зданий
         if self._heavy_frame_counter % 10 == 0:
