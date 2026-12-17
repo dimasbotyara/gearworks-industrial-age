@@ -80,20 +80,9 @@ class WorldGenerator:
                             BiomeType.GREEN if blend >= 0.55
                             else BiomeType.NORMAL
                         )
-                        # Начальный цвет уже содержит плавный коричневый
-                        # шум. Здесь только смешиваем его с зелёной палитрой,
-                        # не пересчитывая шум повторно для каждого тайла.
-                        normal = tile.color
-                        green = (
-                            min(255, normal[0] - 8),
-                            min(255, normal[1] + 30),
-                            min(255, normal[2] + 8),
-                        )
-                        tile.color = tuple(
-                            int(normal[index] * (1.0 - blend)
-                            + green[index] * blend)
-                            for index in range(3)
-                        )
+                        # Tile сохраняет пиксельную фактуру обычной земли,
+                        # а сам вычисляет только плавный сдвиг палитры биома.
+                        tile.color = tile._pick_color()
 
     def generate(self, grid: Grid, progress_callback=None) -> dict:
         print(f"[WorldGen] Генерация мира с сидом {self.seed}...")

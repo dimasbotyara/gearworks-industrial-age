@@ -274,9 +274,11 @@ class Chunk:
                         min(CHUNK_PIXEL_SIZE - max(0, py - 1), TILE_SIZE + 2),
                     )
                     pygame.draw.rect(self._surface, color, ore_rect)
+                    if not low_quality:
+                        # Сохраняем живой фон руды и возвращаем прежние
+                        # кристаллы, кусочки, прожилки и патину.
+                        self._draw_tile_details(lx, ly, tile, px, py)
                     self._draw_ore_edges(lx, ly, tile, px, py, grid)
-                    # Никаких старых кристаллов, прожилок и рамок: жила
-                    # читается цветовым шумом и мягким переходом к земле.
                 else:
                     pygame.draw.rect(self._surface, color, tile_rect)
 
@@ -521,8 +523,11 @@ class Chunk:
 
         if tile.tile_type == TileType.COAL:
             rng = random.Random(lx * 31 + ly * 97 + self.cx * 7 + self.cy * 13)
-            # Тёмная скала под кристаллами
-            pygame.draw.rect(surf, (32, 32, 40), (px + 2, py + 2, ts - 4, ts - 4))
+            # Тёмная скала сохраняет оттенок конкретного участка жилы.
+            coal_bg = tuple(max(0, min(255, int(channel * 0.78)))
+                            for channel in tile.color)
+            pygame.draw.rect(surf, coal_bg,
+                             (px + 2, py + 2, ts - 4, ts - 4))
             n = max(1, round(4 * frac))
             for _ in range(n):
                 bx = px + rng.randint(4, ts - 5)
@@ -539,8 +544,11 @@ class Chunk:
 
         elif tile.tile_type == TileType.IRON:
             rng = random.Random(lx * 41 + ly * 83 + self.cx * 11 + self.cy * 17)
-            # Серо-коричневая скала
-            pygame.draw.rect(surf, (96, 90, 84), (px + 2, py + 2, ts - 4, ts - 4))
+            # Серо-коричневая скала с сохранением цветовой вариации руды.
+            iron_bg = tuple(max(0, min(255, int(channel * 0.72)))
+                            for channel in tile.color)
+            pygame.draw.rect(surf, iron_bg,
+                             (px + 2, py + 2, ts - 4, ts - 4))
             n = max(1, round(3 * frac))
             for _ in range(n):
                 sx = px + rng.randint(3, ts - 4)
@@ -559,7 +567,10 @@ class Chunk:
 
         elif tile.tile_type == TileType.COPPER:
             rng = random.Random(lx * 53 + ly * 71 + self.cx * 19 + self.cy * 23)
-            pygame.draw.rect(surf, (92, 82, 72), (px + 2, py + 2, ts - 4, ts - 4))
+            copper_bg = tuple(max(0, min(255, int(channel * 0.72)))
+                              for channel in tile.color)
+            pygame.draw.rect(surf, copper_bg,
+                             (px + 2, py + 2, ts - 4, ts - 4))
             n = max(1, round(3 * frac))
             for _ in range(n):
                 sx = px + rng.randint(3, ts - 4)

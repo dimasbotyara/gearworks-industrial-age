@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import pygame
 from buildings.storage import Storage
-from config import ItemType
+from config import DEFAULT_SETTINGS, ItemType
+from core.camera import Camera
 from entities.inventory import Inventory
 from renderer.building_renderer import BuildingRenderer
 from ui.menu import MainMenu
+from world.grid import Grid
 
 
 class RenderSmokeTests(unittest.TestCase):
@@ -42,6 +44,27 @@ class RenderSmokeTests(unittest.TestCase):
         self.assertAlmostEqual(storage.inventory.get_fill_percent(), 1 / 48)
         renderer._render_storage(storage, surface, camera, rect)
         self.assertEqual(Inventory(0).get_fill_percent(), 0)
+
+    def test_fast_zoom_out_builds_every_visible_chunk_before_drawing(self):
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        camera = Camera(640, 360)
+        camera.snap_to(camera.world_width / 2, camera.world_height / 2)
+        camera.zoom = camera.zoom_min
+        surface = pygame.Surface((640, 360))
+
+        grid.render(surface, camera)
+
+        min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
+        visible = [
+            grid.get_chunk(cx, cy)
+            for cy in range(min_cy, max_cy)
+            for cx in range(min_cx, max_cx)
+        ]
+        self.assertTrue(visible)
+        self.assertTrue(
+            all(chunk._surface is not None for chunk in visible),
+            'visible chunks must not flash as flat placeholders after zooming out',
+        )
 
 
 if __name__ == '__main__':

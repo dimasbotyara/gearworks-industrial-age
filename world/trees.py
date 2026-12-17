@@ -528,27 +528,80 @@ class Tree:
                           isy + stump_r // 2), 1)
 
     def _draw_roots(self, surface, isx, isy, visual_r):
-        """Draw semi-transparent roots whose alpha fades over 30 seconds."""
+        """Draw thin, irregular roots with tapered-looking highlights."""
         fade = max(0.0, min(1.0, self.roots_timer / self.roots_duration))
-        size = max(visual_r * 2 + 8, 12)
+        if fade <= 0:
+            return
+
+        # Keep the geometry deterministic: roots do not jump while their
+        # alpha fades, but every stump gets its own directions and branches.
+        rng = random.Random(
+            (self.seed ^ 0x4F1BBCDC ^ (self.stump_variant * 7919))
+            & 0xFFFFFFFF
+        )
+        size = max(int(visual_r * 1.55) + 10, 16)
         roots = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
         cx = cy = size
-        alpha = int(220 * fade)
-        root_color = (*self._color_crown_light, alpha)
-        dark_color = (*self._color_trunk, int(alpha * 0.8))
-        for index in range(5):
-            angle = self.sway_offset + index * (math.pi * 2 / 5)
-            length = visual_r * (0.85 + (index % 2) * 0.3)
-            mid_x = cx + int(math.cos(angle) * length * 0.55)
-            mid_y = cy + int(math.sin(angle) * length * 0.55)
-            end_x = cx + int(math.cos(angle) * length)
-            end_y = cy + int(math.sin(angle) * length)
-            pygame.draw.line(roots, dark_color, (cx, cy),
-                             (mid_x, mid_y), max(1, visual_r // 4))
-            pygame.draw.line(roots, root_color, (mid_x, mid_y),
-                             (end_x, end_y), max(1, visual_r // 5))
-        pygame.draw.circle(roots, (*self._color_trunk, int(alpha * 0.9)),
-                           (cx, cy), max(2, visual_r // 3))
+        alpha = int(205 * fade)
+        dark_color = (*self._color_trunk, int(alpha * 0.82))
+        light_color = (*self._color_crown_light, int(alpha * 0.78))
+        main_width = max(1, int(round(visual_r * 0.085)))
+        highlight_width = max(1, int(round(visual_r * 0.04)))
+        branch_width = max(1, int(round(visual_r * 0.045)))
+        root_count = 5 + self.stump_variant
+
+        for index in range(root_count):
+            base_angle = self.sway_offset + index * (math.pi * 2 / root_count)
+            angle = base_angle + rng.uniform(-0.20, 0.20)
+            length = visual_r * rng.uniform(0.80, 1.34)
+            bend = rng.uniform(-0.30, 0.30)
+            start = (
+                cx + int(math.cos(angle) * visual_r * 0.06),
+                cy + int(math.sin(angle) * visual_r * 0.06),
+            )
+            mid_angle = angle + bend
+            mid = (
+                cx + int(math.cos(mid_angle) * length * rng.uniform(0.42, 0.58)),
+                cy + int(math.sin(mid_angle) * length * rng.uniform(0.42, 0.58)),
+            )
+            end = (
+                cx + int(math.cos(mid_angle + bend * 0.35) * length),
+                cy + int(math.sin(mid_angle + bend * 0.35) * length),
+            )
+            points = [start, mid, end]
+            pygame.draw.lines(roots, dark_color, False, points, main_width)
+            pygame.draw.lines(roots, light_color, False, [mid, end],
+                              highlight_width)
+
+            # Short side roots make the silhouette organic instead of a
+            # regular five-point star.
+            if rng.random() < 0.82:
+                branch_angle = mid_angle + rng.choice((-1, 1)) * rng.uniform(0.45, 0.85)
+                branch_start = (
+                    int(mid[0] * 0.55 + end[0] * 0.45),
+                    int(mid[1] * 0.55 + end[1] * 0.45),
+                )
+                branch_length = length * rng.uniform(0.18, 0.34)
+                branch_mid = (
+                    branch_start[0] + int(math.cos(branch_angle) * branch_length * 0.45),
+                    branch_start[1] + int(math.sin(branch_angle) * branch_length * 0.45),
+                )
+                branch_end = (
+                    branch_start[0] + int(math.cos(branch_angle) * branch_length),
+                    branch_start[1] + int(math.sin(branch_angle) * branch_length),
+                )
+                pygame.draw.lines(
+                    roots, dark_color, False,
+                    [branch_start, branch_mid, branch_end], branch_width
+                )
+
+        # Root crown/soil plate, kept small so it does not become a blob.
+        plate_r = max(2, int(visual_r * 0.22))
+        pygame.draw.ellipse(
+            roots, (*self._color_trunk, int(alpha * 0.68)),
+            (cx - plate_r, cy - max(1, plate_r // 2),
+             plate_r * 2, max(2, plate_r)),
+        )
         surface.blit(roots, (isx - size, isy - size))
 
     @staticmethod

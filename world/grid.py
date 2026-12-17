@@ -326,32 +326,42 @@ class Grid:
     # =========================================================
     # РЕНДЕР
     # =========================================================
-    # Сколько чанков можно перестроить за один кадр. При максимальном
-    # отдалении видно >100 чанков: без бюджета первый кадр после зума
-    # перестраивал все поверхности сразу и зависал на секунды.
+    # Бюджет обновления уже отрисованных чанков. Пустые поверхности,
+    # появившиеся после быстрого зума, строятся все сразу: иначе на экране
+    # появлялись коричневые заглушки и видимые чанки моргали.
     REBUILD_BUDGET_PER_FRAME = 8
 
     def render(self, surface: pygame.Surface, camera):
-        """Отрисовка всех видимых чанков (с бюджетом перестроек)."""
+        """Отрисовать все видимые чанки без мигания при зуме."""
         min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
-
-        budget = self.REBUILD_BUDGET_PER_FRAME
+        visible_chunks = []
         for cy in range(min_cy, max_cy):
             for cx in range(min_cx, max_cx):
                 if 0 <= cx < WORLD_SIZE_CHUNKS and 0 <= cy < WORLD_SIZE_CHUNKS:
-                    chunk = self.get_chunk(cx, cy)
-                    needs_rebuild = chunk._dirty or chunk._surface is None
-                    allow = budget > 0
-                    if needs_rebuild and allow:
-                        budget -= 1
-                    chunk.render(
-                        surface, camera,
-                        show_grid=self.show_grid,
-                        show_pollution=self.show_pollution,
-                        low_quality=self.low_quality,
-                        grid=self,
-                        allow_rebuild=allow,
-                    )
+                    visible_chunks.append(self.get_chunk(cx, cy))
+
+        # Старые поверхности можно обновлять порциями. Но если чанк ещё ни
+        # разу не был построен, откладывать его нельзя: заглушка заметна при
+        # каждом резком отдалении. Поэтому резервируем бюджет под все такие
+        # чанки, а обычные dirty-обновления по-прежнему ограничены.
+        missing_surfaces = sum(
+            1 for chunk in visible_chunks if chunk._surface is None
+        )
+        budget = self.REBUILD_BUDGET_PER_FRAME + missing_surfaces
+
+        for chunk in visible_chunks:
+            needs_rebuild = chunk._dirty or chunk._surface is None
+            allow = budget > 0
+            if needs_rebuild and allow:
+                budget -= 1
+            chunk.render(
+                surface, camera,
+                show_grid=self.show_grid,
+                show_pollution=self.show_pollution,
+                low_quality=self.low_quality,
+                grid=self,
+                allow_rebuild=allow,
+            )
 
     # =========================================================
     # СЕРИАЛИЗАЦИЯ
