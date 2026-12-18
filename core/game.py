@@ -7,7 +7,7 @@ import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
     BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
-    COLONY_MINE_TIMES
+    COLONY_MANUAL_MINE_SECONDS
 )
 from core.camera import Camera
 from core.input_manager import InputManager
@@ -959,10 +959,9 @@ class Game:
 
     def _demolition_total(self, target) -> float:
         if self._target_kind(target) == 'colony':
-            return float(getattr(
-                target, 'manual_mine_time',
-                COLONY_MINE_TIMES.get(getattr(target, 'level', 1), 3.0),
-            ))
+            # One player needs about a minute to break a healthy core. Each
+            # additional worker contributes the same direct HP damage rate.
+            return float(COLONY_MANUAL_MINE_SECONDS)
         return float(BUILDING_MINE_TIMES.get(target.item_type, 1.0))
 
     def _local_demolition_worker_id(self) -> str:
@@ -1546,7 +1545,7 @@ class Game:
         self.fluid_system.update(dt)
 
         # Мицелиды и развивающиеся колонии
-        self.biters.update(dt)
+        self.biters.update(dt, self.player)
 
         # Турели — сканирование и стрельба
         self._update_turrets(dt)
@@ -1779,18 +1778,21 @@ class Game:
 
     def _render_mining_overlays(self):
         """Полоски прогресса: снос зданий и ручная добыча (руды/деревья)."""
-        # Снос здания
+        # Снос здания. У ядра колонии вместо полоски прогресса убывает
+        # реальное HP (его полоса уже рисуется над самим органическим ядром).
         b = self._demolish_target
         if b is not None and self._demolish_total > 0:
             cx, cy = b.get_center_world()
+            is_colony = self._target_kind(b) == 'colony'
             bar_y = cy - b.get_size()[1] * TILE_SIZE * 0.5 - 14
-            self._draw_mine_bar(
-                cx, bar_y,
-                self._demolish_progress / self._demolish_total,
-                Colors.ORANGE_GLOW
-            )
-            # A visible multiplier explains why a shared RMB session speeds
-            # up instead of looking like a reset progress bar.
+            if not is_colony:
+                self._draw_mine_bar(
+                    cx, bar_y,
+                    self._demolish_progress / self._demolish_total,
+                    Colors.ORANGE_GLOW
+                )
+            # Показываем общий множитель игроков и для ядра, где видна
+            # напрямую убывающая полоска здоровья.
             session = self.demolition.get(self._local_demolition_key)
             if session and session.worker_count > 1:
                 sx, sy = self.camera.world_to_screen(cx, bar_y - 13)

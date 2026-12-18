@@ -12,7 +12,7 @@ from config import (
     COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
     ItemType,
 )
-from systems.biters import Biter, ParasiteManager
+from systems.biters import Biter, Parasite, ParasiteManager
 from world.grid import Grid
 from world.pollution import PollutionSystem
 
@@ -39,6 +39,43 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertEqual(legacy.species, 'stalker')
         self.assertEqual(legacy.size_type, 'stalker')
 
+    def test_colonies_start_with_two_to_four_guards(self):
+        _, manager = self.make_manager()
+        colony = manager.colonies[0]
+        count = sum(1 for parasite in manager.parasites
+                    if parasite.colony_id == colony.colony_id)
+        self.assertIn(count, (2, 3, 4))
+        self.assertEqual(count, colony.starting_defenders)
+
+    def test_spatial_hash_separates_overlapping_mycelids_and_player(self):
+        grid, manager = self.make_manager()
+        manager.biters.clear()
+        first = Parasite(1000, 1000)
+        second = Parasite(1000, 1000)
+        manager.biters.extend((first, second))
+        player = type('TestPlayer', (), {
+            'x': 1000.0, 'y': 1000.0, 'radius': 10, 'alive': True,
+        })()
+        manager._resolve_parasite_collisions(player)
+        self.assertGreater((first.x - second.x) ** 2 + (first.y - second.y) ** 2, 1)
+        for parasite in (first, second):
+            self.assertGreaterEqual(
+                (parasite.x - player.x) ** 2 + (parasite.y - player.y) ** 2,
+                (parasite.body_radius + player.radius - 1) ** 2,
+            )
+
+    def test_colony_guards_attack_nearby_player_without_pollution(self):
+        _, manager = self.make_manager()
+        colony = manager.colonies[0]
+        player = type('TestPlayer', (), {
+            'x': colony.x + 32.0, 'y': colony.y, 'alive': True,
+        })()
+        manager._update_ai_targets(player)
+        guards = [parasite for parasite in manager.parasites
+                  if parasite.colony_id == colony.colony_id]
+        self.assertTrue(guards)
+        self.assertTrue(all(parasite.target is player for parasite in guards))
+
     def test_core_occupies_real_collision_tiles_and_paints_real_cells(self):
         grid, manager = self.make_manager()
         colony = manager.colonies[0]
@@ -63,10 +100,11 @@ class ParasiteColonyTests(unittest.TestCase):
     def test_colony_spawns_without_waiting_for_pollution_and_types_follow_level(self):
         grid, manager = self.make_manager()
         colony = manager.colonies[0]
+        before = len(manager.parasites)
         colony.spawn_timer = COLONY_LEVELS[1]['spawn_cooldown']
         manager._do_spawning()
-        self.assertEqual(len(manager.parasites), 1)
-        self.assertEqual(manager.parasites[0].species, 'sporeling')
+        self.assertEqual(len(manager.parasites), before + 1)
+        self.assertEqual(manager.parasites[-1].species, 'sporeling')
 
         colony.growth = COLONY_LEVELS[3]['growth_required']
         colony.update(0.0, 0.0, grid)
@@ -100,7 +138,7 @@ class ParasiteColonyTests(unittest.TestCase):
         mid = grid.get_biomass_at(*core_cell)
         self.assertGreater(mid, 0)
         self.assertLess(mid, before)
-        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS + 0.1)
+        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
         self.assertEqual(grid.get_biomass_at(*core_cell), 0.0)
 
     def test_biomass_survives_grid_round_trip(self):

@@ -8,7 +8,7 @@ import random
 import time
 from config import (
     TileType, BiomeType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
-    WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE
+    WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE, COLONY_LEVELS
 )
 from core.console import log_success
 from world.grid import Grid
@@ -626,7 +626,20 @@ class WorldGenerator:
             if too_close:
                 continue
 
-            nests_data.append({'tx': tx, 'ty': ty})
+            colony_seed = (self.seed ^ (tx * 73856093) ^ (ty * 19349663)) & 0x7FFFFFFF
+            colony_rng = random.Random(colony_seed)
+            roll = colony_rng.random()
+            # Most colonies are young; a few are already established when the
+            # engineer arrives, so the world has a readable difficulty curve.
+            level = 3 if roll < 0.04 else (2 if roll < 0.24 else 1)
+            nests_data.append({
+                'tx': tx,
+                'ty': ty,
+                'seed': colony_seed,
+                'level': level,
+                'growth': float(COLONY_LEVELS[level]['growth_required']),
+                'starting_defenders': colony_rng.randint(2, 4),
+            })
 
         return nests_data
 

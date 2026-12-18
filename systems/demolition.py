@@ -176,9 +176,26 @@ class CooperativeDemolition:
                     remove_keys.append(key)
                     continue
 
-                session.progress += dt * len(session.workers)
-                if session.progress >= session.total:
-                    session.progress = session.total
+                worker_count = len(session.workers)
+                session.progress += dt * worker_count
+                if session.kind == "colony":
+                    # Core demolition is real damage, not a hidden progress
+                    # bar. The colony's world-space health bar shows this
+                    # falling HP; several workers multiply the damage rate.
+                    target = session.target
+                    take_damage = getattr(target, "take_damage", None)
+                    if callable(take_damage):
+                        max_health = max(1.0, float(getattr(
+                            target, "max_health", session.total
+                        )))
+                        take_damage(max_health * dt * worker_count / session.total)
+                    destroyed = not getattr(target, "alive", True) or \
+                        float(getattr(target, "health", 1.0)) <= 0.0
+                else:
+                    destroyed = session.progress >= session.total
+
+                if destroyed:
+                    session.progress = min(session.total, session.progress)
                     completed.append(session)
                     remove_keys.append(key)
 
