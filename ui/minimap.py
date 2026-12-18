@@ -1,6 +1,7 @@
 """
 ui/minimap.py — Мини-карта в углу экрана.
 """
+import math
 import pygame
 from config import (
     Colors, TILE_SIZE, CHUNK_SIZE, WORLD_SIZE_CHUNKS,
@@ -107,11 +108,29 @@ class Minimap:
 
             pygame.draw.rect(self.surface, color, (px, py, ps, ps))
 
-        # Гнёзда кусак
+        # Реальная биомасса: миникарта красит именно захваченные клетки.
+        # Это сохраняет масштаб поселения и не превращает каждую точку в
+        # огромный круг радиуса целого чанка.
+        for tx, ty, strength in grid.iter_biomass_tiles():
+            px = int(tx * scale)
+            py = int(ty * scale)
+            size = max(1, int(math.ceil(scale + 0.05)))
+            shade = max(0.0, min(1.0, strength))
+            color = tuple(int(
+                Colors.MINIMAP_BG[index] * (1.0 - shade)
+                + Colors.MINIMAP_BIOMASS[index] * shade
+            ) for index in range(3))
+            pygame.draw.rect(self.surface, color, (px, py, size, size))
+
+        # Ядро — только его фактические collision-тайлы. Яркие клетки легко
+        # отличить от биомассы, но их форма и размер совпадают с миром.
         if self.game.biters:
-            for nest in self.game.biters.nests:
-                if nest.alive:
-                    nx = int(nest.tx * scale)
-                    ny = int(nest.ty * scale)
-                    pygame.draw.circle(self.surface, Colors.MINIMAP_BITER,
-                                       (nx, ny), max(2, int(3 * scale * CHUNK_SIZE)))
+            for colony in self.game.biters.colonies:
+                if not colony.alive:
+                    continue
+                for tx, ty in colony.get_tiles():
+                    px = int(tx * scale)
+                    py = int(ty * scale)
+                    size = max(1, int(math.ceil(scale + 0.05)))
+                    pygame.draw.rect(self.surface, Colors.MINIMAP_COLONY,
+                                     (px, py, size, size))

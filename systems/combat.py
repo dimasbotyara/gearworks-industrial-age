@@ -235,7 +235,7 @@ class CombatSystem:
                grid=None, tree_manager=None, pollution_system=None):
         """
         Обновление всей боёвки.
-        targets: список кусак/врагов
+        targets: список мицелидов/врагов
         buildings: список зданий (для AoE)
         """
         # Обновляем пули
@@ -245,7 +245,7 @@ class CombatSystem:
                 self.bullet_pool.release(bullet)
                 continue
 
-            # Проверяем попадание в кусак
+            # Проверяем попадание в мицелидов
             hit = self._check_bullet_hit(bullet, targets)
             if hit:
                 if bullet.explosive:
@@ -325,16 +325,23 @@ class CombatSystem:
             self.impact_events.append((x, y))
 
     def _check_bullet_hit(self, bullet, targets) -> bool:
-        """Проверить попадание пули в цель."""
-        hit_radius_sq = (12) ** 2  # Радиус попадания
+        """Проверить попадание пули в цель.
 
+        Small mobile parasites keep a compact hit box, while a physical colony
+        core exposes its real larger hit radius.  The former fixed 12px test
+        made an organic settlement look solid but shoot through most of it.
+        """
         for target in targets:
             if not getattr(target, 'alive', False):
                 continue
             tx = getattr(target, 'x', 0)
             ty = getattr(target, 'y', 0)
+            hit_radius = float(getattr(
+                target, 'hit_radius',
+                getattr(target, 'body_radius', 8) + 4,
+            ))
             d = distance_sq(bullet.x, bullet.y, tx, ty)
-            if d < hit_radius_sq:
+            if d < hit_radius * hit_radius:
                 target.take_damage(bullet.damage)
                 self._record_impact(bullet.x, bullet.y)
                 bullet.alive = False
@@ -350,7 +357,7 @@ class CombatSystem:
 
         r_sq = radius ** 2
 
-        # Урон по кусакам
+        # Урон по мицелидам
         for target in targets:
             if not getattr(target, 'alive', False):
                 continue
