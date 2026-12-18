@@ -23,7 +23,7 @@ class SaveSystem:
         """Сохранить всё состояние мира."""
         try:
             data = {
-                'version': 3,
+                'version': 4,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
                 'player': game.player.to_dict(),
@@ -36,6 +36,10 @@ class SaveSystem:
                 'research': game.research.to_dict(),
                 'biters': game.biters.to_dict(),
                 'vehicles': game.vehicles.to_dict(),
+                'dropped_items': (
+                    game.dropped_items.to_dict()
+                    if getattr(game, 'dropped_items', None) else []
+                ),
                 'combat_stats': game.combat.get_stats(),
                 'multiplayer_inventories': dict(
                     getattr(game, 'multiplayer_inventories', {})
@@ -83,6 +87,7 @@ class SaveSystem:
             from systems.research import ResearchSystem
             from systems.crafting import CraftingSystem
             from entities.player import Player
+            from entities.dropped_items import DroppedItemManager
             from entities.vehicles import VehicleManager
 
             multiplayer_inventories = data.get('multiplayer_inventories', {})
@@ -130,6 +135,9 @@ class SaveSystem:
             game.crafting.load_from_dict(data.get('craft_queue', []))
             game.vehicles = VehicleManager()
             game.vehicles.load_from_dict(data.get('vehicles', []))
+
+            game.dropped_items = DroppedItemManager()
+            game.dropped_items.load_from_dict(data.get('dropped_items', []))
 
             # Ракетная шахта
             from buildings.rocket_silo import RocketSilo

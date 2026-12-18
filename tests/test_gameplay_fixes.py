@@ -16,6 +16,7 @@ from config import (
 from core.game import Game
 from entities.player import Player
 from systems.combat import CombatSystem
+from systems.biters import ParasiteManager
 from systems.fluid_system import FluidSystem
 from systems.power_grid import PowerGrid
 from world.grid import Grid
@@ -162,6 +163,83 @@ class BuildCancelTests(unittest.TestCase):
 
         self.assertIsNone(inp.build_item,
                           'ПКМ в режиме строительства должна отменять выбор')
+
+
+class ToolRequirementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        pygame.display.set_mode((800, 600))
+
+    @classmethod
+    def tearDownClass(cls):
+        pygame.quit()
+
+    def test_missing_axe_disables_tree_and_parasite_structure_work(self):
+        game = make_game()
+        game.player.axe = None
+        tree = Tree(21 * 32 + 16, 20 * 32 + 16, 14)
+        game.tree_manager.add_tree(tree)
+        game.input.mouse_tile = (21, 20)
+        game.input.mouse_world = (tree.wx, tree.wy)
+        game.input.mouse_right = True
+        game._handle_right_click(is_drag=False)
+        self.assertTrue(tree.alive)
+        self.assertIsNone(game.player.mining_target)
+
+        manager = ParasiteManager(game.grid, game.pollution)
+        manager.create_colonies_from_data([
+            {'tx': 22, 'ty': 20, 'seed': 4123},
+        ])
+        game.biters = manager
+        game.input.mouse_tile = (22, 20)
+        game._handle_right_click(is_drag=False)
+        self.assertIsNone(game._demolish_target)
+        self.assertTrue(manager.colonies[0].alive)
+
+    def test_missing_pickaxe_disables_ore_and_player_building_work(self):
+        game = make_game()
+        game.player.pickaxe = None
+        game.grid.set_tile_type(21, 20, TileType.IRON, 200)
+        game.input.mouse_tile = (21, 20)
+        game.input.mouse_world = (21 * 32 + 16, 20 * 32 + 16)
+        game.input.mouse_right = True
+        game._handle_right_click(is_drag=False)
+        self.assertIsNone(game.player.mining_target)
+        self.assertEqual(game.grid.get_tile(21, 20).resource_amount, 200)
+
+        wall = Wall(22, 20, Direction.NORTH)
+        self.assertTrue(game.grid.place_building(wall, 22, 20))
+        game.input.mouse_tile = (22, 20)
+        game._handle_right_click(is_drag=False)
+        self.assertIsNone(game._demolish_target)
+        self.assertIs(game.grid.get_building_at(22, 20), wall)
+
+    def test_all_nine_hotbar_slots_select_items_and_buildings(self):
+        game = make_game()
+        game.player.hotbar_items[0] = ItemType.AXE
+        self.assertTrue(game._handle_hotbar(0))
+        self.assertEqual(game.player.selected_hotbar_slot, 0)
+        self.assertEqual(game.player.get_held_item(), 'axe')
+
+        game.player.inventory.add_item(ItemType.RIFLE, 1)
+        game.player.hotbar_items[3] = ItemType.RIFLE
+        self.assertTrue(game._handle_hotbar(3))
+        self.assertEqual(game.player.weapon, ItemType.RIFLE)
+        self.assertEqual(game.player.get_held_item(), ItemType.RIFLE)
+
+        game.player.inventory.add_item(ItemType.WALL, 2)
+        game.player.hotbar_items[8] = ItemType.WALL
+        self.assertTrue(game._handle_hotbar(8))
+        self.assertEqual(game.input.build_item, ItemType.WALL)
+        self.assertEqual(game.player.selected_item, ItemType.WALL)
+
+        # Choosing an empty assignment must genuinely leave the engineer
+        # empty-handed instead of silently falling back to the equipped pistol.
+        game.player.hotbar_items[4] = None
+        self.assertFalse(game._handle_hotbar(4))
+        self.assertIsNone(game.player.selected_item)
+        self.assertIsNone(game.player.get_held_item())
 
 
 class DemolishTests(unittest.TestCase):

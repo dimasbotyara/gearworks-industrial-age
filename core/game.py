@@ -3,6 +3,7 @@ core/game.py — Главный игровой цикл, управление с
 Связывает все системы воедино.
 """
 import logging
+import math
 import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
@@ -13,6 +14,7 @@ from core.camera import Camera
 from core.input_manager import InputManager
 from core.sound_manager import SoundManager
 from entities.player import Player
+from entities.dropped_items import DroppedItemManager
 from entities.vehicles import VehicleManager, Car, Tank
 from world.grid import Grid
 from world.world_gen import WorldGenerator
@@ -154,6 +156,7 @@ class Game:
         self.research = None
         self.crafting = None
         self.vehicles = None
+        self.dropped_items = DroppedItemManager()
 
         # Ракетная шахта
         self.rocket_silo = None
@@ -603,8 +606,11 @@ class Game:
                     return False
 
         elif self.state == GameState.INVENTORY:
+            if self.input.is_action('drop_item'):
+                if not self._drop_cursor_item(self.player):
+                    self._drop_selected_item()
             if self.input.is_action('escape') or self.input.is_action('inventory'):
-                self.state = GameState.PLAYING
+                self._close_inventory()
             else:
                 self.inventory_ui.handle_input(self.input, self.player)
 
@@ -613,6 +619,47 @@ class Game:
                 self.state = GameState.PLAYING  # Песочница
 
         return True
+
+    def _spawn_world_drop(self, item_type, count, x=None, y=None):
+        """Place a stack in front of the player so it can be picked back up."""
+        if count <= 0 or not item_type or not self.player:
+            return 0
+        if self.dropped_items is None:
+            self.dropped_items = DroppedItemManager()
+        angle = getattr(self.player, 'angle', 0.0)
+        if x is None:
+            x = self.player.x + math.cos(angle) * 48
+        if y is None:
+            y = self.player.y + math.sin(angle) * 48
+        return self.dropped_items.drop(item_type, count, x, y)
+
+    def _drop_cursor_item(self, player=None) -> bool:
+        player = player or self.player
+        cursor = getattr(player, 'cursor_stack', None) if player else None
+        if cursor is None or cursor.is_empty():
+            return False
+        self._spawn_world_drop(cursor.item_type, cursor.count)
+        cursor.clear()
+        if self.sound:
+            self.sound.play('ui_click')
+        return True
+
+    def _drop_selected_item(self) -> bool:
+        """Drop one selected inventory item with Z outside the inventory UI."""
+        if not self.player:
+            return False
+        item_type = getattr(self.player, 'selected_item', None)
+        if not item_type or self.player.inventory.remove_item(item_type, 1) != 1:
+            return False
+        self._spawn_world_drop(item_type, 1)
+        if self.sound:
+            self.sound.play('ui_click')
+        return True
+
+    def _close_inventory(self):
+        """Closing with a stack on the cursor explicitly drops that stack."""
+        self._drop_cursor_item(self.player)
+        self.state = GameState.PLAYING
 
     def _handle_playing_input(self):
         """Обработка ввода в игровом режиме."""
@@ -640,26 +687,29 @@ class Game:
         if inp.is_action('inventory'):
             if not self.player.in_vehicle:
                 self.state = GameState.INVENTORY
+                return
 
         if inp.is_action('interact'):
             if self.player.in_vehicle:
                 self.player.exit_vehicle()
             else:
-                # Сначала проверяем транспорт рядом
                 vehicle = self.vehicles.get_vehicle_at(
                     self.player.x, self.player.y, 50
                 )
                 if vehicle:
                     self.player.enter_vehicle(vehicle)
                 else:
-                    # Потом проверяем здание под курсором
                     tx, ty = inp.mouse_tile
                     building = self.grid.get_building_at(tx, ty)
                     if building:
                         self.building_ui.open(building)
                     else:
-                        # Ничего нет рядом — открываем инвентарь
                         self.state = GameState.INVENTORY
+                        return
+
+        # Z drops one item from the selected quickbar stack in the world.
+        if inp.is_action('drop_item'):
+            self._drop_selected_item()
 
         # Чат (Enter в мультиплеере)
         if inp.is_action('enter'):
@@ -676,25 +726,37 @@ class Game:
             building = self.grid.get_building_at(tx, ty)
             if building and self.player.inventory.has_item(building.item_type):
                 inp.select_building(building.item_type)
+                self.player.selected_item = building.item_type
 
-        # Стрельба (пробел или ЛКМ без строительства)
-        if inp.is_action('shoot'):
-            self._handle_shooting()
-        elif inp.mouse_left and not inp.build_item and not inp.mouse_left_pressed:
-            # Зажатие ЛКМ = непрерывная стрельба (для автомата)
-            if self.player.weapon == ItemType.RIFLE:
-                self._handle_shooting()
-
-        # Горячие клавиши 1-9
+        # Клик по HUD quickbar выбирает тот же предмет, что и клавиши 1–9.
+        hotbar_clicked = self.hud.handle_input(inp)
         hotbar = inp.get_action('hotbar')
         if hotbar is not None:
             self._handle_hotbar(hotbar)
 
+        selected = self.player.selected_item
+        if inp.is_action('shoot') and (
+                self.player.in_vehicle or
+                selected in (ItemType.PISTOL, ItemType.RIFLE)):
+            self._handle_shooting()
+        elif inp.mouse_left and not inp.build_item and not hotbar_clicked:
+            if self.player.in_vehicle:
+                if inp.mouse_left_pressed:
+                    self._handle_shooting()
+            elif selected in (ItemType.PISTOL, ItemType.RIFLE):
+                # Pistols fire once per click; rifles keep firing while held.
+                if inp.mouse_left_pressed or selected == ItemType.RIFLE:
+                    self._handle_shooting()
+            elif selected in (ItemType.AXE, ItemType.PICKAXE):
+                self._handle_natural_mining(
+                    is_drag=not inp.mouse_left_pressed
+                )
+
         # ЛКМ — постройка (включая drag-to-build)
-        if inp.mouse_left and inp.build_item:
+        if inp.mouse_left and inp.build_item and not hotbar_clicked:
             is_drag = not inp.mouse_left_pressed
             self._handle_build(is_drag=is_drag)
-        else:
+        elif not inp.mouse_left or hotbar_clicked:
             self.last_built_tile = None
 
         # ПКМ в режиме строительства — отмена выбора здания
@@ -703,10 +765,14 @@ class Game:
             self.sound.play('ui_click')
             return
 
-        # ПКМ — снос (с добычей) / ручная добыча
+        # ПКМ — снос / добыча; ЛКМ с выбранным инструментом добывает природу.
         if inp.mouse_right:
             is_drag = not inp.mouse_right_pressed
             self._handle_right_click(is_drag=is_drag)
+        elif (inp.mouse_left and not inp.build_item and not hotbar_clicked and
+              selected in (ItemType.AXE, ItemType.PICKAXE)):
+            self._cancel_demolish()
+            self.last_demolished_tile = None
         else:
             if getattr(self, 'player', None) and getattr(self.player, 'mining_target', None):
                 self.player.stop_mining()
@@ -775,27 +841,45 @@ class Game:
                     )
 
     def _handle_hotbar(self, slot: int):
-        """Горячая панель."""
-        if slot < 3:
-            # Слоты 0-2: оружие
-            self.player.equip_weapon(slot)
+        """Select the assigned item from any of the nine quickbar slots."""
+        if not 0 <= slot < 9 or not self.player:
+            return False
+        items = getattr(self.player, 'hotbar_items', None)
+        if not isinstance(items, list):
+            from config import DEFAULT_HOTBAR_ITEMS
+            items = list(DEFAULT_HOTBAR_ITEMS)
+            self.player.hotbar_items = items
+        elif len(items) < 9:
+            items.extend([None] * (9 - len(items)))
+        item_type = items[slot]
+        self.player.selected_hotbar_slot = slot
+        self.player.clear_active_tool()
+        self.input.cancel_building()
+
+        if item_type is None:
+            self.player.selected_item = None
+            return False
+
+        if item_type == ItemType.AXE:
+            available = self.player.has_tool('axe')
+        elif item_type == ItemType.PICKAXE:
+            available = self.player.has_tool('pickaxe')
+        elif item_type in (ItemType.PISTOL, ItemType.RIFLE):
+            available = self.player.equip_weapon(item_type)
+        elif item_type in BUILDING_CLASSES:
+            available = self.player.inventory.has_item(item_type)
+            if available:
+                self.input.select_building(item_type)
         else:
-            # Слоты 3-8: быстрый выбор здания
-            hotbar_buildings = [
-                ItemType.CONVEYOR, ItemType.INSERTER,
-                ItemType.DRILL_BURNER, ItemType.FURNACE_STONE,
-                ItemType.PIPE, ItemType.POWER_POLE_SMALL,
-                ItemType.WALL, ItemType.TURRET_GUN,
-                ItemType.STORAGE,
-            ]
-            idx = slot - 3
-            if idx < len(hotbar_buildings):
-                item = hotbar_buildings[idx]
-                if self.input.build_item == item:
-                    # Повторное нажатие — отмена
-                    self.input.cancel_building()
-                elif self.player.inventory.has_item(item):
-                    self.input.select_building(item)
+            available = self.player.inventory.has_item(item_type)
+
+        if not available:
+            self.player.selected_item = None
+            self.sound.play('ui_error')
+            return False
+
+        self.player.selected_item = item_type
+        return True
 
     def _handle_build(self, is_drag=False):
         """Постройка здания. is_drag указывает, что это перетаскивание (чтобы не спамить ошибками)."""
@@ -883,17 +967,30 @@ class Game:
                 self.network_client.send_build(item_type, tx, ty, rotation)
 
     def _handle_right_click(self, is_drag=False):
-        """RMB: dismantle player buildings/colony cores or mine natural targets."""
+        """RMB: use the required equipped tool on buildings or natural targets."""
         tx, ty = self.input.mouse_tile
 
-        # Colony cores have priority over terrain and are intentionally not
-        # routed through buildings_map: they are hostile physical structures.
+        # Colony cores and their structures require the axe; player-built
+        # structures require the pickaxe. An unequipped tool cannot be
+        # silently conjured as a contextual animation.
         colony = self.grid.get_parasite_structure_at(tx, ty)
         building = self.grid.get_building_at(tx, ty)
         target = colony or building
         if target is not None:
+            kind = self._target_kind(target)
+            required_tool = ('axe' if kind in
+                             ('colony', 'colony_structure', 'larva')
+                             else 'pickaxe')
+            if not self.player.has_tool(required_tool):
+                self._cancel_demolish()
+                self.player.stop_mining()
+                self.player.clear_active_tool()
+                if not is_drag:
+                    self.sound.play('ui_error')
+                return
             if self.player.mining_target:
                 self.player.stop_mining()
+            self.player.set_active_tool(required_tool)
             # An authoritative multiplayer snapshot can arrive between the
             # local RMB press and the host registering it. Rejoin if that
             # optimistic local session was cleared; never leave a held worker
@@ -909,19 +1006,34 @@ class Game:
             return
 
         self._cancel_demolish()
+        self._handle_natural_mining(is_drag=is_drag)
 
-        # Trees and stumps are cut with an axe.
+    def _handle_natural_mining(self, is_drag=False):
+        """Chop a tree with the axe or mine an ore deposit with the pickaxe."""
+        tx, ty = self.input.mouse_tile
         wx, wy = self.input.mouse_world
-        tree = self.tree_manager.get_tree_at(wx, wy, 24)
+        tree = (self.tree_manager.get_tree_at(wx, wy, 24)
+                if self.tree_manager else None)
         if tree:
+            if not self.player.has_tool('axe'):
+                self.player.stop_mining()
+                self.player.clear_active_tool()
+                if not is_drag:
+                    self.sound.play('ui_error')
+                return
             self.player.set_active_tool('axe')
             if not is_drag or self.player.mining_target != tree:
                 self.player.start_mining(tree)
             return
 
-        # Ore is mined with a pickaxe.
         tile = self.grid.get_tile(tx, ty)
         if tile and tile.is_resource() and tile.resource_amount > 0:
+            if not self.player.has_tool('pickaxe'):
+                self.player.stop_mining()
+                self.player.clear_active_tool()
+                if not is_drag:
+                    self.sound.play('ui_error')
+                return
             self.player.set_active_tool('pickaxe')
             if not is_drag or self.player.mining_target != tile:
                 self.player.start_mining(tile)
@@ -1095,7 +1207,11 @@ class Game:
         session = self.demolition.get(key)
         if session is not None:
             target = session.target
+            required_tool = ('axe' if session.kind in
+                             ('colony', 'colony_structure', 'larva')
+                             else 'pickaxe')
             if (not self.input.mouse_right or
+                    not self.player.has_tool(required_tool) or
                     not self._is_valid_demolition_session(session) or
                     not self._in_demolition_range(target)):
                 self._cancel_demolish()
@@ -1267,6 +1383,7 @@ class Game:
             try:
                 self.multiplayer_inventories = {}
                 self.grid = Grid(self.settings)
+                self.dropped_items = DroppedItemManager()
                 gen = WorldGenerator()
 
                 def progress_cb(p, msg):
@@ -1348,6 +1465,7 @@ class Game:
 
         self.multiplayer_inventories = {}
         self.grid = Grid(self.settings)
+        self.dropped_items = DroppedItemManager()
         gen = WorldGenerator(seed=seed)
         self.world_meta = gen.generate(self.grid)
 
@@ -1503,6 +1621,8 @@ class Game:
         self.player.update(
             dt, self.input.keys, self.input.mouse_world, self.grid
         )
+        if self.dropped_items:
+            self.dropped_items.update(dt, self.player)
 
         # Медленный снос зданий (добыча зданий)
         self._update_demolish(dt)

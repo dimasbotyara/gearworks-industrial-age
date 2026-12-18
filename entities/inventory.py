@@ -5,6 +5,12 @@ entities/inventory.py — Универсальный инвентарь.
 from config import ItemType
 
 
+def max_stack_for(item_type: str) -> int:
+    # Keep the existing universal stack rule for save compatibility. Equipment
+    # transfers consume one item at a time from a stack.
+    return 100
+
+
 class ItemStack:
     """
     Стопка предметов: тип + количество.
@@ -12,10 +18,12 @@ class ItemStack:
     __slots__ = ('item_type', 'count', 'max_stack')
 
     def __init__(self, item_type: str = None, count: int = 0,
-                 max_stack: int = 100):
+                 max_stack: int = None):
         self.item_type = item_type
         self.count = count
-        self.max_stack = max_stack
+        self.max_stack = (max_stack if max_stack is not None
+                          else max_stack_for(item_type) if item_type
+                          else 100)
 
     def is_empty(self) -> bool:
         return self.item_type is None or self.count <= 0
@@ -38,6 +46,8 @@ class ItemStack:
         if self.is_empty():
             self.item_type = item_type
             self.count = 0
+            self.max_stack = max_stack_for(item_type)
+            can = min(amount, self.max_stack)
         self.count += can
         return can
 
@@ -56,6 +66,7 @@ class ItemStack:
     def clear(self):
         self.item_type = None
         self.count = 0
+        self.max_stack = 100
 
     def to_dict(self) -> dict:
         if self.is_empty():
@@ -66,7 +77,8 @@ class ItemStack:
     def from_dict(cls, data) -> 'ItemStack':
         if data is None:
             return cls()
-        return cls(data.get('type'), data.get('count', 0))
+        item_type = data.get('type')
+        return cls(item_type, data.get('count', 0), max_stack_for(item_type))
 
     def __repr__(self):
         if self.is_empty():
