@@ -167,7 +167,8 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertTrue(manager.destroy_colony(colony))
         self.assertTrue(parasite.orphaned)
         manager._update_ai_targets(player)
-        self.assertIs(parasite.target, player)
+        self.assertIsNone(parasite.target,
+                          'orphaned units wait through their five-second transition')
 
         first_multiplier = parasite._update_orphan_status(2.5)
         self.assertAlmostEqual(first_multiplier, .83, places=2)
@@ -180,6 +181,9 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertEqual(parasite.color, (124, 128, 130))
         self.assertEqual(parasite.health, before_final_phase,
                          'decay begins after the five-second warning phase')
+        manager._update_ai_targets(player)
+        self.assertIs(parasite.target, player,
+                      'the disarmed orphan starts following only after the transition')
 
         hits = []
         target = SimpleNamespace(
@@ -193,20 +197,83 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertEqual(hits, [], 'an orphan must not attack after the transition')
         self.assertLess(parasite.health, health_before_decay)
 
-    def test_stuck_chaser_uses_a_detour_around_blocked_terrain(self):
+    def test_stuck_chaser_uses_a_path_around_a_long_water_barrier(self):
         grid = Grid(dict(DEFAULT_SETTINGS))
-        grid.set_tile_type(11, 10, TileType.WATER)
+        # A one-tile-wide lake wall is much taller than the old fixed sidestep
+        # distance. Its ends are open, so a proper route exists around it.
+        for ty in range(5, 17):
+            grid.set_tile_type(12, ty, TileType.WATER)
         parasite = Parasite(10 * 32 + 16, 10 * 32 + 16)
-        parasite.set_target_pos(12 * 32 + 16, 10 * 32 + 16)
+        parasite.set_target_pos(15 * 32 + 16, 10 * 32 + 16)
+        start_x = parasite.x
         start_y = parasite.y
 
-        for _ in range(500):
-            parasite.update(.016, grid)
+        max_detour = 0.0
+        for _ in range(1800):
+            parasite.update(1 / 60, grid)
+            max_detour = max(max_detour, abs(parasite.y - start_y))
 
-        self.assertGreater(abs(parasite.y - start_y), 20,
-                           'a blocked unit should sidestep instead of idling in a crowd')
+        self.assertGreater(parasite.x, 12 * 32,
+                           'a chaser must route around the lake instead of camping at its shore')
+        self.assertGreater(max_detour, 100,
+                           'the route should move around the end of the obstacle')
+        self.assertGreater(parasite.x, start_x)
         self.assertLess((parasite.target_x - parasite.x) ** 2 +
                         (parasite.target_y - parasite.y) ** 2, 64 ** 2)
+
+    def test_orphaned_colony_guards_keep_goals_then_follow_in_separate_slots(self):
+        grid, manager = self.make_manager()
+        manager.create_colonies_from_data([{'tx': 120, 'ty': 120, 'seed': 5678}])
+        doomed = manager.colonies[0]
+        surviving = next(colony for colony in manager.colonies
+                         if colony.colony_id != doomed.colony_id)
+        doomed_guards = [p for p in manager.parasites
+                         if p.colony_id == doomed.colony_id]
+        surviving_guards = [p for p in manager.parasites
+                            if p.colony_id == surviving.colony_id]
+        for index, parasite in enumerate(doomed_guards):
+            parasite.set_target_pos(parasite.x + 192 + index * 24,
+                                    parasite.y + 64)
+        transition_targets = [(p.target_x, p.target_y) for p in doomed_guards]
+        transition_positions = [(p.x, p.y) for p in doomed_guards]
+        player = SimpleNamespace(x=900.0, y=900.0, alive=True, radius=10)
+
+        self.assertTrue(manager.destroy_colony(doomed))
+        manager._update_ai_targets(player)
+        self.assertTrue(all(p.orphaned for p in doomed_guards))
+        self.assertTrue(all(p.target is None for p in doomed_guards),
+                        'position orders should not be replaced by the player yet')
+        self.assertEqual([(p.target_x, p.target_y) for p in doomed_guards],
+                         transition_targets,
+                         'orphans keep their distinct transition goals')
+        self.assertTrue(all(not p.orphaned and p.target is not player
+                            for p in surviving_guards),
+                        'destroying one core must not redirect another colony')
+
+        for _ in range(301):
+            for parasite in doomed_guards:
+                parasite.update(1 / 60, grid)
+        self.assertTrue(any((p.x - x) ** 2 + (p.y - y) ** 2 > 1.0
+                            for p, (x, y) in zip(doomed_guards, transition_positions)),
+                        'orphaned units keep moving toward their old orders while slowing')
+        manager._update_ai_targets(player)
+        self.assertTrue(all(p.target is player for p in doomed_guards))
+        for parasite in doomed_guards:
+            parasite.update(.01, grid)
+        follow_points = {(round(p.target_x, 2), round(p.target_y, 2))
+                         for p in doomed_guards}
+        self.assertEqual(len(follow_points), len(doomed_guards),
+                         'orphan follow slots should not all share the player position')
+        self.assertTrue(all(point != (player.x, player.y) for point in follow_points))
+
+    def test_pollution_without_a_live_source_does_not_pull_every_colony_to_a_chunk_center(self):
+        grid, manager = self.make_manager()
+        grid.add_pollution(80, 80, 100.0)
+        parasites = list(manager.parasites)
+        manager._update_ai_targets(None)
+        self.assertTrue(all(p.target is None and p.target_x == 0 and p.target_y == 0
+                            for p in parasites),
+                        'stale pollution must not create a shared arbitrary movement goal')
 
     def test_spore_spire_unlocks_and_buffs_its_colony(self):
         grid, manager = self.make_manager()
