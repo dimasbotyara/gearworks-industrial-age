@@ -16,7 +16,7 @@ import uuid
 import pygame
 
 from config import (
-    Colors, TILE_SIZE, WORLD_SIZE_TILES,
+    Colors, TILE_SIZE, WORLD_SIZE_TILES, FPS_TARGET,
     PARASITE_STATS, PARASITE_MAX_PER_COLONY,
     COLONY_LEVELS, COLONY_GROWTH_BASE, COLONY_GROWTH_FROM_POLLUTION,
     COLONY_TERRITORY_GROW_INTERVAL,
@@ -46,18 +46,21 @@ _LEGACY_SPECIES = {
 _ORPHAN_TRANSITION_SECONDS = 5.0
 _ORPHAN_GRAY = (124, 128, 130)
 _ORPHAN_FINAL_SPEED = 0.27
-_ORPHAN_SELF_DAMAGE_PER_SECOND = 0.08
+_ORPHAN_SELF_DAMAGE_PER_TICK = 2.0
+_ORPHAN_SELF_DAMAGE_VARIATION = 0.2
+_ORPHAN_SELF_DAMAGE_TICK_SECONDS = 1.0 / FPS_TARGET
+_OUTSIDE_BIOMASS_SPEED_MULTIPLIER = 0.90
 _LARVA_HATCH_SECONDS = {
     "sporeling": 3.0,
     "stalker": 4.2,
     "mauler": 5.6,
     "guardian": 7.0,
 }
-_LARVA_HEALTH_FACTOR = 0.70
+_LARVA_HEALTH_FACTOR = 0.45
 _BROOD_SPAWN_INTERVAL = {1: 12.0, 2: 10.0, 3: 8.0, 4: 7.0}
 _STRUCTURE_STATS = {
-    "brood_sac": {"hp": 90.0, "mine_time": 4.0},
-    "spore_spire": {"hp": 125.0, "mine_time": 5.0},
+    "brood_sac": {"hp": 150.0, "mine_time": 4.0},
+    "spore_spire": {"hp": 200.0, "mine_time": 5.0},
 }
 _SPIRE_SPEED_BONUS = 1.12
 _SPIRE_DAMAGE_BONUS = 1.10
@@ -157,7 +160,12 @@ class Parasite:
         self._stuck_time = 0.0
 
     def _update_orphan_status(self, dt: float) -> float:
-        """Return the current movement multiplier and update the visible fade."""
+        """Return the orphan speed multiplier and update its fade/decay.
+
+        Orphan damage is applied in fixed 60 Hz simulation ticks, not as a
+        percentage of max health. Elapsed-time tick accounting preserves the
+        same decay rate through variable frame times and hitches.
+        """
         if not self.orphaned:
             self.color = self.base_color
             self.no_attack = False
@@ -174,16 +182,25 @@ class Parasite:
         if not self.no_attack:
             return 1.0 - 0.34 * blend
 
-        # Once the core has been gone for five seconds the stragglers lose
-        # their fighting instinct, slow to a crawl, and gradually perish.
-        late_damage_time = max(
-            0.0, self.orphan_elapsed - max(previous_elapsed, _ORPHAN_TRANSITION_SECONDS)
+        # A fixed amount per decay tick means robust species survive longer;
+        # the previous percent-of-max-health drain killed all species together.
+        previous_decay = max(0.0, previous_elapsed - _ORPHAN_TRANSITION_SECONDS)
+        current_decay = max(0.0, self.orphan_elapsed - _ORPHAN_TRANSITION_SECONDS)
+        previous_ticks = math.floor(
+            (previous_decay + 1e-9) / _ORPHAN_SELF_DAMAGE_TICK_SECONDS
         )
-        self.health = max(
-            0.0, self.health - self.max_health * _ORPHAN_SELF_DAMAGE_PER_SECOND * late_damage_time
+        current_ticks = math.floor(
+            (current_decay + 1e-9) / _ORPHAN_SELF_DAMAGE_TICK_SECONDS
         )
-        if self.health <= 0.0:
-            self.alive = False
+        for _ in range(max(0, current_ticks - previous_ticks)):
+            damage = random.uniform(
+                _ORPHAN_SELF_DAMAGE_PER_TICK - _ORPHAN_SELF_DAMAGE_VARIATION,
+                _ORPHAN_SELF_DAMAGE_PER_TICK + _ORPHAN_SELF_DAMAGE_VARIATION,
+            )
+            self.health = max(0.0, self.health - damage)
+            if self.health <= 0.0:
+                self.alive = False
+                break
         return _ORPHAN_FINAL_SPEED
 
     def update(self, dt: float, grid=None):
@@ -240,6 +257,10 @@ class Parasite:
             return
 
         movement_speed = self.speed * orphan_speed * self.colony_speed_multiplier
+        if grid is not None:
+            current_tile = (int(self.x // TILE_SIZE), int(self.y // TILE_SIZE))
+            if grid.get_biomass_at(*current_tile) <= 0.001:
+                movement_speed *= _OUTSIDE_BIOMASS_SPEED_MULTIPLIER
         waypoint = None
         if grid is not None and self.path:
             if (self._path_goal is not None and
@@ -705,7 +726,10 @@ class ParasiteColony:
 
     @property
     def hit_radius(self) -> float:
-        return self.radius * 0.82
+        # The core artwork spans about three visual radii across. Bullets use
+        # a circle, so half that width gives a compact proxy for the rendered
+        # texture instead of the old undersized 0.82-radius hit target.
+        return self.radius * 1.5
 
     @property
     def manual_mine_time(self) -> float:
@@ -882,12 +906,14 @@ class ParasiteColony:
         # Tiny distant colonies need only a clear silhouette. This also skips
         # several temporary surfaces and decorative draw calls per core.
         if outer <= 12:
+            width = outer * 3
+            left = isx - width // 2
+            top = isy - max(5, outer // 2)
             pygame.draw.ellipse(surface, Colors.COLONY_FLESH_DARK,
-                                (isx - outer, isy - max(5, outer // 2),
-                                 outer * 2, max(10, outer)))
+                                (left, top, width, max(10, outer)))
             pygame.draw.ellipse(surface, Colors.COLONY_FLESH,
-                                (isx - outer + 2, isy - max(4, outer // 2) + 2,
-                                 max(1, outer * 2 - 4), max(6, outer - 4)))
+                                (left + 2, top + 2,
+                                 max(1, width - 4), max(6, outer - 4)))
             pygame.draw.circle(surface, Colors.COLONY_FLESH_LIGHT,
                                (isx, isy), max(2, outer // 3))
             return
@@ -897,7 +923,8 @@ class ParasiteColony:
         # Low, uneven organic base: it follows the actual core scale and is
         # built from ridges/lobes instead of a single coloured circle.
         pygame.draw.ellipse(surface, (42, 12, 34),
-                            (isx - outer * 2, isy, outer * 3, outer))
+                            (isx - outer * 3 // 2, isy,
+                             outer * 3, outer))
         points = []
         lobes = 9 + self.level * 2
         for index in range(lobes):
@@ -991,9 +1018,19 @@ class ParasiteColonyStructure:
         self.colony_id = str(colony_id)
         self.entity_id = str(data.get("id", f"{self.colony_id}:{kind}"))
         self.alive = bool(data.get("alive", True))
-        self.max_health = max(1.0, float(data.get("max_health", stats["hp"])))
-        self.health = max(0.0, min(self.max_health,
-                                   float(data.get("health", self.max_health))))
+        stored_max_health = max(1.0, float(data.get("max_health", stats["hp"])))
+        stored_health = max(0.0, min(
+            stored_max_health, float(data.get("health", stored_max_health))
+        ))
+        if stored_max_health < stats["hp"]:
+            # Bring old saves up to the new support-building balance while
+            # preserving how damaged the structure was proportionally.
+            health_fraction = stored_health / stored_max_health
+            self.max_health = float(stats["hp"])
+            self.health = self.max_health * health_fraction
+        else:
+            self.max_health = stored_max_health
+            self.health = stored_health
         self.manual_mine_time = float(stats["mine_time"])
         self.hit_radius = TILE_SIZE * .46
         self.radius = TILE_SIZE * .38
@@ -1140,9 +1177,19 @@ class ParasiteLarva:
         self.hatch_elapsed = max(0.0, min(self.hatch_duration,
                                           float(data.get("hatch_elapsed", 0.0))))
         default_health = max(5.0, PARASITE_STATS[species]["hp"] * _LARVA_HEALTH_FACTOR)
-        self.max_health = max(1.0, float(data.get("max_health", default_health)))
-        self.health = max(0.0, min(self.max_health,
-                                   float(data.get("health", self.max_health))))
+        stored_max_health = max(1.0, float(data.get("max_health", default_health)))
+        stored_health = max(0.0, min(
+            stored_max_health, float(data.get("health", stored_max_health))
+        ))
+        if stored_max_health > default_health:
+            # Existing incubating eggs inherit the reduced larval health too,
+            # without turning already-damaged eggs into fresh ones.
+            health_fraction = stored_health / stored_max_health
+            self.max_health = default_health
+            self.health = self.max_health * health_fraction
+        else:
+            self.max_health = stored_max_health
+            self.health = stored_health
         self.manual_mine_time = max(1.0, self.max_health / 12.0)
         self.alive = bool(data.get("alive", True)) and self.health > 0.0
         self.orphaned = bool(data.get("orphaned", False))
@@ -1478,9 +1525,18 @@ class ParasiteManager:
                 )
                 structure.activate(self.grid)
             else:
-                structure.health = max(0.0, min(
-                    structure.max_health, float(data.get('health', structure.health))
+                incoming_max = max(1.0, float(
+                    data.get('max_health', structure.max_health)
                 ))
+                incoming_health = max(0.0, min(
+                    incoming_max, float(data.get('health', structure.health))
+                ))
+                if incoming_max < structure.max_health:
+                    health_fraction = incoming_health / incoming_max
+                    structure.health = structure.max_health * health_fraction
+                else:
+                    structure.max_health = incoming_max
+                    structure.health = incoming_health
                 structure.spawn_timer = max(0.0, float(
                     data.get('spawn_timer', structure.spawn_timer)
                 ))
@@ -1710,12 +1766,15 @@ class ParasiteManager:
         return mobile + incubating
 
     def _find_larva_site(self, brood: ParasiteColonyStructure):
+        # Eggs appear in the immediately adjacent ring around their own brood
+        # sac. If every neighbouring cell is blocked, wait rather than placing
+        # the larva somewhere visually disconnected from its producer.
         candidates = []
-        for radius in (1, 2):
-            for dy in range(-radius, radius + 1):
-                for dx in range(-radius, radius + 1):
-                    if max(abs(dx), abs(dy)) == radius:
-                        candidates.append((dx, dy))
+        radius = 1
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                if max(abs(dx), abs(dy)) == radius:
+                    candidates.append((dx, dy))
         random.shuffle(candidates)
         for dx, dy in candidates:
             tx, ty = brood.tx + dx, brood.ty + dy
@@ -1880,16 +1939,24 @@ class ParasiteManager:
         self._destroyed_colony_ids.add(colony.colony_id)
         self.grid.unregister_parasite_structure(colony)
         cells = sorted(
-            colony.territory,
+            (cell for cell in colony.territory
+             if self.grid.get_biomass_at(*cell) > 0.001),
             key=lambda cell: math.hypot(cell[0] - colony.tx, cell[1] - colony.ty),
             reverse=True,
         )
         if cells:
+            originals = {
+                f"{tx},{ty}": self.grid.get_biomass_at(tx, ty)
+                for tx, ty in cells
+            }
             self._reclaiming.append({
                 "pending": cells,
                 "cursor": 0,
                 "active": {},
+                "originals": originals,
+                "elapsed": 0.0,
                 "timer": 0.0,
+                "schedule_version": 1,
             })
         self.nests.remove(colony)
 
@@ -1934,47 +2001,72 @@ class ParasiteManager:
     def _update_reclamation(self, dt: float):
         if not self._reclaiming:
             return
+        dt = max(0.0, float(dt))
         finished = []
+        interval = max(0.01, float(COLONY_BIOMASS_RECLAIM_INTERVAL))
+        duration = max(interval, float(COLONY_BIOMASS_RECLAIM_FADE_SECONDS))
+
         for record in self._reclaiming:
-            record["timer"] = float(record.get("timer", 0.0)) + dt
-            if record["timer"] < COLONY_BIOMASS_RECLAIM_INTERVAL:
+            pending = record.get("pending", [])
+            if not pending:
+                finished.append(record)
+                continue
+
+            originals = record.setdefault("originals", {})
+            if len(originals) < len(pending):
+                for tx, ty in pending:
+                    key = f"{tx},{ty}"
+                    if key not in originals:
+                        originals[key] = self.grid.get_biomass_at(tx, ty)
+
+            # Spend the 36-second recovery window on one cell at a time. Large
+            # territories naturally advance to the next cell more often; small
+            # ones linger longer per cell, but every patch finishes together.
+            cell_duration = duration / len(pending)
+            step_interval = min(interval, cell_duration)
+            elapsed_before = max(0.0, float(record.get("elapsed", 0.0)))
+            record["timer"] = max(0.0, float(record.get("timer", 0.0))) + dt
+            if (record["timer"] + 1e-9 < step_interval and
+                    elapsed_before + record["timer"] + 1e-9 < duration):
                 continue
             step_dt = record["timer"]
             record["timer"] = 0.0
-            pending = record.get("pending", [])
-            cursor = int(record.get("cursor", 0))
-            active = record.setdefault("active", {})
+            elapsed = min(duration, elapsed_before + step_dt)
+            position = elapsed / duration * len(pending)
+            completed = min(len(pending), math.floor(position + 1e-9))
+            cursor = max(0, min(len(pending), int(record.get("cursor", 0))))
+            completed = max(cursor, completed)
+            if completed >= len(pending):
+                # Snap the final float-accumulated frame to the exact endpoint
+                # so the task is removed at 36 seconds rather than one tick late.
+                completed = len(pending)
+                elapsed = duration
+                position = float(len(pending))
 
-            # Older saves may contain a queued one-cell-at-a-time reclaim.
-            # Start the remaining cells together so the whole patch recovers
-            # in tens of seconds rather than taking many minutes.
-            for tx, ty in pending[cursor:]:
-                active[f"{tx},{ty}"] = self.grid.get_biomass_at(tx, ty)
-            record["cursor"] = len(pending)
-
-            originals = record.setdefault("originals", {})
-            for key, amount in active.items():
-                originals.setdefault(key, float(amount))
-            elapsed = float(record.get("elapsed", 0.0)) + step_dt
+            # Clear cells whose individual fade window has elapsed, then fade
+            # only the current cell. Neighboring cells remain pink until their
+            # own turn rather than all fading in parallel.
+            for index in range(cursor, completed):
+                tx, ty = pending[index]
+                self.grid.set_biomass(tx, ty, 0.0)
+            record["cursor"] = completed
             record["elapsed"] = elapsed
-            remaining = max(0.0, 1.0 - elapsed / COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
-            for key in list(active):
-                try:
-                    tx_text, ty_text = key.split(",", 1)
-                    tx, ty = int(tx_text), int(ty_text)
-                except (AttributeError, ValueError):
-                    active.pop(key, None)
-                    originals.pop(key, None)
-                    continue
-                new_amount = float(originals.get(key, active[key])) * remaining
+            active = record.setdefault("active", {})
+            active.clear()
+
+            if completed < len(pending) and elapsed < duration:
+                fraction = max(0.0, min(1.0, position - completed))
+                tx, ty = pending[completed]
+                key = f"{tx},{ty}"
+                new_amount = float(originals.get(key, 0.0)) * (1.0 - fraction)
                 self.grid.set_biomass(tx, ty, new_amount)
-                if new_amount <= 0.001:
-                    active.pop(key, None)
-                    originals.pop(key, None)
-                else:
-                    active[key] = new_amount
-            if record["cursor"] >= len(pending) and not active:
-                finished.append(record)
+                active[key] = new_amount
+            else:
+                for tx, ty in pending[completed:]:
+                    self.grid.set_biomass(tx, ty, 0.0)
+                if elapsed >= duration:
+                    finished.append(record)
+
         for record in finished:
             self._reclaiming.remove(record)
 
@@ -2018,6 +2110,7 @@ class ParasiteManager:
     @staticmethod
     def _serialize_reclaim(record: dict) -> dict:
         return {
+            "schedule_version": 1,
             "pending": [[tx, ty] for tx, ty in record.get("pending", [])],
             "cursor": int(record.get("cursor", 0)),
             "active": {str(key): round(float(value), 4)
@@ -2077,22 +2170,62 @@ class ParasiteManager:
                 (int(cell[0]), int(cell[1])) for cell in raw.get("pending", [])
                 if isinstance(cell, (list, tuple)) and len(cell) == 2
             ]
-            active = {}
-            for key, amount in raw.get("active", {}).items():
-                if isinstance(key, str):
-                    active[key] = max(0.0, float(amount))
-            originals = {}
-            for key, amount in raw.get("originals", {}).items():
-                if isinstance(key, str):
-                    originals[key] = max(0.0, float(amount))
-            self._reclaiming.append({
-                "pending": pending,
-                "cursor": max(0, min(len(pending), int(raw.get("cursor", 0)))),
-                "active": active,
-                "originals": originals,
-                "elapsed": max(0.0, float(raw.get("elapsed", 0.0))),
-                "timer": max(0.0, float(raw.get("timer", 0.0))),
-            })
+            raw_active = raw.get("active", {})
+            raw_active = raw_active if isinstance(raw_active, dict) else {}
+            raw_originals = raw.get("originals", {})
+            raw_originals = raw_originals if isinstance(raw_originals, dict) else {}
+            schedule_version = int(raw.get("schedule_version", 0))
+
+            if schedule_version < 1:
+                # Older saves faded every active cell in parallel. Restart only
+                # the still-pink cells on the new sequential 36-second schedule.
+                for key in raw_active:
+                    if not isinstance(key, str):
+                        continue
+                    try:
+                        tx_text, ty_text = key.split(",", 1)
+                        cell = (int(tx_text), int(ty_text))
+                    except ValueError:
+                        continue
+                    if cell not in pending:
+                        pending.append(cell)
+                pending = [cell for cell in pending
+                           if self.grid.get_biomass_at(*cell) > 0.001]
+                originals = {
+                    f"{tx},{ty}": self.grid.get_biomass_at(tx, ty)
+                    for tx, ty in pending
+                }
+                active = {}
+                cursor = elapsed = timer = 0.0
+            else:
+                originals = {
+                    str(key): max(0.0, float(amount))
+                    for key, amount in raw_originals.items()
+                    if isinstance(key, str)
+                }
+                for tx, ty in pending:
+                    originals.setdefault(
+                        f"{tx},{ty}", self.grid.get_biomass_at(tx, ty)
+                    )
+                active = {
+                    str(key): max(0.0, float(amount))
+                    for key, amount in raw_active.items()
+                    if isinstance(key, str)
+                }
+                cursor = max(0, min(len(pending), int(raw.get("cursor", 0))))
+                elapsed = max(0.0, float(raw.get("elapsed", 0.0)))
+                timer = max(0.0, float(raw.get("timer", 0.0)))
+
+            if pending:
+                self._reclaiming.append({
+                    "pending": pending,
+                    "cursor": int(cursor),
+                    "active": active,
+                    "originals": originals,
+                    "elapsed": elapsed,
+                    "timer": timer,
+                    "schedule_version": 1,
+                })
 
 
 # Historical imports continue to work while all visible terminology uses the

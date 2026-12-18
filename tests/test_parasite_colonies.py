@@ -12,14 +12,15 @@ from unittest.mock import patch
 import pygame
 
 from config import (
-    DEFAULT_SETTINGS, COLONY_LEVELS, PARASITE_STATS, TileType,
-    COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
-    ItemType,
+    DEFAULT_SETTINGS, COLONY_LEVELS, PARASITE_STATS, TileType, FPS_TARGET,
+    COLONY_BIOMASS_RECLAIM_FADE_SECONDS, ItemType,
 )
 from systems.biters import (
-    Biter, Parasite, ParasiteManager, ParasiteLarva,
+    Biter, Parasite, ParasiteManager, ParasiteColony, ParasiteLarva,
+    ParasiteColonyStructure,
     _BROOD_SPAWN_INTERVAL, _LARVA_HATCH_SECONDS,
 )
+from entities.player import Player
 from renderer.entity_renderer import EntityRenderer
 from world.grid import Grid
 from world.pollution import PollutionSystem
@@ -105,6 +106,58 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertGreater(grid.get_biomass_at(biomass_tx, biomass_ty), 0)
         self.assertTrue(grid.is_passable(biomass_tx, biomass_ty))
 
+    def test_core_hit_radius_matches_its_rendered_footprint(self):
+        center = (256, 256)
+        for level in range(1, 5):
+            colony = ParasiteColony(40, 40, {'level': level, 'seed': 1234})
+            for zoom in (1.0, 0.25):
+                surface = pygame.Surface((512, 512), pygame.SRCALPHA)
+                camera = SimpleNamespace(
+                    zoom=zoom,
+                    world_to_screen=lambda x, y, colony=colony: (
+                        center[0] + x - colony.x, center[1] + y - colony.y,
+                    ),
+                )
+                colony.render(surface, camera)
+                visible = surface.get_bounding_rect()
+                rendered_half_width = max(
+                    center[0] - visible.left, visible.right - center[0]
+                )
+                self.assertAlmostEqual(
+                    colony.hit_radius * zoom, rendered_half_width, delta=5.0,
+                    msg=f'level {level} at zoom {zoom} should scale with the visible core',
+                )
+
+    def test_axe_cutting_edge_runs_sideways_across_the_handle(self):
+        axe = Player(0, 0)._build_tool_base(20, 'axe')
+        bright_edge = [
+            (x, y)
+            for y in range(axe.get_height())
+            for x in range(axe.get_width())
+            if axe.get_at((x, y))[:3] == (246, 249, 247)
+        ]
+        self.assertTrue(bright_edge, 'the blade should retain a bright sharpened edge')
+        span_x = max(x for x, _ in bright_edge) - min(x for x, _ in bright_edge)
+        span_y = max(y for _, y in bright_edge) - min(y for _, y in bright_edge)
+        self.assertGreater(span_y, span_x * 5,
+                           'the sharp edge must be perpendicular to the +X haft')
+
+    def test_parasites_move_ten_percent_slower_outside_pink_biomass(self):
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        pink = Parasite(3 * 32 + 16, 3 * 32 + 16)
+        plain = Parasite(6 * 32 + 16, 3 * 32 + 16)
+        grid.set_biomass(3, 3, 0.8)
+        pink_start, plain_start = pink.x, plain.x
+        pink.set_target_pos(pink.x + 400, pink.y)
+        plain.set_target_pos(plain.x + 400, plain.y)
+
+        pink.update(0.25, grid)
+        plain.update(0.25, grid)
+        pink_distance = pink.x - pink_start
+        plain_distance = plain.x - plain_start
+        self.assertGreater(pink_distance, 0)
+        self.assertAlmostEqual(plain_distance / pink_distance, 0.90, places=6)
+
     def test_brood_sac_spawns_species_specific_larvae_before_mobile_units(self):
         grid, manager = self.make_manager()
         colony = manager.colonies[0]
@@ -119,6 +172,10 @@ class ParasiteColonyTests(unittest.TestCase):
                          'a fresh birth must incubate before it can move')
         self.assertEqual(len(manager.larvae), 1)
         larva = manager.larvae[0]
+        self.assertEqual(
+            max(abs(larva.tx - brood.tx), abs(larva.ty - brood.ty)), 1,
+            'new larvae must stay in the ring immediately beside their brood sac',
+        )
         self.assertEqual(larva.species, 'sporeling')
         self.assertEqual(larva.hatch_duration, _LARVA_HATCH_SECONDS['sporeling'])
         self.assertLess(larva.max_health, PARASITE_STATS['sporeling']['hp'])
@@ -155,6 +212,82 @@ class ParasiteColonyTests(unittest.TestCase):
             surviving_sporeling.take_damage(1, source=shot)
         self.assertTrue(surviving_sporeling.alive)
         self.assertEqual(surviving_sporeling.health, 9)
+
+    def test_orphan_decay_uses_small_fixed_randomized_damage_ticks(self):
+        scout = Parasite(0, 0, 'sporeling')
+        guardian = Parasite(0, 0, 'guardian')
+        for parasite in (scout, guardian):
+            parasite.orphaned = True
+            parasite.orphan_elapsed = 5.0
+
+        game_tick = 1.0 / FPS_TARGET
+        with patch('systems.biters.random.uniform', side_effect=(1.9, 2.1)):
+            scout._update_orphan_status(game_tick)
+            guardian._update_orphan_status(game_tick)
+
+        self.assertAlmostEqual(scout.max_health - scout.health, 1.9)
+        self.assertAlmostEqual(guardian.max_health - guardian.health, 2.1)
+        self.assertLess(guardian.max_health - guardian.health, 3.0,
+                        'damage must not scale with a creature\'s max health')
+
+        hitch = Parasite(0, 0, 'guardian')
+        hitch.orphaned = True
+        hitch.orphan_elapsed = 5.0
+        with patch('systems.biters.random.uniform', side_effect=(1.8, 2.0, 2.2)):
+            hitch._update_orphan_status(3 * game_tick)
+        self.assertAlmostEqual(hitch.max_health - hitch.health, 6.0,
+                               'elapsed ticks during a frame hitch still apply individually')
+
+        # Equal fixed ticks let the heavier species outlast the small scouts,
+        # rather than every orphan dying after the same percentage drain.
+        tick = 0
+        while scout.alive:
+            tick += 1
+            with patch('systems.biters.random.uniform', return_value=2.0):
+                scout._update_orphan_status(game_tick)
+        self.assertTrue(tick > 0)
+        self.assertTrue(guardian.alive)
+        self.assertGreater(guardian.health, 0)
+
+    def test_larvae_and_support_buildings_use_rebalanced_health_without_changing_core(self):
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        manager = ParasiteManager(grid, PollutionSystem(grid))
+        manager.create_colonies_from_data([
+            {'tx': 80, 'ty': 80, 'seed': 1234},
+            {'tx': 120, 'ty': 120, 'seed': 5678, 'level': 2},
+        ])
+        level_one = next(colony for colony in manager.colonies if colony.level == 1)
+        level_two = next(colony for colony in manager.colonies if colony.level == 2)
+        self.assertEqual(level_one.max_health, 260.0,
+                         'the main core health remains on its existing balance')
+        self.assertEqual(level_two.max_health, 430.0)
+
+        brood = next(structure for structure in manager.structures
+                     if structure.colony_id == level_two.colony_id
+                     and structure.kind == 'brood_sac')
+        spire = next(structure for structure in manager.structures
+                     if structure.colony_id == level_two.colony_id
+                     and structure.kind == 'spore_spire')
+        self.assertEqual(brood.max_health, 150.0)
+        self.assertEqual(spire.max_health, 200.0)
+        upgraded_brood = ParasiteColonyStructure(
+            0, 0, 'brood_sac', 'legacy', {'health': 45, 'max_health': 90},
+        )
+        self.assertEqual(upgraded_brood.max_health, 150.0)
+        self.assertAlmostEqual(upgraded_brood.health, 75.0)
+
+        for species, stats in PARASITE_STATS.items():
+            larva = ParasiteLarva(0, 0, species, level_two.colony_id)
+            self.assertAlmostEqual(
+                larva.max_health, max(5.0, stats['hp'] * 0.45)
+            )
+            self.assertLess(larva.max_health, stats['hp'] * 0.70)
+        legacy_larva = ParasiteLarva(
+            0, 0, 'mauler', level_two.colony_id,
+            {'health': 29.75, 'max_health': 59.5},
+        )
+        self.assertAlmostEqual(legacy_larva.max_health, 38.25)
+        self.assertAlmostEqual(legacy_larva.health, 19.125)
 
     def test_destroyed_core_orphans_guards_then_disarms_and_damages_them(self):
         grid, manager = self.make_manager()
@@ -193,7 +326,7 @@ class ParasiteColonyTests(unittest.TestCase):
         parasite.target = target
         parasite.target_x, parasite.target_y = target.x, target.y
         health_before_decay = parasite.health
-        parasite.update(1.0, grid)
+        parasite.update(1.0 / FPS_TARGET, grid)
         self.assertEqual(hits, [], 'an orphan must not attack after the transition')
         self.assertLess(parasite.health, health_before_decay)
 
@@ -449,18 +582,62 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertGreater(grid.get_biomass_at(*core_cell), 0,
                            'land must not pop back to normal immediately')
 
-        # Make this one cell the next recovery step; production state normally
-        # has a long queue and thus visibly retracts cell by cell.
         recovery = manager._reclaiming[0]
-        recovery['pending'] = [core_cell]
+        other_cells = [cell for cell in colony.territory if cell != core_cell][:2]
+        cells = [core_cell, *other_cells]
+        recovery['pending'] = cells
         recovery['cursor'] = 0
         recovery['active'] = {}
-        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_INTERVAL)
-        mid = grid.get_biomass_at(*core_cell)
-        self.assertGreater(mid, 0)
-        self.assertLess(mid, before)
-        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
+        recovery['originals'] = {
+            f'{tx},{ty}': grid.get_biomass_at(tx, ty) for tx, ty in cells
+        }
+        recovery['elapsed'] = 0.0
+        recovery['timer'] = 0.0
+        recovery['schedule_version'] = 1
+        second_before = grid.get_biomass_at(*cells[1])
+        third_before = grid.get_biomass_at(*cells[2])
+
+        # Three cells share the configured 36-second window: the core cell
+        # clears first, then the next fades while the last remains pink.
+        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS / 3)
         self.assertEqual(grid.get_biomass_at(*core_cell), 0.0)
+        self.assertEqual(grid.get_biomass_at(*cells[1]), second_before)
+        self.assertEqual(grid.get_biomass_at(*cells[2]), third_before)
+
+        manager._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS / 6)
+        mid = grid.get_biomass_at(*cells[1])
+        self.assertGreater(mid, 0.0)
+        self.assertLess(mid, second_before)
+        self.assertEqual(grid.get_biomass_at(*cells[2]), third_before,
+                         'later cells stay untouched until their own turn')
+
+        # The partial sequence survives a save/load round trip.
+        saved = manager.to_dict()
+        restored_grid = Grid(dict(DEFAULT_SETTINGS))
+        restored_grid.load_from_dict(grid.to_dict())
+        restored = ParasiteManager(restored_grid, None)
+        restored.load_from_dict(saved)
+        restored._update_reclamation(COLONY_BIOMASS_RECLAIM_FADE_SECONDS / 2)
+        self.assertTrue(all(restored_grid.get_biomass_at(*cell) == 0.0
+                            for cell in cells))
+
+    def test_cellwise_reclamation_finishes_in_36_seconds_at_game_tick_rate(self):
+        grid, manager = self.make_manager()
+        colony = manager.colonies[0]
+        colony._set_level(4, grid)
+        colony._grow_territory(grid, count=500)
+        cells = set(colony.territory)
+        self.assertGreater(len(cells), 72,
+                           'exercise sub-half-second cell windows on a large colony')
+        manager.destroy_colony(colony)
+
+        tick = 1.0 / FPS_TARGET
+        for _ in range(round(COLONY_BIOMASS_RECLAIM_FADE_SECONDS * FPS_TARGET)):
+            manager._update_reclamation(tick)
+
+        self.assertFalse(manager._reclaiming,
+                         'float accumulation must not leave a completed reclaim queued')
+        self.assertTrue(all(grid.get_biomass_at(*cell) == 0.0 for cell in cells))
 
     def test_biomass_survives_grid_round_trip(self):
         grid, _ = self.make_manager()
