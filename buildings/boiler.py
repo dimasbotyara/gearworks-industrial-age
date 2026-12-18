@@ -31,6 +31,7 @@ class Boiler(Building):
         self.steam_capacity = 100.0
         self.fuel = 0.0
         self.fuel_max = 10.0
+        self.fuel_buffer = []
         self.fuel_burn_rate = BOILER_COAL_CONSUMPTION
 
         # Потребление
@@ -42,9 +43,9 @@ class Boiler(Building):
         self._steam_timer = 0.0
 
     def accept_input(self, item_type: str) -> bool:
-        """Принимает уголь как топливо."""
-        if item_type == ItemType.COAL and self.fuel < self.fuel_max:
-            self.fuel += 1
+        """Queue coal to be burned when the boiler has water and output room."""
+        if item_type == ItemType.COAL and len(self.fuel_buffer) < self.fuel_max:
+            self.fuel_buffer.append(item_type)
             return True
         return False
 
@@ -76,14 +77,17 @@ class Boiler(Building):
             self.warning = "Нет воды"
             return
 
-        if self.fuel <= 0:
-            self.is_working = False
-            self.warning = "Нет топлива"
-            return
-
         if self.steam_amount >= self.steam_capacity:
             self.is_working = False
             self.warning = "Пар заполнен"
+            return
+
+        if self.fuel <= 0 and self.fuel_buffer:
+            self.fuel_buffer.pop(0)
+            self.fuel = 1.0
+        if self.fuel <= 0:
+            self.is_working = False
+            self.warning = "Нет топлива"
             return
 
         # Работаем!
@@ -190,6 +194,7 @@ class Boiler(Building):
         d['water'] = round(self.water_amount, 2)
         d['steam'] = round(self.steam_amount, 2)
         d['fuel'] = round(self.fuel, 2)
+        d['fuel_buffer'] = self.fuel_buffer.copy()
         return d
 
     def load_from_dict(self, data):
@@ -197,3 +202,4 @@ class Boiler(Building):
         self.water_amount = data.get('water', 0.0)
         self.steam_amount = data.get('steam', 0.0)
         self.fuel = data.get('fuel', 0.0)
+        self.fuel_buffer = data.get('fuel_buffer', [])

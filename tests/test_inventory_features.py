@@ -156,16 +156,19 @@ class InventoryFeatureTests(unittest.TestCase):
                 ]
                 self.assertLessEqual(
                     max(rect.bottom for rect in inventory_rects),
-                    layout['equipment_y'],
+                    layout['trash'].top - 8,
                 )
                 self.assertLessEqual(
                     max(rect.bottom for rect in layout['equipment_rects']),
-                    layout['hotbar_y'],
+                    layout['trash'].top - 8,
                 )
-                self.assertLessEqual(layout['hotbar_rects'][-1].right,
-                                     layout['left'].right)
+                self.assertGreaterEqual(
+                    min(rect.x for rect in layout['equipment_rects']),
+                    layout['grid_x'] + layout['grid_w'],
+                )
                 self.assertLessEqual(layout['trash'].bottom,
                                      layout['left'].bottom)
+                self.assertNotIn('hotbar_rects', layout)
                 self.assertFalse(any(
                     slot.colliderect(equipment)
                     for slot in inventory_rects
@@ -184,11 +187,18 @@ class InventoryFeatureTests(unittest.TestCase):
 
     def test_hud_hotbar_click_uses_the_game_selection_handler(self):
         game, _ = self.make_ui((640, 360))
-        game.player.inventory.add_item(ItemType.WALL, 2)
-        game.player.hotbar_items[8] = ItemType.WALL
-        game._handle_hotbar = lambda index: setattr(
-            game.player, 'selected_hotbar_slot', index
-        ) or setattr(game.player, 'selected_item', game.player.hotbar_items[index])
+        game.player.inventory.slots[8].clear()
+        game.player.inventory.slots[8].add(ItemType.WALL, 2)
+
+        def select_slot(index):
+            game.player.selected_hotbar_slot = index
+            game.player.sync_hotbar_selection()
+            if game.player.selected_item in {
+                    ItemType.WALL, ItemType.WOOD, ItemType.STONE}:
+                game.input.select_building(game.player.selected_item)
+            return True
+
+        game._handle_hotbar = select_slot
         hud = HUD(game)
         rects, *_ = hud._hotbar_layout(640, 360, game.player)
         game.input.mouse_screen = rects[8].center
@@ -197,20 +207,23 @@ class InventoryFeatureTests(unittest.TestCase):
         self.assertEqual(game.player.selected_hotbar_slot, 8)
         self.assertEqual(game.player.selected_item, ItemType.WALL)
 
-    def test_player_save_round_trip_preserves_equipment_cursor_and_quickbar(self):
+    def test_player_save_round_trip_preserves_equipment_cursor_and_real_quickbar(self):
         player = Player(123, 456, 'Save tester')
         player.axe = None
-        player.selected_item = ItemType.WOOD
+        player.inventory.slots[8].clear()
+        player.inventory.slots[8].add(ItemType.WOOD, 17)
         player.selected_hotbar_slot = 8
-        player.hotbar_items[8] = ItemType.WOOD
+        player.sync_hotbar_selection()
         player.cursor_stack = ItemStack(ItemType.WOOD, 17)
+        saved = json.loads(json.dumps(player.to_dict()))
+        self.assertNotIn('hotbar_items', saved)
         restored = Player(0, 0)
-        restored.load_from_dict(json.loads(json.dumps(player.to_dict())))
+        restored.load_from_dict(saved)
         self.assertIsNone(restored.axe)
         self.assertEqual(restored.pickaxe, ItemType.PICKAXE)
         self.assertEqual(restored.cursor_stack.to_dict(),
                          {'type': ItemType.WOOD, 'count': 17})
-        self.assertEqual(restored.hotbar_items[8], ItemType.WOOD)
+        self.assertEqual(restored.inventory.slots[8].item_type, ItemType.WOOD)
         self.assertEqual(restored.selected_hotbar_slot, 8)
         self.assertEqual(restored.selected_item, ItemType.WOOD)
 

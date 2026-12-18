@@ -238,9 +238,13 @@ class GameServer:
 
         elif msg_type == MessageType.DEMOLISH:
             # Legacy packet from an older client. New clients use the three
-            # cooperative messages below.
-            self._apply_demolish(data)
-            await self._broadcast(raw, exclude=websocket)
+            # cooperative messages below; retain the spill/refund semantics
+            # when an older client still asks for immediate removal.
+            data['reward_to'] = client_id
+            if self._apply_demolish(data):
+                await self._broadcast(
+                    encode(MessageType.DEMOLISH, data), exclude=websocket
+                )
 
         elif msg_type == MessageType.DEMOLISH_START:
             if self._begin_remote_demolition(client_id, data):
@@ -362,6 +366,10 @@ class GameServer:
             'seed': (self.game.world_meta or {}).get('seed'),
             'cheats_enabled': bool(
                 getattr(self.game, 'cheats_enabled', False)),
+            'dropped_items': (
+                self.game.dropped_items.to_dict()
+                if getattr(self.game, 'dropped_items', None) else []
+            ),
         }
         msg = encode(MessageType.WORLD_SYNC, world_data)
         await websocket.send(msg)
@@ -470,25 +478,40 @@ class GameServer:
             self.game.rocket_silo = building
 
     def _apply_demolish(self, data):
-        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
-        from buildings.pipes import Pipe
-        from buildings.rocket_silo import RocketSilo
-
+        """Apply the legacy instant-demolition packet and annotate its drops."""
         if self.game.grid is None:
-            return
-        tx, ty = data.get('tx', 0), data.get('ty', 0)
+            return False
+        try:
+            tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return False
+        building = self.game.grid.get_building_at(tx, ty)
+        if building is None:
+            return False
+
+        from entities.building_inventory import building_dismantle_contents
+        contents = building_dismantle_contents(building)
+        position = self.game._building_drop_position(building)
         removed = self.game.grid.remove_building(tx, ty)
         if not removed:
-            return
+            return False
+        self.game._spawn_building_drop_contents(contents, position)
+        cleanup = getattr(self.game, '_remove_building_from_systems', None)
+        if callable(cleanup):
+            cleanup(removed)
+        else:
+            if self.game.pollution:
+                self.game.pollution.unregister_source(removed)
 
-        if self.game.pollution:
-            self.game.pollution.unregister_source(removed)
-        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
-            self.game.power_grid.remove_pole(removed)
-        if isinstance(removed, Pipe) and self.game.fluid_system:
-            self.game.fluid_system.mark_dirty()
-        if isinstance(removed, RocketSilo) and removed is self.game.rocket_silo:
-            self.game.rocket_silo = None
+        data.update({
+            'item': removed.item_type,
+            'drops': [
+                {'type': item_type, 'count': count}
+                for item_type, count in contents
+            ],
+            'drop_position': [round(position[0], 1), round(position[1], 1)],
+        })
+        return True
 
     def _apply_shoot(self, data):
         import math

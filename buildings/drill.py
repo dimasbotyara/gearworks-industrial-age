@@ -26,9 +26,10 @@ class DrillBurner(Building):
         self.pollution_rate = 5.0        # Загрязнение
 
         # Внутренний буфер топлива
-        self.fuel = 0.0          # Единиц угля
+        self.fuel = 0.0          # Остаток горящего топлива
         self.fuel_max = 10.0
-        self.fuel_burn_rate = 0.1  # Угля в секунду
+        self.fuel_buffer = []     # Уголь до начала сжигания
+        self.fuel_burn_rate = 0.1  # Единиц топлива в секунду
 
         # Выходной буфер (добытый ресурс)
         self.output_buffer = []
@@ -45,9 +46,9 @@ class DrillBurner(Building):
         self._drill_angle = 0.0
 
     def accept_input(self, item_type: str) -> bool:
-        """Принимает уголь как топливо."""
-        if item_type == ItemType.COAL and self.fuel < self.fuel_max:
-            self.fuel += 1
+        """Queue coal for the next powered mining work interval."""
+        if item_type == ItemType.COAL and len(self.fuel_buffer) < self.fuel_max:
+            self.fuel_buffer.append(item_type)
             return True
         return False
 
@@ -74,16 +75,19 @@ class DrillBurner(Building):
                 self.warning = "Нет ресурсов"
                 return
 
-        # Проверяем топливо
-        if self.fuel <= 0:
-            self.is_working = False
-            self.warning = "Нет топлива"
-            return
-
-        # Проверяем выходной буфер
+        # A full output must not pull fuel out of the recoverable queue.
         if len(self.output_buffer) >= self.output_max:
             self.is_working = False
             self.warning = "Выход заблокирован"
+            return
+
+        # Load queued fuel only when a valid resource and output slot exist.
+        if self.fuel <= 0 and self.fuel_buffer:
+            self.fuel_buffer.pop(0)
+            self.fuel = 1.0
+        if self.fuel <= 0:
+            self.is_working = False
+            self.warning = "Нет топлива"
             return
 
         # Работаем!
@@ -181,6 +185,7 @@ class DrillBurner(Building):
     def to_dict(self):
         d = super().to_dict()
         d['fuel'] = round(self.fuel, 2)
+        d['fuel_buffer'] = self.fuel_buffer.copy()
         d['output'] = self.output_buffer.copy()
         d['mining_resource'] = self.mining_resource
         return d
@@ -188,6 +193,7 @@ class DrillBurner(Building):
     def load_from_dict(self, data):
         super().load_from_dict(data)
         self.fuel = data.get('fuel', 0.0)
+        self.fuel_buffer = data.get('fuel_buffer', [])
         self.output_buffer = data.get('output', [])
         self.mining_resource = data.get('mining_resource')
 

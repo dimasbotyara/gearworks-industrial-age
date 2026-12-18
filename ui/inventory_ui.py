@@ -22,10 +22,10 @@ TEXT = {
         'no_queue': 'Очередь пуста', 'cancel': 'Отменить',
         'blocked': 'Нет места для результата',
         'cancel_failed': 'Нет места для возврата ингредиентов',
-        'hint': 'ЛКМ: взять / положить • ПКМ: половина • 1–9: выбрать / назначить • Z: выбросить • I / Esc: закрыть',
+        'hint': 'ЛКМ: взять / положить • ПКМ: половина • 1–9: выбрать / снять выбор • Z: выбросить • I / Esc: закрыть',
         'scroll': 'Колесо: прокрутка', 'no_recipes': 'Нет доступных рецептов',
         'equip_failed': 'Нет места для прежней экипировки',
-        'trash': 'Удалить', 'drop': 'Выбросить', 'hotbar': 'Быстрый доступ',
+        'trash': 'Удалить', 'drop': 'Выбросить',
     },
     'en': {
         'inventory': 'INVENTORY', 'craft': 'HAND CRAFTING',
@@ -38,10 +38,10 @@ TEXT = {
         'no_queue': 'Queue is empty', 'cancel': 'Cancel',
         'blocked': 'No room for the result',
         'cancel_failed': 'No room to return ingredients',
-        'hint': 'Left click: move • Right click: half • 1–9: select / assign • Z: drop • I / Esc: close',
+        'hint': 'Left click: move • Right click: half • 1–9: select / deselect • Z: drop • I / Esc: close',
         'scroll': 'Mouse wheel: scroll', 'no_recipes': 'No craftable recipes',
         'equip_failed': 'No room for previous equipment',
-        'trash': 'Delete', 'drop': 'Drop', 'hotbar': 'Quick access',
+        'trash': 'Delete', 'drop': 'Drop',
     },
 }
 
@@ -63,10 +63,8 @@ class InventoryUI:
         self.refresh_fonts()
         self.recipe_scroll = 0
         self.only_craftable = False
-        self.selected_slot = -1
         self.hovered_slot = -1
         self.hovered_equipment = -1
-        self.hovered_hotbar = -1
         self.hovered_recipe = -1
         self.message = ''
 
@@ -93,42 +91,32 @@ class InventoryUI:
         left = pygame.Rect(margin, top, left_w, bottom - top)
         right = pygame.Rect(right_x, top, right_w, bottom - top)
 
-        # A compact screen uses eight columns so the 40-slot bag needs only
-        # five rows; normal layouts keep larger slots at the usual resolutions.
-        cols = 8 if left_w >= 380 or compact else 5
-        rows = (self.game.player.inventory.size + cols - 1) // cols
+        # The equipment strip sits to the right of the real inventory grid;
+        # there is no second, assignment-only hotbar in this screen.
+        gear_w = max(64, min(136, int(left_w * 0.23)))
+        gear_gap = 7
         grid_x, grid_y = left.x + 12, left.y + 42
         button_y = left.bottom - 36
-        hotbar_size = max(14, min(52, (left_w - 24 - 8 * 4) // 9))
-        hotbar_gap = 4
-        hotbar_width = 9 * hotbar_size + 8 * hotbar_gap
-        hotbar_x = left.centerx - hotbar_width // 2
-        hotbar_y = button_y - hotbar_size - (6 if compact else 8)
-        preferred_card_h = max(18, min(48, hotbar_size - 2))
-        equipment_reserve = 18 + 4 + 2 * preferred_card_h + 4
-        grid_bottom = hotbar_y - 8 - equipment_reserve
-        width_slot = (left_w - 24 - (cols - 1) * 4) // cols
-        height_slot = (grid_bottom - grid_y - (rows - 1) * 4) // max(1, rows)
+        grid_w = max(50, left.w - 24 - gear_w - gear_gap)
+        cols = 8 if grid_w >= 380 else 5
+        rows = (self.game.player.inventory.size + cols - 1) // cols
+        slot_gap = 4
+        grid_bottom = button_y - 8
+        grid_height = max(1, grid_bottom - grid_y)
+        width_slot = (grid_w - (cols - 1) * slot_gap) // cols
+        height_slot = (grid_height - (rows - 1) * slot_gap) // max(1, rows)
         slot = max(10, min(64, width_slot, height_slot))
-        equipment_y = grid_y + rows * (slot + 4) + 6
-        equipment_grid_y = equipment_y + 18
-        equipment_card_h = max(
-            16, min(preferred_card_h,
-                    (hotbar_y - 8 - equipment_grid_y - 4) // 2)
-        )
-        equipment_card_w = (left_w - 24 - 6) // 2
-        equipment_rects = []
-        for index in range(4):
-            column, row = index % 2, index // 2
-            equipment_rects.append(pygame.Rect(
-                left.x + 12 + column * (equipment_card_w + 6),
-                equipment_grid_y + row * (equipment_card_h + 4),
-                equipment_card_w, equipment_card_h,
-            ))
-        hotbar_rects = [
-            pygame.Rect(hotbar_x + i * (hotbar_size + hotbar_gap), hotbar_y,
-                       hotbar_size, hotbar_size)
-            for i in range(9)
+
+        equipment_x = grid_x + grid_w + gear_gap
+        equipment_y = grid_y + 18
+        equipment_h = max(16, min(
+            64, (grid_bottom - equipment_y - 3 * 4) // 4,
+        ))
+        equipment_rects = [
+            pygame.Rect(equipment_x,
+                        equipment_y + index * (equipment_h + 4),
+                        gear_w, equipment_h)
+            for index in range(4)
         ]
 
         if sh < 340:
@@ -142,10 +130,11 @@ class InventoryUI:
         per_page = max(1, list_h // row_h)
         return {
             'left': left, 'right': right,
-            'grid_x': grid_x, 'grid_y': grid_y, 'cols': cols, 'rows': rows,
-            'slot': slot, 'equipment_y': equipment_y,
+            'grid_x': grid_x, 'grid_y': grid_y, 'grid_w': grid_w,
+            'cols': cols, 'rows': rows, 'slot': slot,
+            'slot_gap': slot_gap, 'equipment_x': equipment_x,
+            'equipment_y': equipment_y,
             'equipment_rects': equipment_rects,
-            'hotbar_rects': hotbar_rects, 'hotbar_y': hotbar_y,
             'trash': pygame.Rect(left.x + 12, button_y,
                                  (left.w - 30) // 2, 32),
             'drop': pygame.Rect(left.centerx + 3, button_y,
@@ -204,26 +193,6 @@ class InventoryUI:
             player.cursor_stack = cursor
         return cursor
 
-    @staticmethod
-    def _hotbar_items(player):
-        items = getattr(player, 'hotbar_items', None)
-        if not isinstance(items, list):
-            from config import DEFAULT_HOTBAR_ITEMS
-            items = list(DEFAULT_HOTBAR_ITEMS)
-            player.hotbar_items = items
-        if len(items) < 9:
-            items.extend([None] * (9 - len(items)))
-        return items
-
-    def _select_hotbar(self, player, index):
-        selector = getattr(self.game, '_handle_hotbar', None)
-        if callable(selector):
-            selector(index)
-            return
-        items = self._hotbar_items(player)
-        player.selected_hotbar_slot = index
-        player.selected_item = items[index]
-
     def _set_equipment(self, player, slot_name, item_type):
         setter = getattr(player, 'set_equipment', None)
         if callable(setter):
@@ -243,7 +212,6 @@ class InventoryUI:
         self.hovered_equipment = self._rect_index_at(
             pos, layout['equipment_rects']
         )
-        self.hovered_hotbar = self._rect_index_at(pos, layout['hotbar_rects'])
         self.hovered_recipe = self._recipe_at(pos, layout, recipes)
 
         if inp.mouse_left_pressed:
@@ -262,17 +230,11 @@ class InventoryUI:
             elif layout['cancel'].collidepoint(pos) and self.game.crafting.is_crafting:
                 if not self.game.crafting.cancel_craft(player.inventory):
                     self.message = self.text('cancel_failed')
-            elif self.hovered_hotbar >= 0:
-                if not cursor.is_empty():
-                    self._hotbar_items(player)[self.hovered_hotbar] = cursor.item_type
-                else:
-                    self._select_hotbar(player, self.hovered_hotbar)
             elif self.hovered_equipment >= 0:
                 self._left_click_equipment(
                     player, EQUIPMENT_SLOTS[self.hovered_equipment]
                 )
             elif self.hovered_slot >= 0:
-                self.selected_slot = self.hovered_slot
                 self._left_click_inventory(player, self.hovered_slot)
             elif self.hovered_recipe >= 0 and cursor.is_empty():
                 item_type = recipes[self.hovered_recipe]['item_type']
@@ -291,6 +253,15 @@ class InventoryUI:
             elif self.hovered_slot >= 0:
                 self._right_click_inventory(player, self.hovered_slot)
 
+    def _sync_hotbar_selection(self, player):
+        sync = getattr(player, 'sync_hotbar_selection', None)
+        if callable(sync):
+            sync()
+        game_input = getattr(self.game, 'input', None)
+        if (game_input and getattr(game_input, 'build_item', None) and
+                getattr(player, 'selected_item', None) != game_input.build_item):
+            game_input.cancel_building()
+
     def _left_click_inventory(self, player, index):
         cursor = self._cursor(player)
         slot = player.inventory.slots[index]
@@ -300,9 +271,7 @@ class InventoryUI:
             cursor.item_type, cursor.count = slot.item_type, slot.count
             cursor.max_stack = slot.max_stack
             slot.clear()
-            return
-
-        if slot.is_empty():
+        elif slot.is_empty():
             slot.item_type, slot.count = cursor.item_type, cursor.count
             slot.max_stack = cursor.max_stack
             cursor.clear()
@@ -316,6 +285,7 @@ class InventoryUI:
             cursor.item_type, cursor.count, cursor.max_stack = (
                 old_type, old_count, old_max
             )
+        self._sync_hotbar_selection(player)
 
     def _right_click_inventory(self, player, index):
         cursor = self._cursor(player)
@@ -328,12 +298,11 @@ class InventoryUI:
             cursor.count = amount
             cursor.max_stack = slot.max_stack
             slot.remove(amount)
-            return
-
-        if slot.is_empty() or slot.item_type == cursor.item_type:
+        elif slot.is_empty() or slot.item_type == cursor.item_type:
             added = slot.add(cursor.item_type, 1)
             if added:
                 cursor.remove(added)
+        self._sync_hotbar_selection(player)
 
     def _left_click_equipment(self, player, slot_name):
         cursor = self._cursor(player)
@@ -423,7 +392,6 @@ class InventoryUI:
         self.hovered_equipment = self._rect_index_at(
             pos, layout['equipment_rects']
         )
-        self.hovered_hotbar = self._rect_index_at(pos, layout['hotbar_rects'])
         self.hovered_recipe = self._recipe_at(pos, layout, recipes)
 
         overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
@@ -438,6 +406,7 @@ class InventoryUI:
         draw_text(surface, self.text('craft'), right.x + 12, right.y + 10,
                   self.font_title, Colors.UI_HIGHLIGHT)
 
+        selected_hotbar = getattr(player, 'selected_hotbar_slot', -1)
         for i, stack in enumerate(player.inventory.slots):
             x = layout['grid_x'] + i % layout['cols'] * (layout['slot'] + 4)
             y = layout['grid_y'] + i // layout['cols'] * (layout['slot'] + 4)
@@ -448,92 +417,67 @@ class InventoryUI:
             pygame.draw.rect(surface, bg, rect, border_radius=3)
             pygame.draw.rect(
                 surface,
-                Colors.UI_HIGHLIGHT if i == self.selected_slot else Colors.UI_BORDER,
-                rect, 1, border_radius=3,
+                Colors.UI_HIGHLIGHT if i == selected_hotbar else Colors.UI_BORDER,
+                rect, 2 if i == selected_hotbar else 1, border_radius=3,
             )
             if not stack.is_empty():
                 icon_size = max(8, layout['slot'] - 8)
                 surface.blit(get_item_icon(stack.item_type, icon_size),
                              (x + (layout['slot'] - icon_size) // 2,
                               y + (layout['slot'] - icon_size) // 2))
-                draw_text(surface, str(stack.count), rect.right - 2,
-                          rect.bottom - 2, self.font_tiny,
-                          Colors.UI_TEXT, anchor='bottomright')
+                if stack.count > 1:
+                    draw_text(surface, str(stack.count), rect.right - 2,
+                              rect.bottom - 2, self.font_tiny,
+                              Colors.UI_TEXT, anchor='bottomright')
+            if i < 9:
+                draw_text(surface, str(i + 1), rect.x + 2, rect.y + 1,
+                          self.font_tiny, Colors.UI_TEXT_DIM)
 
-        draw_text(surface, self.text('equipment'), left.x + 12,
-                  layout['equipment_y'], self.font, Colors.UI_HIGHLIGHT)
+        draw_text(surface, self.text('equipment'), layout['equipment_x'],
+                  layout['equipment_y'] - 18, self.font_small,
+                  Colors.UI_HIGHLIGHT)
         equipment_items = [getattr(player, slot, None) for slot in EQUIPMENT_SLOTS]
         for index, (slot_name, item_type, rect) in enumerate(zip(
                 EQUIPMENT_SLOTS, equipment_items, layout['equipment_rects'])):
             bg = (Colors.UI_BUTTON_HOVER if index == self.hovered_equipment
                   else Colors.UI_SLOT_EMPTY)
             pygame.draw.rect(surface, bg, rect, border_radius=4)
-            selected = getattr(player, 'selected_item', None) == item_type and item_type
-            border = Colors.UI_HIGHLIGHT if selected else Colors.UI_BORDER
-            pygame.draw.rect(surface, border, rect, 1, border_radius=4)
-            icon_size = max(14, min(34, rect.h - 8, rect.w // 4))
+            pygame.draw.rect(surface, Colors.UI_BORDER, rect, 1,
+                             border_radius=4)
+            icon_size = max(12, min(30, rect.h - 8, rect.w // 4))
             icon = (get_item_icon(item_type, icon_size) if item_type else
                     get_lucide_icon(EQUIPMENT_ICONS[slot_name], icon_size,
                                     Colors.UI_TEXT_DIM))
             if icon is not None:
-                surface.blit(icon, (rect.x + 6, rect.centery - icon_size // 2))
+                surface.blit(icon, (rect.x + 5,
+                                    rect.centery - icon_size // 2))
             label = self.text(slot_name)
             value = get_item_name(item_type) if item_type else self.text('empty')
-            text_x = rect.x + icon_size + 13
+            text_x = rect.x + icon_size + 10
             old_clip = surface.get_clip()
             surface.set_clip(rect)
-            draw_text(surface, label, text_x, rect.y + 4,
+            draw_text(surface, label, text_x, rect.y + 3,
                       self.font_tiny, Colors.UI_TEXT_DIM)
-            draw_text(surface, value, text_x, rect.y + max(15, rect.h // 2 - 2),
+            draw_text(surface, value, text_x, rect.y + max(13, rect.h // 2 - 3),
                       self.font_small, Colors.UI_TEXT)
             surface.set_clip(old_clip)
 
-        draw_text(surface, self.text('hotbar'), left.x + 12,
-                  layout['hotbar_y'] - 18, self.font_tiny, Colors.UI_TEXT_DIM)
-        hotbar_items = self._hotbar_items(player)
-        for index, rect in enumerate(layout['hotbar_rects']):
-            item_type = hotbar_items[index]
-            selected = getattr(player, 'selected_hotbar_slot', 2) == index
-            bg = (Colors.UI_BUTTON_HOVER if index == self.hovered_hotbar
-                  else Colors.UI_SLOT_FILLED if selected
-                  else Colors.UI_SLOT_EMPTY)
-            pygame.draw.rect(surface, bg, rect, border_radius=3)
-            border = Colors.UI_HIGHLIGHT if selected else Colors.UI_BORDER
-            pygame.draw.rect(surface, border, rect, 1, border_radius=3)
-            draw_text(surface, str(index + 1), rect.x + 2, rect.y + 1,
-                      self.font_tiny, Colors.UI_TEXT_DIM)
-            if item_type:
-                icon_size = max(8, rect.w - 8)
-                icon = get_item_icon(item_type, icon_size).copy()
-                if item_type in (ItemType.AXE, ItemType.PICKAXE):
-                    available = getattr(player, 'axe' if item_type == ItemType.AXE
-                                         else 'pickaxe', None) is not None
-                elif item_type in (ItemType.PISTOL, ItemType.RIFLE):
-                    available = (getattr(player, 'weapon', None) == item_type or
-                                 player.inventory.has_item(item_type))
-                else:
-                    available = player.inventory.has_item(item_type)
-                if not available:
-                    icon.set_alpha(90)
-                surface.blit(icon, (rect.centerx - icon_size // 2,
-                                    rect.centery - icon_size // 2))
-                count = player.inventory.count_item(item_type)
-                if item_type in (ItemType.AXE, ItemType.PICKAXE):
-                    count = 1 if available else 0
-                elif item_type in (ItemType.PISTOL, ItemType.RIFLE) and getattr(
-                        player, 'weapon', None) == item_type:
-                    count = max(1, count)
-                if count > 1:
-                    draw_text(surface, str(count), rect.right - 2, rect.bottom - 1,
-                              self.font_tiny, Colors.UI_TEXT, anchor='bottomright')
-
         self._render_inventory_controls(surface, layout, player)
 
-        pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER, layout['filter'],
+        filter_rect = layout['filter']
+        pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER, filter_rect,
                          border_radius=3)
+        pygame.draw.rect(surface, Colors.UI_BORDER, filter_rect, 1,
+                         border_radius=3)
+        filter_icon = get_lucide_icon(
+            'package-search', 18, Colors.UI_HIGHLIGHT
+        )
+        if filter_icon is not None:
+            surface.blit(filter_icon, (filter_rect.x + 5,
+                                       filter_rect.centery - 9))
         draw_text(surface, self.text('available' if self.only_craftable else 'all'),
-                  layout['filter'].x + 6, layout['filter'].y + 5,
-                  self.font_small, Colors.UI_TEXT)
+                  filter_rect.x + 28, filter_rect.centery,
+                  self.font_small, Colors.UI_TEXT, anchor='midleft')
         draw_text(surface,
                   f"{min(self.recipe_scroll + 1, len(recipes))}–"
                   f"{min(self.recipe_scroll + layout['per_page'], len(recipes))} / {len(recipes)}",
@@ -581,22 +525,27 @@ class InventoryUI:
 
     def _render_inventory_controls(self, surface, layout, player):
         cursor = self._cursor(player)
-        for key, icon_name, label, enabled in (
-                ('trash', 'trash-2', self.text('trash'), not cursor.is_empty()),
-                ('drop', 'package-open', self.text('drop'), not cursor.is_empty())):
+        enabled = not cursor.is_empty()
+        for key, icon_name, label in (
+                ('trash', 'trash-2', self.text('trash')),
+                ('drop', 'package-open', self.text('drop'))):
             rect = layout[key]
-            pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER if enabled
+            hovered = rect.collidepoint(self.game.input.mouse_screen)
+            pygame.draw.rect(surface,
+                             Colors.UI_BUTTON_HOVER if enabled and hovered
                              else Colors.UI_SLOT_EMPTY, rect, border_radius=4)
-            pygame.draw.rect(surface, Colors.UI_BORDER, rect, 1, border_radius=4)
+            accent = Colors.RED_WARN if key == 'trash' else Colors.UI_HIGHLIGHT
+            border = accent if enabled and hovered else Colors.UI_BORDER
+            pygame.draw.rect(surface, border, rect, 1, border_radius=4)
             icon_size = min(20, rect.h - 8)
             icon = get_lucide_icon(icon_name, icon_size,
-                                   Colors.UI_HIGHLIGHT if enabled
-                                   else Colors.UI_TEXT_DIM)
+                                   accent if enabled else Colors.UI_TEXT_DIM)
             if icon is not None:
                 surface.blit(icon, (rect.x + 8, rect.centery - icon_size // 2))
+            text = f"{label} ×{cursor.count}" if enabled and cursor.count > 1 else label
             old = surface.get_clip()
             surface.set_clip(rect)
-            draw_text(surface, label, rect.x + icon_size + 15,
+            draw_text(surface, text, rect.x + icon_size + 15,
                       rect.centery, self.font_small,
                       Colors.UI_TEXT if enabled else Colors.UI_TEXT_DIM,
                       anchor='midleft')
@@ -657,9 +606,17 @@ class InventoryUI:
             surface.set_clip(old)
             pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER,
                              layout['cancel'], border_radius=3)
-            draw_text(surface, self.text('cancel'), layout['cancel'].centerx,
-                      layout['cancel'].centery, self.font_small,
-                      Colors.UI_TEXT, anchor='center')
+            pygame.draw.rect(surface, Colors.UI_BORDER, layout['cancel'],
+                             1, border_radius=3)
+            cancel_icon = get_lucide_icon(
+                'package-x', 15, Colors.YELLOW_WARN
+            )
+            if cancel_icon is not None:
+                surface.blit(cancel_icon, (layout['cancel'].x + 4,
+                                           layout['cancel'].centery - 7))
+            draw_text(surface, self.text('cancel'),
+                      layout['cancel'].x + 22, layout['cancel'].centery,
+                      self.font_small, Colors.UI_TEXT, anchor='midleft')
             draw_progress_bar(surface, rect.x + 7, rect.y + 32,
                               rect.w - 14, 12, min(1, crafting.get_progress()),
                               Colors.UI_HIGHLIGHT)

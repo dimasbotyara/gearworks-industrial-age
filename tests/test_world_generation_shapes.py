@@ -70,6 +70,33 @@ class WorldGenerationShapeTests(unittest.TestCase):
         )
         self.assertEqual(component_count(cells), 1)
 
+    def test_rare_linear_ore_veins_are_elongated_but_exclude_oil(self):
+        generator = WorldGenerator(seed=42)
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        self.assertEqual(
+            generator._generate_linear_ore_veins(grid, TileType.IRON, 1), 1
+        )
+        ore_cells = {
+            (tile.tx, tile.ty)
+            for chunk in grid.chunks.values()
+            for row in chunk.tiles
+            for tile in row
+            if tile.tile_type == TileType.IRON and tile.resource_amount > 0
+        }
+        width = max(x for x, _ in ore_cells) - min(x for x, _ in ore_cells) + 1
+        height = max(y for _, y in ore_cells) - min(y for _, y in ore_cells) + 1
+        self.assertGreater(max(width, height) / min(width, height), 3.0)
+        self.assertEqual(component_count(ore_cells), 1)
+        self.assertEqual(
+            generator._generate_linear_ore_veins(grid, TileType.OIL, 3), 0
+        )
+        self.assertFalse(any(
+            tile.tile_type == TileType.OIL
+            for chunk in grid.chunks.values()
+            for row in chunk.tiles
+            for tile in row
+        ))
+
     def test_oil_patch_also_has_a_rough_edge(self):
         generator = WorldGenerator(seed=321)
         grid = Grid(dict(DEFAULT_SETTINGS))

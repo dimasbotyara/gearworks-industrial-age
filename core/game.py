@@ -8,13 +8,14 @@ import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
     BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
-    COLONY_MANUAL_MINE_SECONDS
+    PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS
 )
 from core.camera import Camera
 from core.input_manager import InputManager
 from core.sound_manager import SoundManager
 from entities.player import Player
-from entities.dropped_items import DroppedItemManager
+from entities.dropped_items import DroppedItemManager, PICKUP_RADIUS
+from entities.building_inventory import building_dismantle_contents
 from entities.vehicles import VehicleManager, Car, Tank
 from world.grid import Grid
 from world.world_gen import WorldGenerator
@@ -606,6 +607,9 @@ class Game:
                     return False
 
         elif self.state == GameState.INVENTORY:
+            hotbar = self.input.get_action('hotbar')
+            if hotbar is not None:
+                self._handle_hotbar(hotbar)
             if self.input.is_action('drop_item'):
                 if not self._drop_cursor_item(self.player):
                     self._drop_selected_item()
@@ -633,6 +637,46 @@ class Game:
             y = self.player.y + math.sin(angle) * 48
         return self.dropped_items.drop(item_type, count, x, y)
 
+    def _building_drop_position(self, building):
+        """Place contents near a demolished building without instant repickup."""
+        x, y = building.get_center_world()
+        if self.player:
+            dx, dy = x - self.player.x, y - self.player.y
+            length = math.hypot(dx, dy)
+            if length < PICKUP_RADIUS + 12:
+                angle = (math.atan2(dy, dx) if length > 0.001
+                         else getattr(self.player, 'angle', 0.0))
+                x = self.player.x + math.cos(angle) * (PICKUP_RADIUS + 12)
+                y = self.player.y + math.sin(angle) * (PICKUP_RADIUS + 12)
+        return float(x), float(y)
+
+    def _spawn_building_drop_contents(self, contents, position):
+        if not contents:
+            return
+        x, y = position
+        for item_type, count in contents:
+            self._spawn_world_drop(item_type, count, x, y)
+
+    def _drop_building_contents(self, building, contents=None,
+                                position=None):
+        """Snapshot and spill all recoverable item buffers before removal."""
+        contents = (building_dismantle_contents(building)
+                    if contents is None else contents)
+        position = (self._building_drop_position(building)
+                    if position is None else position)
+        self._spawn_building_drop_contents(contents, position)
+        return contents, position
+
+    def _sync_hotbar_selection(self):
+        """Re-derive the selected item from its physical inventory slot."""
+        if not self.player:
+            return None
+        item_type = self.player.sync_hotbar_selection()
+        if (self.input.build_item and
+                self.input.build_item != item_type):
+            self.input.cancel_building()
+        return item_type
+
     def _drop_cursor_item(self, player=None) -> bool:
         player = player or self.player
         cursor = getattr(player, 'cursor_stack', None) if player else None
@@ -645,12 +689,20 @@ class Game:
         return True
 
     def _drop_selected_item(self) -> bool:
-        """Drop one selected inventory item with Z outside the inventory UI."""
+        """Drop one item from the selected physical quickbar stack."""
         if not self.player:
             return False
-        item_type = getattr(self.player, 'selected_item', None)
-        if not item_type or self.player.inventory.remove_item(item_type, 1) != 1:
+        index = getattr(self.player, 'selected_hotbar_slot', -1)
+        if not 0 <= index < min(9, self.player.inventory.size):
             return False
+        slot = self.player.inventory.slots[index]
+        if slot.is_empty():
+            self._sync_hotbar_selection()
+            return False
+        item_type = slot.item_type
+        if slot.remove(1) != 1:
+            return False
+        self._sync_hotbar_selection()
         self._spawn_world_drop(item_type, 1)
         if self.sound:
             self.sound.play('ui_click')
@@ -678,10 +730,17 @@ class Game:
         # A building panel is modal: clicks and the wheel belong to the panel,
         # not construction, mining, or camera zoom underneath it.
         if self.building_ui.visible:
+            if inp.is_action('interact'):
+                self.building_ui.close()
+                return
             self.building_ui.handle_input(inp)
             return
         if inp.is_action('escape'):
             return
+
+        # HUD clicks are handled before world clicks so a hotbar slot never
+        # accidentally opens a building underneath it.
+        hotbar_clicked = self.hud.handle_input(inp)
 
         # Инвентарь (I) или взаимодействие (E)
         if inp.is_action('inventory'):
@@ -702,12 +761,27 @@ class Game:
                     tx, ty = inp.mouse_tile
                     building = self.grid.get_building_at(tx, ty)
                     if building:
-                        self.building_ui.open(building)
-                    else:
-                        self.state = GameState.INVENTORY
+                        if self._building_in_interaction_range(building):
+                            self.building_ui.open(building)
+                        else:
+                            self.sound.play('ui_error')
                         return
+                    self.state = GameState.INVENTORY
+                    return
 
-        # Z drops one item from the selected quickbar stack in the world.
+        # Left-clicking a reachable building opens its item panel, just like E.
+        if (inp.mouse_left_pressed and not hotbar_clicked and
+                not inp.build_item and not self.player.in_vehicle):
+            tx, ty = inp.mouse_tile
+            building = self.grid.get_building_at(tx, ty)
+            if building:
+                if self._building_in_interaction_range(building):
+                    self.building_ui.open(building)
+                else:
+                    self.sound.play('ui_error')
+                return
+
+        # Z drops one item from the selected real quickbar slot in the world.
         if inp.is_action('drop_item'):
             self._drop_selected_item()
 
@@ -720,16 +794,19 @@ class Game:
         if inp.is_action('rotate') and inp.build_item:
             pass
 
-        # Пипетка Q
+        # Пипетка Q selects a building only when it occupies a physical
+        # quickbar slot, keeping all item selection tied to the first nine.
         if inp.is_action('pipette'):
             tx, ty = inp.mouse_tile
             building = self.grid.get_building_at(tx, ty)
-            if building and self.player.inventory.has_item(building.item_type):
-                inp.select_building(building.item_type)
-                self.player.selected_item = building.item_type
+            if building:
+                slot = self.player.inventory.get_first_slot_with(
+                    building.item_type
+                )
+                if 0 <= slot < 9:
+                    self.player.selected_hotbar_slot = -1
+                    self._handle_hotbar(slot)
 
-        # Клик по HUD quickbar выбирает тот же предмет, что и клавиши 1–9.
-        hotbar_clicked = self.hud.handle_input(inp)
         hotbar = inp.get_action('hotbar')
         if hotbar is not None:
             self._handle_hotbar(hotbar)
@@ -737,8 +814,8 @@ class Game:
         selected = self.player.selected_item
         if inp.is_action('shoot') and (
                 self.player.in_vehicle or
-                selected in (ItemType.PISTOL, ItemType.RIFLE)):
-            self._handle_shooting()
+                self.player.weapon in (ItemType.PISTOL, ItemType.RIFLE)):
+            self._handle_shooting(temporary=not bool(self.player.in_vehicle))
         elif inp.mouse_left and not inp.build_item and not hotbar_clicked:
             if self.player.in_vehicle:
                 if inp.mouse_left_pressed:
@@ -802,8 +879,8 @@ class Game:
             )
             particles.emit_shell(self.player.x, self.player.y, angle)
 
-    def _handle_shooting(self):
-        """Обработка стрельбы."""
+    def _handle_shooting(self, temporary=False):
+        """Fire a weapon, optionally drawing it only for the brief space-shot window."""
         if self.player.in_vehicle:
             vehicle = self.player.in_vehicle
             wx, wy = self.input.mouse_world
@@ -823,6 +900,8 @@ class Game:
         else:
             bullet_data = self.player.shoot()
             if bullet_data:
+                if temporary:
+                    self.player.hold_temporary_weapon(3.0)
                 self.combat.fire_bullet(bullet_data)
                 weapon = self.player.weapon
                 if weapon == ItemType.PISTOL:
@@ -841,45 +920,27 @@ class Game:
                     )
 
     def _handle_hotbar(self, slot: int):
-        """Select the assigned item from any of the nine quickbar slots."""
+        """Select or deselect one of the first nine physical inventory slots."""
         if not 0 <= slot < 9 or not self.player:
             return False
-        items = getattr(self.player, 'hotbar_items', None)
-        if not isinstance(items, list):
-            from config import DEFAULT_HOTBAR_ITEMS
-            items = list(DEFAULT_HOTBAR_ITEMS)
-            self.player.hotbar_items = items
-        elif len(items) < 9:
-            items.extend([None] * (9 - len(items)))
-        item_type = items[slot]
-        self.player.selected_hotbar_slot = slot
-        self.player.clear_active_tool()
+
+        player = self.player
+        player.clear_active_tool()
+        player.clear_temporary_weapon()
         self.input.cancel_building()
 
-        if item_type is None:
-            self.player.selected_item = None
+        if player.selected_hotbar_slot == slot:
+            player.selected_hotbar_slot = -1
+            player.selected_item = None
             return False
 
-        if item_type == ItemType.AXE:
-            available = self.player.has_tool('axe')
-        elif item_type == ItemType.PICKAXE:
-            available = self.player.has_tool('pickaxe')
-        elif item_type in (ItemType.PISTOL, ItemType.RIFLE):
-            available = self.player.equip_weapon(item_type)
-        elif item_type in BUILDING_CLASSES:
-            available = self.player.inventory.has_item(item_type)
-            if available:
-                self.input.select_building(item_type)
-        else:
-            available = self.player.inventory.has_item(item_type)
-
-        if not available:
-            self.player.selected_item = None
-            self.sound.play('ui_error')
-            return False
-
-        self.player.selected_item = item_type
-        return True
+        player.selected_hotbar_slot = slot
+        stack = player.inventory.slots[slot]
+        item_type = None if stack.is_empty() else stack.item_type
+        player.selected_item = item_type
+        if item_type in BUILDING_CLASSES:
+            self.input.select_building(item_type)
+        return item_type is not None
 
     def _handle_build(self, is_drag=False):
         """Постройка здания. is_drag указывает, что это перетаскивание (чтобы не спамить ошибками)."""
@@ -937,6 +998,7 @@ class Game:
 
         if self.grid.place_building(building, tx, ty):
             self.player.inventory.remove_item(item_type, 1)
+            self._sync_hotbar_selection()
             self.sound.play('build_place')
             self.last_built_tile = (tx, ty)
 
@@ -1041,6 +1103,16 @@ class Game:
             if self.player.mining_target:
                 self.player.stop_mining()
             self.player.clear_active_tool()
+
+    def _building_in_interaction_range(self, building) -> bool:
+        """Check reach against the nearest occupied tile of a building."""
+        if not building or not self.player or self.player.in_vehicle:
+            return False
+        ptx, pty = self.player.get_tile_pos()
+        return any(
+            distance_tile(ptx, pty, tx, ty) <= PLAYER_MINING_RANGE
+            for tx, ty in building.get_tiles()
+        )
 
     def _in_build_range(self, tx, ty, item_type=None, rotation=0) -> bool:
         """Distance from player to a building's nearest tile is bounded."""
@@ -1301,15 +1373,26 @@ class Game:
                 return
             self.sound.play('build_demolish')
         else:
+            drops = building_dismantle_contents(target)
+            drop_position = self._building_drop_position(target)
             removed = self.grid.remove_building(target.tx, target.ty)
             if not removed:
                 return
             self._remove_building_from_systems(removed)
+            self._spawn_building_drop_contents(drops, drop_position)
             event['item'] = removed.item_type
+            event['drops'] = [
+                {'type': item_type, 'count': count}
+                for item_type, count in drops
+            ]
+            event['drop_position'] = [round(drop_position[0], 1),
+                                     round(drop_position[1], 1)]
             reward_to = session.reward_worker if session else self._local_demolition_worker_id()
             event['reward_to'] = reward_to
             if reward_to == self._local_demolition_worker_id():
-                self.player.inventory.add_item(removed.item_type, 1)
+                overflow = self.player.inventory.add_item(removed.item_type, 1)
+                if overflow:
+                    self._spawn_world_drop(removed.item_type, overflow)
             self.sound.play('build_demolish')
 
         self.last_demolished_tile = None
@@ -1347,7 +1430,28 @@ class Game:
         # refund, so credit its designated worker exactly once on receipt.
         if (kind == 'building' and data.get('reward_to') == client_id and
                 data.get('item') and (target is None or rewarded)):
-            self.player.inventory.add_item(data['item'], 1)
+            overflow = self.player.inventory.add_item(data['item'], 1)
+            if overflow:
+                self._spawn_world_drop(data['item'], overflow)
+
+        if kind == 'building':
+            contents = []
+            for entry in data.get('drops', []):
+                if not isinstance(entry, dict):
+                    continue
+                item_type = entry.get('type')
+                try:
+                    count = max(0, int(entry.get('count', 0)))
+                except (TypeError, ValueError):
+                    continue
+                if item_type and count:
+                    contents.append((item_type, count))
+            position = data.get('drop_position')
+            if (not isinstance(position, (list, tuple)) or len(position) != 2):
+                position = (target.get_center_world() if target else
+                            ((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE))
+            self._spawn_building_drop_contents(contents, position)
+
         self.demolition.stop_worker(self._local_demolition_worker_id(), data.get('key'))
         if self._local_demolition_key == data.get('key'):
             self._local_demolition_key = None
@@ -1611,6 +1715,7 @@ class Game:
 
         if self.state == GameState.INVENTORY:
             self.crafting.update(dt, self.player.inventory)
+            self._sync_hotbar_selection()
             return
 
         if self.state != GameState.PLAYING:
@@ -1623,6 +1728,7 @@ class Game:
         )
         if self.dropped_items:
             self.dropped_items.update(dt, self.player)
+        self._sync_hotbar_selection()
 
         # Медленный снос зданий (добыча зданий)
         self._update_demolish(dt)
@@ -1733,6 +1839,7 @@ class Game:
             if not building.alive:
                 removed = self.grid.remove_building(building.tx, building.ty)
                 if removed:
+                    self._drop_building_contents(removed)
                     self._remove_building_from_systems(removed)
 
         for chunk in self.grid.active_chunks:

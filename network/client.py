@@ -531,25 +531,64 @@ class GameClient:
             self.game.rocket_silo = building
 
     def _apply_remote_demolish(self, data):
-        from systems.power_grid import SmallPowerPole, BigPowerPole, Substation
-        from buildings.pipes import Pipe
-        from buildings.rocket_silo import RocketSilo
+        import math
+        from config import ItemType, TILE_SIZE
+        from entities.building_inventory import building_dismantle_contents
 
         if self.game.grid is None:
             return
-        tx, ty = data.get('tx', 0), data.get('ty', 0)
-        removed = self.game.grid.remove_building(tx, ty)
-        if not removed:
+        try:
+            tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        except (TypeError, ValueError):
             return
+        building = self.game.grid.get_building_at(tx, ty)
+        contents = (building_dismantle_contents(building)
+                    if building is not None else [])
+        position = (self.game._building_drop_position(building)
+                    if building is not None else
+                    ((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE))
+        removed = self.game.grid.remove_building(tx, ty) if building else None
+        if removed:
+            cleanup = getattr(self.game, '_remove_building_from_systems', None)
+            if callable(cleanup):
+                cleanup(removed)
+            elif self.game.pollution:
+                self.game.pollution.unregister_source(removed)
 
-        if self.game.pollution:
-            self.game.pollution.unregister_source(removed)
-        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)) and self.game.power_grid:
-            self.game.power_grid.remove_pole(removed)
-        if isinstance(removed, Pipe) and self.game.fluid_system:
-            self.game.fluid_system.mark_dirty()
-        if isinstance(removed, RocketSilo) and removed is self.game.rocket_silo:
-            self.game.rocket_silo = None
+        # New hosts include an authoritative drop snapshot; if talking to an
+        # older host, recover what this client's mirrored building still has.
+        valid_types = {
+            value for name, value in vars(ItemType).items()
+            if not name.startswith('_') and isinstance(value, str)
+        }
+        if isinstance(data.get('drops'), list):
+            contents = []
+            for entry in data['drops']:
+                if not isinstance(entry, dict):
+                    continue
+                item_type = entry.get('type')
+                try:
+                    count = int(entry.get('count', 0))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if item_type in valid_types and 0 < count <= 10000:
+                    contents.append((item_type, count))
+        raw_position = data.get('drop_position')
+        if isinstance(raw_position, (list, tuple)) and len(raw_position) == 2:
+            try:
+                candidate = (float(raw_position[0]), float(raw_position[1]))
+                if all(math.isfinite(value) for value in candidate):
+                    position = candidate
+            except (TypeError, ValueError, OverflowError):
+                pass
+        self.game._spawn_building_drop_contents(contents, position)
+
+        if (data.get('reward_to') == self.player_id and
+                data.get('item') in valid_types and
+                getattr(self.game, 'player', None)):
+            overflow = self.game.player.inventory.add_item(data['item'], 1)
+            if overflow:
+                self.game._spawn_world_drop(data['item'], overflow)
 
     def _apply_remote_shoot(self, data):
         import math
@@ -632,6 +671,9 @@ class GameClient:
             if callable(set_state):
                 set_state(bool(data.get('cheats_enabled', False)),
                           show_banner=False)
+
+        if 'dropped_items' in data and getattr(game, 'dropped_items', None):
+            game.dropped_items.load_from_dict(data.get('dropped_items', []))
 
     def _apply_biter_sync(self, data):
         """Synchronize colony development, biomass and global evolution."""

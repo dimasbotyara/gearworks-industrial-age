@@ -42,9 +42,11 @@ class FurnaceStone(Building):
         self.input_max = 10
         self.output_buffer = []     # Готовые пластины
         self.output_max = 10
-        self.fuel = 0.0             # Уголь
+        self.fuel = 0.0             # Остаток горящего топлива
         self.fuel_max = 10.0
-        self.fuel_burn_rate = 0.15  # Угля в секунду
+        self.fuel_buffer = []        # Топливо, ожидающее подходящей плавки
+        self.burning_fuel_type = None
+        self.fuel_burn_rate = 0.15  # Единиц топлива в секунду
 
         # Плавка
         self.smelt_progress = 0.0
@@ -54,10 +56,10 @@ class FurnaceStone(Building):
         self._flame_timer = 0.0
 
     def accept_input(self, item_type: str) -> bool:
-        """Принимает руду или уголь."""
-        if item_type == ItemType.COAL:
-            if self.fuel < self.fuel_max:
-                self.fuel += 1
+        """Accept ore or a coal/wood fuel item into its input buffer."""
+        if item_type in (ItemType.COAL, ItemType.WOOD):
+            if len(self.fuel_buffer) < self.fuel_max:
+                self.fuel_buffer.append(item_type)
                 return True
             return False
 
@@ -75,53 +77,66 @@ class FurnaceStone(Building):
         self.warning = ""
         self._flame_timer += dt
 
-        # Нет топлива?
-        if self.fuel <= 0:
-            self.is_working = False
-            self.warning = "Нет топлива"
-            return
+        # Nothing burns until a complete smelting target is available. This
+        # leaves both queued fuel and the current burn reserve untouched.
+        if self.current_recipe is None:
+            if not self.input_buffer:
+                self.is_working = False
+                self.warning = "Нет руды"
+                return
 
-        # Нет входного материала?
-        if not self.input_buffer and self.current_recipe is None:
-            self.is_working = False
-            self.warning = "Нет руды"
-            return
+            input_type = self.input_buffer[0]
+            output_type = FURNACE_RECIPES.get(input_type)
+            needed = FURNACE_INPUT_COUNTS.get(input_type, 1)
+            count = sum(1 for item in self.input_buffer if item == input_type)
+            if not output_type or count < needed:
+                self.is_working = False
+                self.warning = "Нет руды"
+                return
+            if len(self.output_buffer) >= self.output_max:
+                self.is_working = False
+                self.warning = "Выход заполнен"
+                return
+            if self.fuel <= 0:
+                if not self.fuel_buffer:
+                    self.is_working = False
+                    self.warning = "Нет топлива"
+                    return
+                self.burning_fuel_type = self.fuel_buffer.pop(0)
+                self.fuel = 1.0
 
-        # Выход заполнен?
+            for _ in range(needed):
+                self.input_buffer.remove(input_type)
+            self.current_recipe = (input_type, output_type)
+            self.smelt_progress = 0.0
+
         if len(self.output_buffer) >= self.output_max:
             self.is_working = False
             self.warning = "Выход заполнен"
             return
 
-        # Начинаем новый рецепт
-        if self.current_recipe is None and self.input_buffer:
-            input_type = self.input_buffer[0]
-            output_type = FURNACE_RECIPES.get(input_type)
-            if output_type:
-                needed = FURNACE_INPUT_COUNTS.get(input_type, 1)
-                count = sum(1 for x in self.input_buffer if x == input_type)
-                if count >= needed:
-                    for _ in range(needed):
-                        self.input_buffer.remove(input_type)
-                    self.current_recipe = (input_type, output_type)
-                    self.smelt_progress = 0.0
+        # A long job can consume one fuel item and resume from the next queued
+        # item. Remaining burn is kept for the following target, even while the
+        # input buffer is empty.
+        if self.fuel <= 0:
+            if not self.fuel_buffer:
+                self.is_working = False
+                self.warning = "Нет топлива"
+                return
+            self.burning_fuel_type = self.fuel_buffer.pop(0)
+            self.fuel = 1.0
 
-        # Плавим
-        if self.current_recipe:
-            self.is_working = True
-            self.fuel -= self.fuel_burn_rate * dt
-            self.smelt_progress += dt / self.smelt_time
-            self.work_progress = self.smelt_progress
+        self.is_working = True
+        self.fuel = max(0.0, self.fuel - self.fuel_burn_rate * dt)
+        self.smelt_progress += dt / self.smelt_time
+        self.work_progress = self.smelt_progress
 
-            if self.smelt_progress >= 1.0:
-                # Готово!
-                _, output_type = self.current_recipe
-                self.output_buffer.append(output_type)
-                self.current_recipe = None
-                self.smelt_progress = 0.0
-                self.work_progress = 0.0
-        else:
-            self.is_working = False
+        if self.smelt_progress >= 1.0:
+            _, output_type = self.current_recipe
+            self.output_buffer.append(output_type)
+            self.current_recipe = None
+            self.smelt_progress = 0.0
+            self.work_progress = 0.0
 
     def render_building(self, surface, camera):
         rect = self.get_pixel_rect()
@@ -184,6 +199,8 @@ class FurnaceStone(Building):
     def to_dict(self):
         d = super().to_dict()
         d['fuel'] = round(self.fuel, 2)
+        d['fuel_buffer'] = self.fuel_buffer.copy()
+        d['burning_fuel_type'] = self.burning_fuel_type
         d['input'] = self.input_buffer.copy()
         d['output'] = self.output_buffer.copy()
         d['recipe'] = list(self.current_recipe) if self.current_recipe else None
@@ -193,6 +210,10 @@ class FurnaceStone(Building):
     def load_from_dict(self, data):
         super().load_from_dict(data)
         self.fuel = data.get('fuel', 0.0)
+        self.fuel_buffer = data.get('fuel_buffer', [])
+        self.burning_fuel_type = data.get(
+            'burning_fuel_type', ItemType.COAL if self.fuel > 0 else None
+        )
         self.input_buffer = data.get('input', [])
         self.output_buffer = data.get('output', [])
         recipe = data.get('recipe')
