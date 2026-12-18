@@ -139,9 +139,10 @@ class GameConsole:
             self.scroll = max(0, self.scroll - 5)
 
         # Колесо мыши листает лог, а не камеру.
+        # Колесо вверх — к старым сообщениям (как PageUp), вниз — к новым.
         wheel = getattr(inp, 'mouse_wheel', 0)
         if wheel:
-            self.scroll = max(0, self.scroll - wheel * 3)
+            self.scroll = max(0, self.scroll + wheel * 3)
 
         max_scroll = max(0, len(self.log_lines) - self._visible_rows())
         self.scroll = min(self.scroll, max_scroll)

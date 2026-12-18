@@ -278,5 +278,56 @@ class ConsoleLanguageTests(unittest.TestCase):
         self.assertIn('Unknown command', out)
 
 
+class ConsoleScrollTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        pygame.display.set_mode((800, 600))
+
+    @classmethod
+    def tearDownClass(cls):
+        pygame.quit()
+
+    def test_mouse_wheel_up_scrolls_to_older_lines(self):
+        game = make_game()
+        console = game.console
+        console.open()
+        for i in range(60):
+            console.log(f"line {i}", "info")
+        self.assertEqual(console.scroll, 0)
+
+        # Колесо вверх (y > 0) — к старым сообщениям.
+        game.input.mouse_wheel = 1
+        console.handle_input()
+        self.assertGreater(console.scroll, 0,
+                           'wheel up must move the view to older lines')
+
+        # Колесо вниз (y < 0) — обратно к новым.
+        game.input.mouse_wheel = -2
+        console.handle_input()
+        self.assertEqual(console.scroll, 0,
+                         'wheel down must move back to the newest lines')
+        console.close()
+
+    def test_pageup_pagedown_match_wheel_direction(self):
+        game = make_game()
+        console = game.console
+        console.open()
+        for i in range(60):
+            console.log(f"line {i}", "info")
+
+        game.input.actions['text_pageup'] = True
+        console.handle_input()
+        up = console.scroll
+        self.assertGreater(up, 0, 'PageUp must show older lines')
+
+        game.input.actions.clear()
+        game.input.actions['text_pagedown'] = True
+        console.handle_input()
+        self.assertLess(console.scroll, up,
+                        'PageDown must move back towards newer lines')
+        console.close()
+
+
 if __name__ == '__main__':
     unittest.main()
