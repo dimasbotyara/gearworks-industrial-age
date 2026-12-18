@@ -44,6 +44,7 @@ class WorldRenderer:
 
         # Оптимизация: пропускаем кадры для тяжёлых слоёв
         self._heavy_frame_counter = 0
+        self._glint_surf = None
 
     def render(self, surface: pygame.Surface, camera):
         """Полная отрисовка мира."""
@@ -133,7 +134,14 @@ class WorldRenderer:
         if camera.zoom < 0.45 or low_q:
             return
         t = pygame.time.get_ticks() / 1000.0
-        glints = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        # Один и тот же буфер на все кадры: раньше каждый кадр выделялась и
+        # блиттилась полноэкранная SRCALPHA-поверхность, даже без воды в кадре.
+        if (self._glint_surf is None or
+                self._glint_surf.get_size() != surface.get_size()):
+            self._glint_surf = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        glints = self._glint_surf
+        glints.fill((0, 0, 0, 0))
+        drawn = False
         min_tx, min_ty, max_tx, max_ty = camera.get_visible_tile_range()
         # Ограничиваем работу: не больше ~400 тайлов за кадр
         span_x = max_tx - min_tx
@@ -169,7 +177,9 @@ class WorldRenderer:
                     glints, (190, 225, 235, alpha),
                     (int(sx) - w, int(sy) - int(w * 0.25),
                      w * 2, glint_h))
-        surface.blit(glints, (0, 0))
+                drawn = True
+        if drawn:
+            surface.blit(glints, (0, 0))
 
     def _update_and_render_particles(self, surface, camera):
         """Обновление и рендер частиц."""

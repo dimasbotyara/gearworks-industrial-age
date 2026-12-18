@@ -530,6 +530,7 @@ class Game:
                     self.settings['low_quality_mode'] = value
                     if self.grid is not None:
                         self.grid.low_quality = value
+                        self.grid.invalidate_render_cache()
                 elif result == 'back':
                     self._apply_pause_settings()
                     self._pause_screen = 'main'
@@ -1808,10 +1809,6 @@ class Game:
 
         # Ракетная шахта
         self._update_rocket_silo(dt)
-
-        # Мультиплеер
-        if self.network_client:
-            self.network_client.update(dt)
 
         # Мини-карта
         self.minimap.update(dt)

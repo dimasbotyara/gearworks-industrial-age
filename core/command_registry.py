@@ -427,6 +427,7 @@ def _cmd_grid(ctx: ConsoleContext, args: list):
     game.settings['show_grid'] = value
     if game.grid is not None:
         game.grid.show_grid = value
+        game.grid.invalidate_render_cache()
     ctx.out("console_grid_on" if value else "console_grid_off", "info")
 
 
@@ -499,6 +500,7 @@ def _cmd_lowquality(ctx: ConsoleContext, args: list):
     game.settings['low_quality_mode'] = value
     if game.grid is not None:
         game.grid.low_quality = value
+        game.grid.invalidate_render_cache()
     game.settings_manager.save(game.settings)
     ctx.out("console_lowq_on" if value else "console_lowq_off", "info")
 

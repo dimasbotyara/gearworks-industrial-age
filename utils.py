@@ -333,9 +333,23 @@ def draw_progress_bar(surface, x, y, w, h, progress, color_fill, color_bg=(30, 3
     pygame.draw.rect(surface, (80, 80, 80), (x, y, w, h), 1)
 
 
+_text_cache: dict = {}
+_TEXT_CACHE_LIMIT = 512
+
+
 def draw_text(surface, text, x, y, font, color=(220, 215, 200), anchor="topleft"):
-    """Нарисовать текст с якорем."""
-    rendered = font.render(str(text), True, color)
+    """Нарисовать текст с якорем.
+
+    Отрисованные строки кэшируются: HUD и подписи каждый кадр рисуют одни и
+    те же строки, а font.render — самая дорогая часть.
+    """
+    key = (font, str(text), tuple(color))
+    rendered = _text_cache.get(key)
+    if rendered is None:
+        rendered = font.render(str(text), True, color)
+        if len(_text_cache) >= _TEXT_CACHE_LIMIT:
+            _text_cache.clear()
+        _text_cache[key] = rendered
     rect = rendered.get_rect()
     setattr(rect, anchor, (x, y))
     surface.blit(rendered, rect)

@@ -11,6 +11,18 @@ from world.tile import Tile
 from utils import clamp
 
 
+def _pollution_key(pollution: float) -> int:
+    """Квантованный уровень загрязнения тайла для кэша поверхности.
+
+    -1 — тинта нет (загрязнение ниже порога). Иначе альфа тинта, округлённая
+    до шага 4. Пока ключ не меняется, перерисовывать чанк незачем: диффузия
+    и добыча меняют загрязнение каждые полсекунды, но видимый оттенок — нет.
+    """
+    if pollution <= 5.0:
+        return -1
+    return min(180, int(pollution * 0.3)) >> 2
+
+
 class Chunk:
     """
     Чанк мира. Содержит CHUNK_SIZE*CHUNK_SIZE тайлов.
@@ -31,6 +43,9 @@ class Chunk:
 
         self._surface = None
         self._dirty = True
+        # Ключи загрязнения, с которыми построена поверхность (None — тинт
+        # не рисуется и перестраивать чанк из-за загрязнения не нужно).
+        self._pollution_snapshot = None
         # Кэш масштабированных поверхностей: {(w, h): Surface}.
         # Без него каждый кадр все видимые чанки заново масштабировались
         # (pygame.transform.scale 512x512), что и давало лаги на макс. зуме.
@@ -70,6 +85,17 @@ class Chunk:
     def mark_dirty(self):
         self._dirty = True
 
+    def _pollution_keys(self) -> list:
+        return [_pollution_key(tile.pollution)
+                for row in self.tiles for tile in row]
+
+    def _refresh_pollution_dirty(self):
+        """Пометить чанк грязным, только если видимый тинт загрязнения сменился."""
+        if self._dirty or self._pollution_snapshot is None:
+            return
+        if self._pollution_keys() != self._pollution_snapshot:
+            self._dirty = True
+
     def update(self, dt: float, neighbor_chunks: dict = None):
         self._pollution_timer += dt
         if self._pollution_timer >= self._pollution_interval:
@@ -83,6 +109,7 @@ class Chunk:
         total = 0.0
         size = CHUNK_SIZE
         delta = [[0.0] * size for _ in range(size)]
+        touched_neighbors = []
 
         for ly in range(size):
             for lx in range(size):
@@ -100,7 +127,7 @@ class Chunk:
                     nc = neighbor_chunks[(self.cx, self.cy - 1)]
                     nc.tiles[size - 1][lx].pollution += diff
                     nc.total_pollution += diff
-                    nc.mark_dirty()
+                    touched_neighbors.append(nc)
                     delta[ly][lx] -= diff
 
                 if ly < size - 1:
@@ -110,7 +137,7 @@ class Chunk:
                     nc = neighbor_chunks[(self.cx, self.cy + 1)]
                     nc.tiles[0][lx].pollution += diff
                     nc.total_pollution += diff
-                    nc.mark_dirty()
+                    touched_neighbors.append(nc)
                     delta[ly][lx] -= diff
 
                 if lx > 0:
@@ -120,7 +147,7 @@ class Chunk:
                     nc = neighbor_chunks[(self.cx - 1, self.cy)]
                     nc.tiles[ly][size - 1].pollution += diff
                     nc.total_pollution += diff
-                    nc.mark_dirty()
+                    touched_neighbors.append(nc)
                     delta[ly][lx] -= diff
 
                 if lx < size - 1:
@@ -130,7 +157,7 @@ class Chunk:
                     nc = neighbor_chunks[(self.cx + 1, self.cy)]
                     nc.tiles[ly][0].pollution += diff
                     nc.total_pollution += diff
-                    nc.mark_dirty()
+                    touched_neighbors.append(nc)
                     delta[ly][lx] -= diff
 
                 decay = p * POLLUTION_DECAY_RATE
@@ -142,16 +169,17 @@ class Chunk:
                 tile = self.tiles[ly][lx]
                 tile.pollution = max(0.0, tile.pollution + delta[ly][lx])
                 total += tile.pollution
-                if delta[ly][lx] != 0:
-                    self._dirty = True
 
         self.total_pollution = total
+        self._refresh_pollution_dirty()
+        for nc in touched_neighbors:
+            nc._refresh_pollution_dirty()
 
     def add_pollution(self, lx: int, ly: int, amount: float):
         if 0 <= lx < CHUNK_SIZE and 0 <= ly < CHUNK_SIZE:
             self.tiles[ly][lx].pollution += amount
             self.total_pollution += amount
-            self._dirty = True
+            self._refresh_pollution_dirty()
 
     def add_building(self, building):
         if building not in self.buildings:
@@ -231,6 +259,8 @@ class Chunk:
                          low_quality: bool, grid=None):
         """Перестроить кэшированную поверхность чанка."""
         self._scaled_cache.clear()
+        self._pollution_snapshot = (self._pollution_keys()
+                                    if show_pollution else None)
         self._surface = pygame.Surface(
             (CHUNK_PIXEL_SIZE, CHUNK_PIXEL_SIZE), pygame.SRCALPHA
         )
@@ -256,7 +286,7 @@ class Chunk:
 
                 # Загрязнение
                 if show_pollution and tile.pollution > 5.0:
-                    alpha = min(180, int(tile.pollution * 0.3))
+                    alpha = _pollution_key(tile.pollution) << 2
                     t = alpha / 255.0
                     color = (
                         int(color[0] * (1 - t) + min(255, color[0] + 40) * t),
