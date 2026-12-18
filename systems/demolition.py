@@ -178,10 +178,9 @@ class CooperativeDemolition:
 
                 worker_count = len(session.workers)
                 session.progress += dt * worker_count
-                if session.kind == "colony":
-                    # Core demolition is real damage, not a hidden progress
-                    # bar. The colony's world-space health bar shows this
-                    # falling HP; several workers multiply the damage rate.
+                if session.kind in ("colony", "colony_structure", "larva"):
+                    # Organic targets take real HP damage rather than showing
+                    # a hidden work-only bar. Several workers multiply the rate.
                     target = session.target
                     take_damage = getattr(target, "take_damage", None)
                     if callable(take_damage):

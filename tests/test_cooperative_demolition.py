@@ -11,7 +11,7 @@ from buildings.walls import Wall
 from config import DEFAULT_SETTINGS, Direction, ItemType, TileType
 from core.game import Game
 from entities.player import Player
-from systems.biters import ParasiteManager
+from systems.biters import ParasiteManager, ParasiteLarva
 from systems.combat import CombatSystem
 from systems.fluid_system import FluidSystem
 from systems.power_grid import PowerGrid
@@ -154,6 +154,30 @@ class CooperativeDemolitionTests(unittest.TestCase):
         })
         self.assertIsNone(game._local_demolition_key)
         self.assertIsNone(game.player.active_tool)
+
+    def test_larva_can_be_chopped_with_axe_before_it_hatches(self):
+        game = make_game()
+        game.biters.create_colonies_from_data([{'tx': 20, 'ty': 20, 'seed': 18}])
+        colony = game.biters.colonies[0]
+        brood = next(structure for structure in game.biters.structures
+                     if structure.kind == 'brood_sac')
+        site = game.biters._find_larva_site(brood)
+        self.assertIsNotNone(site)
+        larva = ParasiteLarva(site[0], site[1], 'guardian', colony.colony_id)
+        self.assertTrue(game.grid.register_parasite_structure(larva))
+        game.biters.larvae.append(larva)
+
+        game.input.mouse_right = True
+        game.input.mouse_tile = site
+        game.input.mouse_world = (site[0] * 32 + 16, site[1] * 32 + 16)
+        game._handle_right_click()
+        self.assertIs(game._demolish_target, larva)
+        self.assertEqual(game.player.active_tool, 'axe')
+
+        game._update_demolish(game._demolish_total + .1)
+        self.assertNotIn(larva, game.biters.larvae)
+        self.assertIsNone(game.grid.get_parasite_structure_at(*site))
+        self.assertIsNone(game._demolish_target)
 
     def test_contextual_tools_use_axe_for_nature_and_colony_pickaxe_for_ore(self):
         game = make_game()

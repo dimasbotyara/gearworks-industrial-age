@@ -11,6 +11,8 @@ from utils import distance_sq, normalize, ObjectPool
 
 class Bullet:
     """Снаряд (пуля/снаряд танка)."""
+    is_projectile = True
+
     __slots__ = (
         'x', 'y', 'vx', 'vy', 'damage', 'speed',
         'alive', 'lifetime', 'max_lifetime',
@@ -342,7 +344,7 @@ class CombatSystem:
             ))
             d = distance_sq(bullet.x, bullet.y, tx, ty)
             if d < hit_radius * hit_radius:
-                target.take_damage(bullet.damage)
+                target.take_damage(bullet.damage, source=bullet)
                 self._record_impact(bullet.x, bullet.y)
                 bullet.alive = False
                 if not target.alive:

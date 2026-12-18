@@ -3,16 +3,24 @@ import os
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pygame
 
 from config import (
-    DEFAULT_SETTINGS, COLONY_LEVELS,
+    DEFAULT_SETTINGS, COLONY_LEVELS, PARASITE_STATS, TileType,
     COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
     ItemType,
 )
-from systems.biters import Biter, Parasite, ParasiteManager
+from systems.biters import (
+    Biter, Parasite, ParasiteManager, ParasiteLarva,
+    _BROOD_SPAWN_INTERVAL, _LARVA_HATCH_SECONDS,
+)
+from renderer.entity_renderer import EntityRenderer
 from world.grid import Grid
 from world.pollution import PollutionSystem
 
@@ -97,14 +105,31 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertGreater(grid.get_biomass_at(biomass_tx, biomass_ty), 0)
         self.assertTrue(grid.is_passable(biomass_tx, biomass_ty))
 
-    def test_colony_spawns_without_waiting_for_pollution_and_types_follow_level(self):
+    def test_brood_sac_spawns_species_specific_larvae_before_mobile_units(self):
         grid, manager = self.make_manager()
         colony = manager.colonies[0]
+        brood = next(structure for structure in manager.structures
+                     if structure.colony_id == colony.colony_id
+                     and structure.kind == 'brood_sac')
         before = len(manager.parasites)
-        colony.spawn_timer = COLONY_LEVELS[1]['spawn_cooldown']
+        brood.spawn_timer = _BROOD_SPAWN_INTERVAL[1]
         manager._do_spawning()
-        self.assertEqual(len(manager.parasites), before + 1)
-        self.assertEqual(manager.parasites[-1].species, 'sporeling')
+
+        self.assertEqual(len(manager.parasites), before,
+                         'a fresh birth must incubate before it can move')
+        self.assertEqual(len(manager.larvae), 1)
+        larva = manager.larvae[0]
+        self.assertEqual(larva.species, 'sporeling')
+        self.assertEqual(larva.hatch_duration, _LARVA_HATCH_SECONDS['sporeling'])
+        self.assertLess(larva.max_health, PARASITE_STATS['sporeling']['hp'])
+
+        larva.hatch_elapsed = larva.hatch_duration - .1
+        manager.update(.2)
+        self.assertEqual(len(manager.larvae), 0)
+        newborns = [parasite for parasite in manager.parasites
+                    if parasite.entity_id != '']
+        self.assertGreaterEqual(len(newborns), before + 1)
+        self.assertEqual(newborns[-1].species, 'sporeling')
 
         colony.growth = COLONY_LEVELS[3]['growth_required']
         colony.update(0.0, 0.0, grid)
@@ -113,6 +138,235 @@ class ParasiteColonyTests(unittest.TestCase):
         species = {name for name, _ in COLONY_LEVELS[3]['species']}
         for _ in range(8):
             self.assertIn(colony.spawn_parasite().species, species)
+
+    def test_parasite_health_is_halved_and_sporelings_can_die_to_one_shot(self):
+        self.assertEqual(
+            {species: stats['hp'] for species, stats in PARASITE_STATS.items()},
+            {'sporeling': 10, 'stalker': 31, 'mauler': 85, 'guardian': 220},
+        )
+        shot = SimpleNamespace(is_projectile=True)
+        lucky_sporeling = Parasite(0, 0, 'sporeling')
+        with patch('systems.biters.random.random', return_value=.29):
+            lucky_sporeling.take_damage(1, source=shot)
+        self.assertFalse(lucky_sporeling.alive)
+
+        surviving_sporeling = Parasite(0, 0, 'sporeling')
+        with patch('systems.biters.random.random', return_value=.31):
+            surviving_sporeling.take_damage(1, source=shot)
+        self.assertTrue(surviving_sporeling.alive)
+        self.assertEqual(surviving_sporeling.health, 9)
+
+    def test_destroyed_core_orphans_guards_then_disarms_and_damages_them(self):
+        grid, manager = self.make_manager()
+        colony = manager.colonies[0]
+        parasite = manager.parasites[0]
+        player = SimpleNamespace(x=parasite.x + 400, y=parasite.y,
+                                 alive=True, radius=10)
+        original = parasite.base_color
+
+        self.assertTrue(manager.destroy_colony(colony))
+        self.assertTrue(parasite.orphaned)
+        manager._update_ai_targets(player)
+        self.assertIs(parasite.target, player)
+
+        first_multiplier = parasite._update_orphan_status(2.5)
+        self.assertAlmostEqual(first_multiplier, .83, places=2)
+        self.assertFalse(parasite.no_attack)
+        self.assertNotEqual(parasite.color, original)
+        before_final_phase = parasite.health
+        final_multiplier = parasite._update_orphan_status(2.5)
+        self.assertEqual(final_multiplier, .27)
+        self.assertTrue(parasite.no_attack)
+        self.assertEqual(parasite.color, (124, 128, 130))
+        self.assertEqual(parasite.health, before_final_phase,
+                         'decay begins after the five-second warning phase')
+
+        hits = []
+        target = SimpleNamespace(
+            x=parasite.x + 2, y=parasite.y, radius=1, alive=True,
+            take_damage=lambda amount, source=None: hits.append(amount),
+        )
+        parasite.target = target
+        parasite.target_x, parasite.target_y = target.x, target.y
+        health_before_decay = parasite.health
+        parasite.update(1.0, grid)
+        self.assertEqual(hits, [], 'an orphan must not attack after the transition')
+        self.assertLess(parasite.health, health_before_decay)
+
+    def test_stuck_chaser_uses_a_detour_around_blocked_terrain(self):
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        grid.set_tile_type(11, 10, TileType.WATER)
+        parasite = Parasite(10 * 32 + 16, 10 * 32 + 16)
+        parasite.set_target_pos(12 * 32 + 16, 10 * 32 + 16)
+        start_y = parasite.y
+
+        for _ in range(500):
+            parasite.update(.016, grid)
+
+        self.assertGreater(abs(parasite.y - start_y), 20,
+                           'a blocked unit should sidestep instead of idling in a crowd')
+        self.assertLess((parasite.target_x - parasite.x) ** 2 +
+                        (parasite.target_y - parasite.y) ** 2, 64 ** 2)
+
+    def test_spore_spire_unlocks_and_buffs_its_colony(self):
+        grid, manager = self.make_manager()
+        colony = manager.colonies[0]
+        colony.growth = COLONY_LEVELS[2]['growth_required']
+        manager.update(.01)
+        manager.update(.01)  # the new spire's aura applies on the next simulation tick
+        spire = next(structure for structure in manager.structures
+                     if structure.colony_id == colony.colony_id
+                     and structure.kind == 'spore_spire')
+        parasite = manager.parasites[0]
+        self.assertAlmostEqual(parasite.colony_speed_multiplier, 1.12)
+        self.assertAlmostEqual(parasite.colony_damage_multiplier, 1.10)
+        self.assertTrue(manager.destroy_parasite_structure(spire))
+        manager._ensure_colony_supports(colony)
+        self.assertFalse(any(structure.kind == 'spore_spire'
+                             and structure.colony_id == colony.colony_id
+                             for structure in manager.structures),
+                         'a destroyed support building must not respawn for free')
+
+    def test_health_bars_are_drawn_in_a_separate_final_pass(self):
+        manager = ParasiteManager(Grid(dict(DEFAULT_SETTINGS)), None)
+        parasite = Parasite(200, 150, 'sporeling')
+        parasite.health -= 1
+        manager.biters.append(parasite)
+        game = SimpleNamespace(settings={}, biters=manager, network_client=None,
+                               player=None)
+        renderer = EntityRenderer(game)
+        camera = SimpleNamespace(
+            x=200, y=150, zoom=1.0,
+            world_to_screen=lambda x, y: (x, y),
+            is_visible=lambda *args, **kwargs: True,
+        )
+        events = []
+        surface = pygame.Surface((400, 300))
+        with patch.object(Parasite, 'render',
+                          lambda self, *_: events.append('body')):
+            with patch.object(Parasite, 'render_health_bar',
+                              lambda self, *_: events.append('health')):
+                renderer.render_biters(surface, camera)
+                renderer.render_health_bars(surface, camera)
+        self.assertEqual(events, ['body', 'health'])
+
+    def test_orphan_and_larva_state_survives_manager_save_round_trip(self):
+        grid, manager = self.make_manager()
+        colony = manager.colonies[0]
+        parasite = manager.parasites[0]
+        brood = next(structure for structure in manager.structures
+                     if structure.kind == 'brood_sac')
+        site = manager._find_larva_site(brood)
+        self.assertIsNotNone(site)
+        larva = ParasiteLarva(site[0], site[1], 'mauler', colony.colony_id)
+        self.assertTrue(grid.register_parasite_structure(larva))
+        manager.larvae.append(larva)
+        manager.destroy_colony(colony)
+        parasite._update_orphan_status(2.0)
+        larva.hatch_elapsed = 1.25
+
+        restored_grid = Grid(dict(DEFAULT_SETTINGS))
+        restored = ParasiteManager(restored_grid, None)
+        restored.load_from_dict(manager.to_dict())
+        restored_parasite = next(p for p in restored.parasites
+                                 if p.entity_id == parasite.entity_id)
+        restored_larva = next(item for item in restored.larvae
+                              if item.entity_id == larva.entity_id)
+        self.assertTrue(restored_parasite.orphaned)
+        self.assertAlmostEqual(restored_parasite.orphan_elapsed, 2.0)
+        self.assertTrue(restored_larva.orphaned)
+        self.assertAlmostEqual(restored_larva.hatch_elapsed, 1.25)
+        self.assertIs(restored_grid.get_parasite_structure_at(*site), restored_larva)
+
+    def test_full_world_save_load_restores_colonies_structures_and_orphans(self):
+        from entities.player import Player
+        from entities.vehicles import VehicleManager
+        from save.save_system import SaveSystem
+        from systems.combat import CombatSystem
+        from systems.crafting import CraftingSystem
+        from systems.fluid_system import FluidSystem
+        from systems.power_grid import PowerGrid
+        from systems.research import ResearchSystem
+        from world.trees import TreeManager
+
+        grid, manager = self.make_manager()
+        pollution = manager.pollution
+        # Keep one developed colony alive to verify its support buildings are
+        # part of the world save while a second colony's defenders go orphaned.
+        manager.create_colonies_from_data([{
+            'tx': 120, 'ty': 120, 'seed': 5678, 'level': 2,
+        }])
+        doomed = manager.colonies[0]
+        active = next(colony for colony in manager.colonies
+                      if colony.colony_id != doomed.colony_id)
+        active_brood = next(structure for structure in manager.structures
+                            if structure.colony_id == active.colony_id
+                            and structure.kind == 'brood_sac')
+        active_site = manager._find_larva_site(active_brood)
+        self.assertIsNotNone(active_site)
+        active_larva = ParasiteLarva(
+            active_site[0], active_site[1], 'stalker', active.colony_id
+        )
+        self.assertTrue(grid.register_parasite_structure(active_larva))
+        manager.larvae.append(active_larva)
+
+        doomed_brood = next(structure for structure in manager.structures
+                            if structure.colony_id == doomed.colony_id
+                            and structure.kind == 'brood_sac')
+        doomed_site = manager._find_larva_site(doomed_brood)
+        self.assertIsNotNone(doomed_site)
+        doomed_larva = ParasiteLarva(
+            doomed_site[0], doomed_site[1], 'mauler', doomed.colony_id
+        )
+        self.assertTrue(grid.register_parasite_structure(doomed_larva))
+        manager.larvae.append(doomed_larva)
+        doomed_guard = next(parasite for parasite in manager.parasites
+                            if parasite.colony_id == doomed.colony_id)
+        self.assertTrue(manager.destroy_colony(doomed))
+        doomed_guard._update_orphan_status(2.0)
+        doomed_larva.hatch_elapsed = 1.25
+        doomed_larva.orphan_elapsed = 2.0
+
+        game = SimpleNamespace(
+            settings=dict(DEFAULT_SETTINGS), world_meta={'seed': 1234},
+            player=Player(500, 500, 'Tester'), grid=grid,
+            tree_manager=TreeManager(grid), pollution=pollution,
+            power_grid=PowerGrid(grid), fluid_system=FluidSystem(grid),
+            combat=CombatSystem(), biters=manager, research=ResearchSystem(),
+            crafting=CraftingSystem(), vehicles=VehicleManager(),
+            rocket_silo=None, multiplayer_inventories={},
+            camera=SimpleNamespace(snap_to=lambda *_: None),
+            set_cheats_state=lambda *_args, **_kwargs: None,
+        )
+        expected_support_ids = {structure.entity_id
+                                for structure in manager.structures}
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch('save.save_system.SAVE_DIR', Path(temp_dir)):
+            self.assertTrue(SaveSystem().save('parasites.json', game))
+            self.assertTrue(SaveSystem().load('parasites.json', game))
+
+        restored = game.biters
+        restored_grid = game.grid
+        self.assertIn(doomed.colony_id, restored._destroyed_colony_ids)
+        self.assertTrue(any(colony.colony_id == active.colony_id
+                            for colony in restored.colonies))
+        self.assertEqual({structure.entity_id for structure in restored.structures},
+                         expected_support_ids)
+        self.assertIsNotNone(restored_grid.get_parasite_structure_at(*active_site))
+        restored_guard = next(parasite for parasite in restored.parasites
+                              if parasite.entity_id == doomed_guard.entity_id)
+        self.assertTrue(restored_guard.orphaned)
+        self.assertAlmostEqual(restored_guard.orphan_elapsed, 2.0)
+        restored_active_larva = next(larva for larva in restored.larvae
+                                     if larva.entity_id == active_larva.entity_id)
+        restored_doomed_larva = next(larva for larva in restored.larvae
+                                     if larva.entity_id == doomed_larva.entity_id)
+        self.assertFalse(restored_active_larva.orphaned)
+        self.assertTrue(restored_doomed_larva.orphaned)
+        self.assertAlmostEqual(restored_doomed_larva.hatch_elapsed, 1.25)
+        self.assertAlmostEqual(restored_doomed_larva.orphan_elapsed, 2.0)
+        self.assertIs(restored_grid.get_parasite_structure_at(*active_site),
+                      restored_active_larva)
 
     def test_destroyed_colony_clears_collision_then_reclaims_biomass_gradually(self):
         grid, manager = self.make_manager()

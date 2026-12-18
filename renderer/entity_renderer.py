@@ -15,6 +15,7 @@ class EntityRenderer:
     def __init__(self, game):
         self.game = game
         self.max_biters_rendered = game.settings.get('max_biters_rendered', 200)
+        self._visible_biters = []
 
     def render_players(self, surface: pygame.Surface, camera):
         """Отрисовка всех игроков (локальный + удалённые)."""
@@ -27,72 +28,71 @@ class EntityRenderer:
             self.game.network_client.render_remote_players(surface, camera)
 
     def render_biters(self, surface: pygame.Surface, camera) -> int:
-        """
-        Отрисовка мицелидов с оптимизациями:
-        - Culling: не рисуем за экраном
-        - Лимит: не больше max_biters_rendered
-        - LOD: далёкие мицелиды рисуются упрощённо
-        - Сортировка: ближайшие к камере рисуются в приоритете
-        """
-        if not self.game.biters:
+        """Draw colonies, their living support/egg structures, then mycelids."""
+        self._visible_biters = []
+        manager = self.game.biters
+        if not manager:
             return 0
 
-        biters = self.game.biters.biters
-        nests = self.game.biters.nests
+        for colony in manager.nests:
+            if colony.alive and camera.is_visible(colony.x, colony.y, margin=60):
+                colony.render(surface, camera)
+        for structure in manager.structures:
+            if structure.alive and camera.is_visible(structure.x, structure.y, margin=40):
+                structure.render(surface, camera)
+        for larva in manager.larvae:
+            if larva.alive and camera.is_visible(larva.x, larva.y, margin=35):
+                larva.render(surface, camera)
 
-        # Рисуем органические колонии
-        for nest in nests:
-            if not nest.alive:
-                continue
-            if camera.is_visible(nest.x, nest.y, margin=50):
-                nest.render(surface, camera)
-
-        # Сортируем мицелидов по расстоянию до центра камеры (ближние — приоритет)
         cam_x, cam_y = camera.x, camera.y
         visible_biters = []
-
-        for biter in biters:
+        for biter in manager.biters:
             if not biter.alive:
                 continue
-            # Быстрый culling
             sx, sy = camera.world_to_screen(biter.x, biter.y)
             if (-50 <= sx <= surface.get_width() + 50 and
                     -50 <= sy <= surface.get_height() + 50):
-                d_sq = distance_sq(cam_x, cam_y, biter.x, biter.y)
-                visible_biters.append((d_sq, biter))
+                visible_biters.append((distance_sq(cam_x, cam_y, biter.x, biter.y), biter))
 
-        # Сортируем по расстоянию и ограничиваем
-        visible_biters.sort(key=lambda x: x[0])
+        visible_biters.sort(key=lambda item: item[0])
+        self._visible_biters = [biter for _, biter in
+                                visible_biters[:self.max_biters_rendered]]
         rendered = 0
-
-        for d_sq, biter in visible_biters:
-            if rendered >= self.max_biters_rendered:
-                break
-
-            # LOD по расстоянию
+        for biter in self._visible_biters:
             screen_radius = max(1, int(biter.body_radius * camera.zoom))
-
             if screen_radius < 2:
-                # Самый далёкий LOD: одна точка
                 sx, sy = camera.world_to_screen(biter.x, biter.y)
-                pygame.draw.circle(surface, biter.color,
-                                   (int(sx), int(sy)), 1)
+                pygame.draw.circle(surface, biter.color, (round(sx), round(sy)), 1)
             elif screen_radius < 5:
-                # Средний LOD: кружок без деталей
                 sx, sy = camera.world_to_screen(biter.x, biter.y)
                 pygame.draw.circle(surface, biter.color,
-                                   (int(sx), int(sy)), screen_radius)
-                # Красные глаза
-                pygame.draw.circle(surface, (220, 40, 30),
-                                   (int(sx) + screen_radius // 3,
-                                    int(sy) - screen_radius // 3), 1)
+                                   (round(sx), round(sy)), screen_radius)
+                eye = tuple(min(255, channel + 50) for channel in biter.color)
+                pygame.draw.circle(surface, eye,
+                                   (round(sx + screen_radius * .35),
+                                    round(sy - screen_radius * .30)), 1)
             else:
-                # Полный рендер
                 biter.render(surface, camera)
-
             rendered += 1
-
         return rendered
+
+    def render_health_bars(self, surface: pygame.Surface, camera):
+        """Render HP bars last so overlapping sprites can never cover them."""
+        manager = self.game.biters
+        if not manager:
+            return
+        for colony in manager.nests:
+            if colony.alive and camera.is_visible(colony.x, colony.y, margin=70):
+                colony.render_health_bar(surface, camera)
+        for structure in manager.structures:
+            if structure.alive and camera.is_visible(structure.x, structure.y, margin=45):
+                structure.render_health_bar(surface, camera)
+        for larva in manager.larvae:
+            if larva.alive and camera.is_visible(larva.x, larva.y, margin=35):
+                larva.render_health_bar(surface, camera)
+        for biter in self._visible_biters:
+            if biter.alive:
+                biter.render_health_bar(surface, camera)
 
     def render_damage_numbers(self, surface, camera, damage_events: list):
         """

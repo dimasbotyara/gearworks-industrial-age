@@ -640,6 +640,8 @@ class GameClient:
                                                       self.game.pollution.evolution)
         if self.game.biters and 'colonies' in data:
             self.game.biters.sync_colonies_from_data(data.get('colonies', []))
+        if self.game.biters:
+            self.game.biters.sync_dynamic_entities_from_data(data)
         if self.game.grid and 'biomass' in data:
             replace_biomass = getattr(self.game.grid, 'replace_biomass_snapshot', None)
             if callable(replace_biomass):

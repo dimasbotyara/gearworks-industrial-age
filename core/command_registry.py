@@ -1100,8 +1100,9 @@ def _cmd_colony(ctx: ConsoleContext, args: list):
     game = ctx.game
     tx, ty = game.input.mouse_tile
     colony = ParasiteColony(int(tx), int(ty))
-    colony.activate(game.grid)
-    game.biters.colonies.append(colony)
+    if not game.biters.add_colony(colony, spawn_initial_defenders=True):
+        ctx.out("console_colony_spawned", "warn")
+        return
     ctx.out("console_colony_spawned", "success")
 
 
@@ -1115,6 +1116,7 @@ def _cmd_peace(ctx: ConsoleContext, args: list):
     if value:
         for parasite in game.biters.parasites:
             parasite.target = None
+            parasite.target_x = parasite.target_y = 0.0
     ctx.out("console_peace_on" if value else "console_peace_off", "success")
 
 

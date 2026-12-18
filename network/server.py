@@ -284,7 +284,7 @@ class GameServer:
         if not callable(resolver):
             return None
         kind = data.get('kind', 'building')
-        if kind not in ('building', 'colony'):
+        if kind not in ('building', 'colony', 'colony_structure', 'larva'):
             return None
         try:
             return resolver(kind, int(data.get('tx', 0)), int(data.get('ty', 0)))
@@ -394,11 +394,27 @@ class GameServer:
                 biter_timer = 0.0
                 if self.game.biters:
                     biter_data = {
+                        # Keep the legacy key for older clients, while the
+                        # stable-ID snapshot also carries colony-loss and egg state.
                         'biters': [
-                            {'x': round(b.x, 1), 'y': round(b.y, 1),
-                             'hp': round(b.health, 1), 'type': b.size_type}
-                            for b in self.game.biters.biters[:100]
+                            {'id': b.entity_id, 'x': round(b.x, 1), 'y': round(b.y, 1),
+                             'hp': round(b.health, 1), 'type': b.size_type,
+                             'colony_id': b.colony_id, 'orphaned': b.orphaned,
+                             'orphan_elapsed': round(b.orphan_elapsed, 3)}
+                            for b in self.game.biters.biters
                         ],
+                        'parasites': [parasite.to_dict()
+                                      for parasite in self.game.biters.biters
+                                      if parasite.alive],
+                        'structures': [structure.to_dict()
+                                       for structure in self.game.biters.structures
+                                       if structure.alive],
+                        'larvae': [larva.to_dict()
+                                   for larva in self.game.biters.larvae
+                                   if larva.alive],
+                        'destroyed_colonies': sorted(
+                            self.game.biters._destroyed_colony_ids
+                        ),
                         'colonies': [colony.to_dict()
                                      for colony in self.game.biters.colonies],
                         # Include every actual infected cell, including a

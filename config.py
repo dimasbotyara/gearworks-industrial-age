@@ -398,10 +398,12 @@ COLONY_LEVELS = {
 }
 
 PARASITE_STATS = {
-    "sporeling": {"hp": 20, "speed": 66, "damage": 5, "radius": 6},
-    "stalker":   {"hp": 62, "speed": 73, "damage": 12, "radius": 9},
-    "mauler":    {"hp": 170, "speed": 62, "damage": 28, "radius": 13},
-    "guardian":  {"hp": 440, "speed": 48, "damage": 48, "radius": 18},
+    # Mycelids are deliberately much more fragile than their old prototypes;
+    # a sporeling can also die outright from a direct shot (30% chance).
+    "sporeling": {"hp": 10, "speed": 66, "damage": 5, "radius": 6},
+    "stalker":   {"hp": 31, "speed": 73, "damage": 12, "radius": 9},
+    "mauler":    {"hp": 85, "speed": 62, "damage": 28, "radius": 13},
+    "guardian":  {"hp": 220, "speed": 48, "damage": 48, "radius": 18},
 }
 
 # Legacy aliases keep older saved data and external code loading cleanly.
