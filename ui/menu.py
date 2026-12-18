@@ -12,11 +12,20 @@ ui/menu.py — Главное меню: Одиночная, Мультиплее
 """
 import logging
 import math
+import random
 import pygame
 from config import Colors
 from utils import draw_text, create_font, scale_ui
 from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
+from ui.menu_backgrounds import (
+    BACKGROUND_COUNT,
+    FADE_DURATION,
+    SWITCH_INTERVAL,
+    draw_background,
+    pick_next_background,
+    smoothstep,
+)
 from ui.settings_screen import SettingsScreen
 
 
@@ -219,8 +228,19 @@ class MainMenu:
         self._lan_hosts = []
         self._lan_scan_timer = 0.0
 
-        # Анимация фона
+        # Автоматическая ротация фоновых сцен. Экран меню начинает
+        # с уже существующего индустриального фона; дальше выбор
+        # взвешен в пользу сцен, ещё не показанных в текущем цикле.
         self._bg_timer = 0.0
+        self._bg_switch_timer = 0.0
+        self._bg_current = 0
+        self._bg_from = None
+        self._bg_transition_elapsed = 0.0
+        self._bg_seen = {self._bg_current}
+        self._bg_rng = random.Random()
+        self._bg_surface_size = None
+        self._bg_from_surface = None
+        self._bg_to_surface = None
 
         # Кэш раскладки
         self._layout_key = None
@@ -556,8 +576,45 @@ class MainMenu:
                 logger.warning("Could not save settings from the menu.",
                                exc_info=True)
 
-    def update(self, dt):
+    def _start_next_background(self):
+        """Выбрать следующую сцену; переключение доступно только таймеру."""
+        # После полного цикла начинаем новый, считая текущую сцену уже
+        # показанной, а остальные снова предпочитаем.
+        if len(self._bg_seen) >= BACKGROUND_COUNT:
+            self._bg_seen = {self._bg_current}
+        next_index = pick_next_background(
+            self._bg_current, self._bg_seen, rng=self._bg_rng,
+        )
+        self._bg_from = self._bg_current
+        self._bg_current = next_index
+        self._bg_seen.add(next_index)
+        self._bg_transition_elapsed = 0.0
+
+    def _update_backgrounds(self, dt):
+        """Продвинуть анимацию и переключать сцены ровно раз в 7 секунд."""
+        dt = max(0.0, float(dt))
         self._bg_timer += dt
+        remaining = dt
+
+        # Обрабатываем и большие dt без пропуска периода ротации.
+        while remaining > 1e-9:
+            until_switch = max(0.0, SWITCH_INTERVAL - self._bg_switch_timer)
+            step = min(remaining, until_switch)
+            self._bg_switch_timer += step
+            remaining -= step
+
+            if self._bg_from is not None:
+                self._bg_transition_elapsed += step
+                if self._bg_transition_elapsed >= FADE_DURATION:
+                    self._bg_from = None
+                    self._bg_transition_elapsed = 0.0
+
+            if self._bg_switch_timer >= SWITCH_INTERVAL - 1e-9:
+                self._bg_switch_timer = 0.0
+                self._start_next_background()
+
+    def update(self, dt):
+        self._update_backgrounds(dt)
         if hasattr(self, 'settings_screen'):
             self.settings_screen.update(dt)
         if self.screen == 'mp_join' and self._lan_scanner:
@@ -573,7 +630,7 @@ class MainMenu:
         self._ensure_layout(surface)
         surface.fill(Colors.UI_BG)
 
-        # Декоративные шестерни на фоне
+        # Анимированный фон меню (ротация не управляется вводом).
         self._draw_background(surface)
 
         if self.screen == 'main':
@@ -590,51 +647,29 @@ class MainMenu:
             self._render_mp_join(surface)
 
     def _draw_background(self, surface):
-        """Анимированный индустриальный фон (gruvbox)."""
-        sw, sh = self._sw, self._sh
+        """Нарисовать текущий фон и, если нужно, плавный кроссфейд."""
+        sw, sh = surface.get_size()
+        if self._bg_from is None:
+            draw_background(surface, self._bg_current, self._bg_timer, sw, sh)
+            return
 
-        # Тёплый вертикальный градиент сверху (гладкий, без полос)
-        grad_h = int(sh * 0.35)
-        if grad_h > 8:
-            grad = pygame.Surface((1, max(8, grad_h // 8)))
-            for i in range(grad.get_height()):
-                t_frac = i / grad.get_height()
-                c = (
-                    int(Colors.UI_BG[0] + 7 * (1 - t_frac)),
-                    int(Colors.UI_BG[1] + 5 * (1 - t_frac)),
-                    int(Colors.UI_BG[2] + 3 * (1 - t_frac)),
-                )
-                grad.set_at((0, i), c)
-            grad = pygame.transform.smoothscale(grad, (sw, grad_h))
-            surface.blit(grad, (0, 0))
+        size = (sw, sh)
+        if self._bg_surface_size != size:
+            self._bg_from_surface = pygame.Surface(size)
+            self._bg_to_surface = pygame.Surface(size)
+            self._bg_surface_size = size
 
-        # Тёмные шестерни (позиции от размера экрана, размеры от UI_SCALE)
-        gears = (
-            (0.10, 0.82, scale_ui(70), 0.20),
-            (0.30, 0.92, scale_ui(95), -0.14),
-            (0.55, 0.84, scale_ui(120), 0.10),
-            (0.78, 0.90, scale_ui(150), -0.08),
-            (1.02, 0.80, scale_ui(190), 0.06),
-        )
-        for i, (fx, fy, r, speed) in enumerate(gears):
-            angle = self._bg_timer * speed
-            cx = int(sw * fx)
-            cy = int(sh * fy)
-            color = (48 + i * 4, 43 + i * 3, 38 + i * 2)
-            self._draw_gear(surface, cx, cy, r, angle, color)
-
-    def _draw_gear(self, surface, cx, cy, r, angle, color, teeth=10):
-        """Стилизованная шестерня-контур."""
-        ring_w = max(2, r // 12)
-        pygame.draw.circle(surface, color, (cx, cy), r, ring_w)
-        pygame.draw.circle(surface, color, (cx, cy), max(2, r // 5), ring_w)
-        for j in range(teeth):
-            a = angle + j * (2 * math.pi / teeth)
-            gx = int(cx + math.cos(a) * r)
-            gy = int(cy + math.sin(a) * r)
-            ix = int(cx + math.cos(a) * (r - ring_w * 2.2))
-            iy = int(cy + math.sin(a) * (r - ring_w * 2.2))
-            pygame.draw.line(surface, color, (ix, iy), (gx, gy), ring_w)
+        draw_background(self._bg_from_surface, self._bg_from,
+                        self._bg_timer, sw, sh)
+        draw_background(self._bg_to_surface, self._bg_current,
+                        self._bg_timer, sw, sh)
+        progress = smoothstep(self._bg_transition_elapsed / FADE_DURATION)
+        self._bg_from_surface.set_alpha(None)
+        self._bg_to_surface.set_alpha(None)
+        surface.blit(self._bg_from_surface, (0, 0))
+        self._bg_to_surface.set_alpha(int(255 * progress))
+        surface.blit(self._bg_to_surface, (0, 0))
+        self._bg_to_surface.set_alpha(None)
 
     # ---- Общие элементы ----
     def _draw_panel(self, surface, rect):
