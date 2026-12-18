@@ -364,8 +364,12 @@ PARASITE_MAX_PER_COLONY = 18
 COLONY_GROWTH_BASE = 1.0
 COLONY_GROWTH_FROM_POLLUTION = 0.035
 COLONY_TERRITORY_GROW_INTERVAL = 0.75
-COLONY_BIOMASS_RECLAIM_INTERVAL = 2.0
-COLONY_BIOMASS_RECLAIM_FADE_SECONDS = 9.0
+# Reclaimed territory fades in small visible steps and clears in roughly 36s.
+COLONY_BIOMASS_RECLAIM_INTERVAL = 0.5
+COLONY_BIOMASS_RECLAIM_FADE_SECONDS = 36.0
+COLONY_MANUAL_MINE_SECONDS = 60.0
+COLONY_STARTING_DEFENDERS_MIN = 2
+COLONY_STARTING_DEFENDERS_MAX = 4
 
 # ``growth_required`` is cumulative colony growth.  Territory radius is in
 # tiles and stays deliberately compact: a settlement is a physical landmark,

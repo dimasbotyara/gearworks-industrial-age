@@ -19,6 +19,7 @@ from config import (
     COLONY_LEVELS, COLONY_GROWTH_BASE, COLONY_GROWTH_FROM_POLLUTION,
     COLONY_TERRITORY_GROW_INTERVAL,
     COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
+    COLONY_STARTING_DEFENDERS_MIN, COLONY_STARTING_DEFENDERS_MAX,
 )
 from utils import distance_sq, draw_progress_bar
 
@@ -253,6 +254,14 @@ class ParasiteColony:
         self.seed = int(data.get(
             "seed", (self.tx * 73856093 ^ self.ty * 19349663 ^ 0x5E771E) & 0x7FFFFFFF
         ))
+        default_defenders = random.Random(self.seed ^ 0xD3F3).randint(
+            COLONY_STARTING_DEFENDERS_MIN, COLONY_STARTING_DEFENDERS_MAX
+        )
+        self.starting_defenders = max(
+            COLONY_STARTING_DEFENDERS_MIN,
+            min(COLONY_STARTING_DEFENDERS_MAX,
+                int(data.get("starting_defenders", default_defenders))),
+        )
         self.level = max(1, min(4, int(data.get("level", 1))))
         self.growth = max(0.0, float(data.get("growth", 0.0)))
         self.age = max(0.0, float(data.get("age", 0.0)))
@@ -448,14 +457,30 @@ class ParasiteColony:
         isx, isy = round(sx), round(sy)
         pulse = 1.0 + .06 * math.sin(self._pulse_timer * 2.2)
         outer = max(7, round(r * pulse))
+        # Tiny distant colonies need only a clear silhouette. This also skips
+        # several temporary surfaces and decorative draw calls per core.
+        if outer <= 12:
+            pygame.draw.ellipse(surface, Colors.COLONY_FLESH_DARK,
+                                (isx - outer, isy - max(5, outer // 2),
+                                 outer * 2, max(10, outer)))
+            pygame.draw.ellipse(surface, Colors.COLONY_FLESH,
+                                (isx - outer + 2, isy - max(4, outer // 2) + 2,
+                                 max(1, outer * 2 - 4), max(6, outer - 4)))
+            pygame.draw.circle(surface, Colors.COLONY_FLESH_LIGHT,
+                               (isx, isy), max(2, outer // 3))
+            if self.health < self.max_health:
+                width = max(20, outer * 2)
+                draw_progress_bar(surface, isx - width // 2, isy - outer - 9,
+                                  width, max(2, round(3 * camera.zoom)),
+                                  self.health / self.max_health, Colors.UI_HEALTH_RED)
+            return
+
         rng = random.Random(self.seed)
 
         # Low, uneven organic base: it follows the actual core scale and is
         # built from ridges/lobes instead of a single coloured circle.
-        shadow = pygame.Surface((outer * 4, outer * 3), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow, (20, 5, 18, 120),
-                            (outer // 2, outer, outer * 3, outer))
-        surface.blit(shadow, (isx - outer * 2, isy - outer))
+        pygame.draw.ellipse(surface, (42, 12, 34),
+                            (isx - outer * 2, isy, outer * 3, outer))
         points = []
         lobes = 9 + self.level * 2
         for index in range(lobes):
@@ -510,6 +535,7 @@ class ParasiteColony:
             "seed": self.seed,
             "level": self.level,
             "growth": round(self.growth, 3),
+            "starting_defenders": self.starting_defenders,
             "age": round(self.age, 3),
             "health": round(self.health, 2),
             "alive": self.alive,
@@ -548,13 +574,21 @@ class ParasiteManager:
     def parasites(self) -> list[Parasite]:
         return self.biters
 
-    def create_colonies_from_data(self, colonies_data: list) -> None:
+    def create_colonies_from_data(self, colonies_data: list,
+                                  spawn_initial_defenders: bool = True) -> None:
         for data in colonies_data or []:
             if not isinstance(data, dict):
                 continue
             colony = ParasiteColony(data.get("tx", 0), data.get("ty", 0), data)
             self.nests.append(colony)
             colony.activate(self.grid)
+            if spawn_initial_defenders and colony.alive:
+                # Keep the colony's normal cooldown intact: the starting
+                # guards are additional to its first scheduled spawn.
+                spawn_timer = colony.spawn_timer
+                for _ in range(colony.starting_defenders):
+                    self.biters.append(colony.spawn_parasite())
+                colony.spawn_timer = spawn_timer
 
     def create_nests_from_data(self, nests_data: list) -> None:
         """Compatibility name used by existing generated worlds/saves."""
@@ -608,7 +642,7 @@ class ParasiteManager:
         self.siege_target = None
         self.siege_spawn_multiplier = 1.0
 
-    def update(self, dt: float):
+    def update(self, dt: float, player=None):
         self._ai_timer += dt
         self._spawn_timer += dt
 
@@ -625,6 +659,8 @@ class ParasiteManager:
         for parasite in dead_parasites:
             if parasite in self.biters:
                 self.biters.remove(parasite)
+
+        self._resolve_parasite_collisions(player)
 
         dead_colonies = []
         for colony in self.nests:
@@ -643,7 +679,71 @@ class ParasiteManager:
             self._do_spawning()
         if self._ai_timer >= self._ai_interval:
             self._ai_timer = 0.0
-            self._update_ai_targets()
+            self._update_ai_targets(player)
+
+    def _resolve_parasite_collisions(self, player=None) -> None:
+        """Separate overlapping mycelids with a small spatial hash.
+
+        The bucket pass keeps this close to O(n) even at the population cap,
+        instead of comparing every pair of units on every frame.
+        """
+        cell_size = 64.0
+        buckets: dict[tuple[int, int], list[Parasite]] = {}
+        alive = [parasite for parasite in self.biters if parasite.alive]
+        for parasite in alive:
+            key = (int(parasite.x // cell_size), int(parasite.y // cell_size))
+            buckets.setdefault(key, []).append(parasite)
+
+        neighbor_offsets = ((0, 0), (1, -1), (1, 0), (1, 1), (0, 1))
+        for (bx, by), members in buckets.items():
+            for ox, oy in neighbor_offsets:
+                nearby = buckets.get((bx + ox, by + oy), ())
+                if ox == 0 and oy == 0:
+                    pairs = ((members[i], members[j])
+                             for i in range(len(members))
+                             for j in range(i + 1, len(members)))
+                else:
+                    pairs = ((first, second) for first in members
+                             for second in nearby)
+                for first, second in pairs:
+                    dx, dy = second.x - first.x, second.y - first.y
+                    minimum = first.body_radius + second.body_radius
+                    distance_sq_value = dx * dx + dy * dy
+                    if distance_sq_value >= minimum * minimum:
+                        continue
+                    if distance_sq_value <= 1e-8:
+                        dx, dy = 1.0, 0.0
+                        distance = 1.0
+                    else:
+                        distance = math.sqrt(distance_sq_value)
+                    push = (minimum - distance) * 0.5
+                    nx, ny = dx / distance, dy / distance
+                    self._try_separate(first, -nx * push, -ny * push)
+                    self._try_separate(second, nx * push, ny * push)
+
+        if player is None or not getattr(player, "alive", False):
+            return
+        player_radius = float(getattr(player, "radius", 10))
+        for parasite in alive:
+            dx, dy = parasite.x - player.x, parasite.y - player.y
+            minimum = parasite.body_radius + player_radius
+            distance_sq_value = dx * dx + dy * dy
+            if distance_sq_value >= minimum * minimum:
+                continue
+            if distance_sq_value <= 1e-8:
+                dx, dy = 1.0, 0.0
+                distance = 1.0
+            else:
+                distance = math.sqrt(distance_sq_value)
+            push = minimum - distance
+            self._try_separate(parasite, dx / distance * push,
+                               dy / distance * push)
+
+    def _try_separate(self, parasite: Parasite, dx: float, dy: float) -> None:
+        new_x, new_y = parasite.x + dx, parasite.y + dy
+        tx, ty = int(new_x // TILE_SIZE), int(new_y // TILE_SIZE)
+        if self.grid.is_passable_for_biter(tx, ty):
+            parasite.x, parasite.y = new_x, new_y
 
     def _population_for(self, colony_id: str) -> int:
         return sum(1 for parasite in self.biters
@@ -672,7 +772,7 @@ class ParasiteManager:
                 parasite = colony.spawn_parasite()
                 self.biters.append(parasite)
 
-    def _update_ai_targets(self):
+    def _update_ai_targets(self, player=None):
         if self.peaceful:
             # Чит «мирный режим»: цели снимаются, мицелиды бездействуют.
             for parasite in self.biters:
@@ -685,6 +785,22 @@ class ParasiteManager:
                     parasite.target = self.siege_target
                     parasite.target_x, parasite.target_y = target_x, target_y
             return
+
+        # Colonies actively defend their cores when the engineer gets close,
+        # even on a clean map where the pollution-driven attack system is idle.
+        if player is not None and getattr(player, "alive", False):
+            for parasite in self.biters:
+                if parasite.target is player:
+                    parasite.target = None
+            alert_radius_sq = (TILE_SIZE * 12) ** 2
+            for colony in self.nests:
+                if not colony.alive or distance_sq(
+                        player.x, player.y, colony.x, colony.y) > alert_radius_sq:
+                    continue
+                for parasite in self.biters:
+                    if parasite.alive and parasite.colony_id == colony.colony_id:
+                        parasite.target = player
+                        parasite.target_x, parasite.target_y = player.x, player.y
 
         most_polluted = self.grid.get_most_polluted_chunk()
         if most_polluted is None:
@@ -725,11 +841,25 @@ class ParasiteManager:
                 "timer": 0.0,
             })
         self.nests.remove(colony)
-        # Orphaned parasites eventually stop defending a non-existent core;
-        # they remain attackable and are not silently deleted.
+        # Freed defenders do not turn into inert scenery: they immediately
+        # seek the nearest living factory/building, even before pollution exists.
+        living_buildings = [building for building in self.grid.all_buildings
+                            if getattr(building, "alive", False)]
         for parasite in self.biters:
-            if parasite.colony_id == colony.colony_id:
-                parasite.colony_id = None
+            if parasite.colony_id != colony.colony_id:
+                continue
+            parasite.colony_id = None
+            if living_buildings:
+                target = min(
+                    living_buildings,
+                    key=lambda building: distance_sq(
+                        parasite.x, parasite.y, *building.get_center_world()
+                    ),
+                )
+                parasite.target = target
+                parasite.target_x, parasite.target_y = target.get_center_world()
+            else:
+                parasite.set_target_pos(colony.x, colony.y)
         return True
 
     def _update_reclamation(self, dt: float):
@@ -738,32 +868,43 @@ class ParasiteManager:
         finished = []
         for record in self._reclaiming:
             record["timer"] = float(record.get("timer", 0.0)) + dt
+            if record["timer"] < COLONY_BIOMASS_RECLAIM_INTERVAL:
+                continue
+            step_dt = record["timer"]
+            record["timer"] = 0.0
             pending = record.get("pending", [])
             cursor = int(record.get("cursor", 0))
             active = record.setdefault("active", {})
-            while (record["timer"] >= COLONY_BIOMASS_RECLAIM_INTERVAL and
-                   cursor < len(pending)):
-                record["timer"] -= COLONY_BIOMASS_RECLAIM_INTERVAL
-                tx, ty = pending[cursor]
-                cursor += 1
-                key = f"{tx},{ty}"
-                active[key] = self.grid.get_biomass_at(tx, ty)
-            record["cursor"] = cursor
 
-            for key, amount in list(active.items()):
+            # Older saves may contain a queued one-cell-at-a-time reclaim.
+            # Start the remaining cells together so the whole patch recovers
+            # in tens of seconds rather than taking many minutes.
+            for tx, ty in pending[cursor:]:
+                active[f"{tx},{ty}"] = self.grid.get_biomass_at(tx, ty)
+            record["cursor"] = len(pending)
+
+            originals = record.setdefault("originals", {})
+            for key, amount in active.items():
+                originals.setdefault(key, float(amount))
+            elapsed = float(record.get("elapsed", 0.0)) + step_dt
+            record["elapsed"] = elapsed
+            remaining = max(0.0, 1.0 - elapsed / COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
+            for key in list(active):
                 try:
                     tx_text, ty_text = key.split(",", 1)
                     tx, ty = int(tx_text), int(ty_text)
                 except (AttributeError, ValueError):
                     active.pop(key, None)
+                    originals.pop(key, None)
                     continue
-                new_amount = max(0.0, float(amount) - dt / COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
+                new_amount = float(originals.get(key, active[key])) * remaining
                 self.grid.set_biomass(tx, ty, new_amount)
                 if new_amount <= 0.001:
                     active.pop(key, None)
+                    originals.pop(key, None)
                 else:
                     active[key] = new_amount
-            if cursor >= len(pending) and not active:
+            if record["cursor"] >= len(pending) and not active:
                 finished.append(record)
         for record in finished:
             self._reclaiming.remove(record)
@@ -796,6 +937,9 @@ class ParasiteManager:
             "cursor": int(record.get("cursor", 0)),
             "active": {str(key): round(float(value), 4)
                        for key, value in record.get("active", {}).items()},
+            "originals": {str(key): round(float(value), 4)
+                          for key, value in record.get("originals", {}).items()},
+            "elapsed": round(float(record.get("elapsed", 0.0)), 3),
             "timer": round(float(record.get("timer", 0.0)), 4),
         }
 
@@ -830,10 +974,16 @@ class ParasiteManager:
             for key, amount in raw.get("active", {}).items():
                 if isinstance(key, str):
                     active[key] = max(0.0, float(amount))
+            originals = {}
+            for key, amount in raw.get("originals", {}).items():
+                if isinstance(key, str):
+                    originals[key] = max(0.0, float(amount))
             self._reclaiming.append({
                 "pending": pending,
                 "cursor": max(0, min(len(pending), int(raw.get("cursor", 0)))),
                 "active": active,
+                "originals": originals,
+                "elapsed": max(0.0, float(raw.get("elapsed", 0.0))),
                 "timer": max(0.0, float(raw.get("timer", 0.0))),
             })
 

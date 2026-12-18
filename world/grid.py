@@ -59,6 +59,13 @@ class Grid:
         self._neighbor_cache: dict = {}
         self._neighbor_dirty = True
 
+        # Gradually cache a one-screen halo around the viewport. This avoids
+        # a burst of hundreds of tile redraws when zooming out, while keeping
+        # the next ring of terrain ready in the background.
+        self._prefetch_key = None
+        self._prefetch_queue: list[tuple[int, int]] = []
+        self._prefetch_cursor = 0
+
     # =========================================================
     # ДОСТУП К ЧАНКАМ
     # =========================================================
@@ -474,13 +481,13 @@ class Grid:
     # =========================================================
     # РЕНДЕР
     # =========================================================
-    # Бюджет обновления уже отрисованных чанков. Пустые поверхности,
-    # появившиеся после быстрого зума, строятся все сразу: иначе на экране
-    # появлялись коричневые заглушки и видимые чанки моргали.
+    # Visible surfaces are rebuilt incrementally; a short-lived flat fallback
+    # is cheaper than freezing the entire frame after a large zoom-out.
     REBUILD_BUDGET_PER_FRAME = 8
+    PREFETCH_BUDGET_PER_FRAME = 1
 
     def render(self, surface: pygame.Surface, camera):
-        """Отрисовать все видимые чанки без мигания при зуме."""
+        """Draw visible chunks and incrementally cache a one-screen halo."""
         min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
         visible_chunks = []
         for cy in range(min_cy, max_cy):
@@ -488,18 +495,16 @@ class Grid:
                 if 0 <= cx < WORLD_SIZE_CHUNKS and 0 <= cy < WORLD_SIZE_CHUNKS:
                     visible_chunks.append(self.get_chunk(cx, cy))
 
-        # Старые поверхности можно обновлять порциями. Но если чанк ещё ни
-        # разу не был построен, откладывать его нельзя: заглушка заметна при
-        # каждом резком отдалении. Поэтому резервируем бюджет под все такие
-        # чанки, а обычные dirty-обновления по-прежнему ограничены.
-        missing_surfaces = sum(
-            1 for chunk in visible_chunks if chunk._surface is None
+        # Prioritize chunks nearest the camera so a zoom-out fills the central
+        # view first rather than spending its rebuild budget in a corner.
+        visible_chunks.sort(key=lambda chunk:
+            (chunk.world_x + CHUNK_PIXEL_SIZE / 2 - camera.x) ** 2 +
+            (chunk.world_y + CHUNK_PIXEL_SIZE / 2 - camera.y) ** 2
         )
-        budget = self.REBUILD_BUDGET_PER_FRAME + missing_surfaces
-
+        budget = self.REBUILD_BUDGET_PER_FRAME
         for chunk in visible_chunks:
             needs_rebuild = chunk._dirty or chunk._surface is None
-            allow = budget > 0
+            allow = not needs_rebuild or budget > 0
             if needs_rebuild and allow:
                 budget -= 1
             chunk.render(
@@ -510,6 +515,43 @@ class Grid:
                 grid=self,
                 allow_rebuild=allow,
             )
+
+        # Build one nearby off-screen chunk per frame. The halo is one viewport
+        # wide on every side (roughly a 3x3-screen cached neighborhood), but
+        # remains lazy and never competes with visible chunks for their budget.
+        view_key = (min_cx, min_cy, max_cx, max_cy)
+        if view_key != self._prefetch_key:
+            self._prefetch_key = view_key
+            margin_x = max(1, max_cx - min_cx)
+            margin_y = max(1, max_cy - min_cy)
+            candidates = []
+            for cy in range(max(0, min_cy - margin_y),
+                            min(WORLD_SIZE_CHUNKS, max_cy + margin_y)):
+                for cx in range(max(0, min_cx - margin_x),
+                                min(WORLD_SIZE_CHUNKS, max_cx + margin_x)):
+                    if min_cx <= cx < max_cx and min_cy <= cy < max_cy:
+                        continue
+                    chunk = self.get_chunk(cx, cy)
+                    if chunk._dirty or chunk._surface is None:
+                        distance = ((chunk.world_x + CHUNK_PIXEL_SIZE / 2 - camera.x) ** 2 +
+                                    (chunk.world_y + CHUNK_PIXEL_SIZE / 2 - camera.y) ** 2)
+                        candidates.append((distance, cx, cy))
+            candidates.sort()
+            self._prefetch_queue = [(cx, cy) for _, cx, cy in candidates]
+            self._prefetch_cursor = 0
+
+        prefetched = 0
+        while (prefetched < self.PREFETCH_BUDGET_PER_FRAME and
+               self._prefetch_cursor < len(self._prefetch_queue)):
+            cx, cy = self._prefetch_queue[self._prefetch_cursor]
+            self._prefetch_cursor += 1
+            chunk = self.get_chunk(cx, cy)
+            if chunk._dirty or chunk._surface is None:
+                chunk._rebuild_surface(
+                    self.show_grid, self.show_pollution, self.low_quality, self
+                )
+                chunk._dirty = False
+                prefetched += 1
 
     # =========================================================
     # СЕРИАЛИЗАЦИЯ

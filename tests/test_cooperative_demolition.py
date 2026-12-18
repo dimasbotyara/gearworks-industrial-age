@@ -117,6 +117,24 @@ class CooperativeDemolitionTests(unittest.TestCase):
         self.assertIsNotNone(session)
         self.assertIs(session.target, wall)
 
+    def test_manual_colony_dismantling_deals_direct_hp_damage_over_about_a_minute(self):
+        game = make_game()
+        game.biters.create_colonies_from_data([{'tx': 21, 'ty': 20, 'seed': 42}])
+        colony = game.biters.colonies[0]
+        max_health = colony.max_health
+        game.input.mouse_right = True
+        game.input.mouse_tile = (21, 20)
+        game.input.mouse_world = (21 * 32 + 16, 20 * 32 + 16)
+        game._handle_right_click()
+
+        self.assertEqual(game._demolish_total, 60.0)
+        game._update_demolish(30.0)
+        self.assertAlmostEqual(colony.health, max_health / 2, delta=0.01)
+        self.assertTrue(colony.alive)
+
+        game._update_demolish(30.0)
+        self.assertNotIn(colony, game.biters.colonies)
+
     def test_completion_clears_held_tool_after_colony_sync_removed_target(self):
         game = make_game()
         game.biters.create_colonies_from_data([{'tx': 21, 'ty': 20, 'seed': 42}])

@@ -45,7 +45,7 @@ class RenderSmokeTests(unittest.TestCase):
         renderer._render_storage(storage, surface, camera, rect)
         self.assertEqual(Inventory(0).get_fill_percent(), 0)
 
-    def test_fast_zoom_out_builds_every_visible_chunk_before_drawing(self):
+    def test_fast_zoom_out_rebuilds_visible_chunks_incrementally(self):
         grid = Grid(dict(DEFAULT_SETTINGS))
         camera = Camera(640, 360)
         camera.snap_to(camera.world_width / 2, camera.world_height / 2)
@@ -61,9 +61,17 @@ class RenderSmokeTests(unittest.TestCase):
             for cx in range(min_cx, max_cx)
         ]
         self.assertTrue(visible)
+        built_first_frame = sum(chunk._surface is not None for chunk in visible)
+        self.assertLessEqual(
+            built_first_frame, grid.REBUILD_BUDGET_PER_FRAME,
+            'a sudden zoom-out must not synchronously rebuild every visible tile',
+        )
+        for _ in range((len(visible) + grid.REBUILD_BUDGET_PER_FRAME - 1) //
+                       grid.REBUILD_BUDGET_PER_FRAME + 2):
+            grid.render(surface, camera)
         self.assertTrue(
             all(chunk._surface is not None for chunk in visible),
-            'visible chunks must not flash as flat placeholders after zooming out',
+            'visible chunks should all become cached after a few frames',
         )
 
 

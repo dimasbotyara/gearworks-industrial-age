@@ -115,6 +115,7 @@ class Player:
         # АНИМАЦИЯ (НОВОЕ — только в Player, не в FloatingText!)
         # ============================================
         self._leg_anim = 0.0      # Фаза анимации ног (растёт от пройденного пути)
+        self._tool_swing_timer = 0.0
         self._body_bob = 0.0      # Покачивание тела
         self._is_moving = False   # Реально движется ли игрок (не уперт в стену)
 
@@ -210,6 +211,10 @@ class Player:
             self._recoil = max(0.0, self._recoil - dt * 7.0)
         if self.invincible_timer > 0:
             self.invincible_timer -= dt
+
+        # Continuous work-tool swing; angle is quantized by the sprite cache.
+        if self.active_tool:
+            self._tool_swing_timer += dt
 
         # Ручная добыча
         self._update_mining(dt, grid)
@@ -850,7 +855,7 @@ class Player:
 
         return surf
 
-    def _get_weapon_sprite(self, r: int, camera, held_item=None):
+    def _get_weapon_sprite(self, r: int, camera, held_item=None, angle=None):
         """Return a rotated firearm or contextual work-tool sprite."""
         held_item = held_item or self.get_held_item()
         base_key = ('held_base', r, held_item)
@@ -858,7 +863,9 @@ class Player:
         if base is None:
             base = self._build_weapon_base(r, camera, held_item)
             self._sprite_cache[base_key] = base
-        return self._rotated_cached(base, ('held', r, held_item), self.angle)
+        return self._rotated_cached(
+            base, ('held', r, held_item), self.angle if angle is None else angle
+        )
 
     def _build_tool_base(self, r: int, tool: str) -> pygame.Surface:
         """Draw an axe or pickaxe pointing toward +X on a stable canvas."""
@@ -881,15 +888,40 @@ class Player:
                          (cx + length - 2, cy - 1), 1)
         head_x = cx + length
         if tool == 'axe':
+            # A readable steel hatchet head: dark forged socket, broad blade,
+            # bright sharpened edge, and a visible wooden haft/grip.
+            collar_x = head_x - max(2, round(r * .22))
+            pygame.draw.line(surf, (70, 45, 25),
+                             (collar_x, cy - max(2, r // 3)),
+                             (collar_x, cy + max(2, r // 3)),
+                             max(2, round(r * .24)))
             blade = [
-                (head_x - max(1, r // 5), cy - max(2, round(r * .66))),
-                (head_x + max(3, round(r * .48)), cy - max(1, round(r * .28))),
-                (head_x + max(2, round(r * .35)), cy + max(1, round(r * .24))),
-                (head_x - max(1, r // 5), cy + max(2, round(r * .45))),
+                (head_x - max(2, round(r * .36)), cy - max(3, round(r * .78))),
+                (head_x + max(2, round(r * .05)), cy - max(3, round(r * .72))),
+                (head_x + max(5, round(r * .72)), cy - max(2, round(r * .40))),
+                (head_x + max(6, round(r * .90)), cy),
+                (head_x + max(4, round(r * .67)), cy + max(2, round(r * .42))),
+                (head_x + max(1, round(r * .02)), cy + max(3, round(r * .62))),
+                (head_x - max(2, round(r * .36)), cy + max(2, round(r * .34))),
             ]
-            pygame.draw.polygon(surf, iron_dark, blade)
-            pygame.draw.polygon(surf, iron, blade, 1)
-            pygame.draw.line(surf, (205, 212, 214), blade[0], blade[1], 1)
+            pygame.draw.polygon(surf, (38, 42, 47), blade)
+            inner = [
+                blade[0],
+                blade[1],
+                (head_x + max(3, round(r * .48)), cy - max(1, round(r * .25))),
+                (head_x + max(4, round(r * .60)), cy),
+                (head_x + max(3, round(r * .44)), cy + max(1, round(r * .25))),
+                blade[5], blade[6],
+            ]
+            pygame.draw.polygon(surf, (150, 163, 169), inner)
+            pygame.draw.line(surf, (226, 231, 230), blade[2], blade[3],
+                             max(1, round(r * .10)))
+            pygame.draw.line(surf, (190, 201, 204), blade[3], blade[4],
+                             max(1, round(r * .10)))
+            pygame.draw.line(surf, (86, 94, 101), blade[0], blade[6], 1)
+            pygame.draw.line(surf, (139, 91, 48),
+                             (cx + max(2, round(length * .35)), cy + 1),
+                             (head_x - max(3, round(r * .35)), cy + 1), 1)
         else:
             head_w = max(5, round(r * .8))
             head_h = max(2, round(r * .22))
@@ -945,16 +977,23 @@ class Player:
         held_item = self.get_held_item()
         if not held_item:
             return
-        sprite = self._get_weapon_sprite(r, camera, held_item)
-        perp_x = -math.sin(self.angle)
-        perp_y = math.cos(self.angle)
-        side = r * .38
         is_tool = held_item in ('axe', 'pickaxe')
+        swing = (math.sin(self._tool_swing_timer * math.tau * 1.8) * 0.58
+                 if is_tool else 0.0)
+        tool_angle = self.angle + swing
+        sprite = self._get_weapon_sprite(
+            r, camera, held_item, angle=tool_angle if is_tool else self.angle
+        )
+        perp_x = -math.sin(tool_angle)
+        perp_y = math.cos(tool_angle)
+        side = r * .38
         kick = 0.0 if is_tool else self._recoil * r * .35
-        fwd_x = math.cos(self.angle)
-        fwd_y = math.sin(self.angle)
-        ox = round(isx + perp_x * side - fwd_x * kick)
-        oy = round(isy + perp_y * side - fwd_y * kick)
+        fwd_x = math.cos(tool_angle)
+        fwd_y = math.sin(tool_angle)
+        # A short fore-and-aft arc makes the tool visibly strike the target.
+        swing_reach = math.sin(self._tool_swing_timer * math.tau * 1.8) * r * .38
+        ox = round(isx + perp_x * side + fwd_x * swing_reach - fwd_x * kick)
+        oy = round(isy + perp_y * side + fwd_y * swing_reach - fwd_y * kick)
         rect = sprite.get_rect(center=(ox, oy))
         surface.blit(sprite, rect)
 
