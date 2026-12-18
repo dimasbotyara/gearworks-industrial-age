@@ -781,32 +781,52 @@ class ParasiteColony:
         else:
             self._grow_territory(grid, count=11)
 
+    def _territory_distance(self, dx: int, dy: int) -> float:
+        """Seeded warped radius keeps colony fronts uneven at every level."""
+        radius = math.hypot(dx, dy)
+        if radius <= 1e-9:
+            return 0.0
+        phase = (self.seed & 0xFFFF) / 65535.0 * math.tau
+        angle = math.atan2(dy, dx)
+        radial_scale = (
+            1.0
+            + 0.11 * math.sin(angle * 3.0 + phase)
+            + 0.065 * math.sin(angle * 5.0 - phase * 0.73)
+            + 0.035 * math.sin(angle * 8.0 + phase * 1.31)
+        )
+        smooth_warp = (
+            0.35 * math.sin(dx * 0.22 + phase)
+            * math.sin(dy * 0.19 - phase * 0.7)
+            * min(1.0, radius / 2.0)
+        )
+        return max(0.0, radius / radial_scale + smooth_warp)
+
     def _make_territory_candidates(self) -> list[tuple[float, int, int]]:
         maximum = float(COLONY_LEVELS[4]["territory_radius"])
-        edge = math.ceil(maximum + 1)
+        # The radial warp can extend a frontier beyond its nominal radius.
+        edge = math.ceil(maximum * 1.25 + 2)
         candidates = []
         for dy in range(-edge, edge + 1):
             for dx in range(-edge, edge + 1):
-                distance = math.hypot(dx, dy)
-                # Deterministic rough edge.  It prevents a perfect circular
-                # stain while retaining a contiguous settlement footprint.
-                h = ((dx * 92821 + dy * 68917 + self.seed * 31) & 0xFFFF) / 65535.0
-                limit = maximum * (0.88 + h * 0.20)
-                if distance > limit:
+                distance = self._territory_distance(dx, dy)
+                # Low-frequency deterministic edge noise adds a few broader
+                # bays and lobes without making isolated captured islands.
+                cell_x, cell_y = math.floor(dx / 4), math.floor(dy / 4)
+                rough = ((cell_x * 92821 + cell_y * 68917 + self.seed * 31)
+                         & 0xFFFF) / 65535.0
+                local_edge = maximum * (0.93 + rough * 0.14)
+                if distance > local_edge:
                     continue
-                jitter = (((dx * 17713 ^ dy * 27183 ^ self.seed) & 0xFF) / 255.0) * .28
-                candidates.append((distance + jitter, dx, dy))
+                candidates.append((distance, dx, dy))
         candidates.sort(key=lambda value: value[0])
         return candidates
 
     def _grow_territory(self, grid, count: int = 1) -> int:
         captured = 0
         target_radius = float(COLONY_LEVELS[self.level]["territory_radius"])
-        # Use a slightly loose check because candidates include deterministic
-        # jitter solely for ordering, not to create disconnected islands.
         while self._territory_cursor < len(self._candidate_tiles) and captured < count:
-            _, dx, dy = self._candidate_tiles[self._territory_cursor]
-            if math.hypot(dx, dy) > target_radius:
+            shape_distance, dx, dy = self._candidate_tiles[self._territory_cursor]
+            if shape_distance > target_radius:
                 break
             self._territory_cursor += 1
             tx, ty = self.tx + dx, self.ty + dy

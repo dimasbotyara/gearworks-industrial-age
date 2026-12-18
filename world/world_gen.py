@@ -201,51 +201,6 @@ class WorldGenerator:
         )
         return ((broad + 1.0) * 0.5) * 0.82 + ((shore_detail + 1.0) * 0.5) * 0.18
 
-    def _make_winding_path(self, cx: float, cy: float, length: float,
-                           rng=None, segments: int = 5) -> list[tuple[float, float]]:
-        """Build a short, gently meandering centerline for deposits/streams."""
-        rng = rng or self.rng
-        segments = max(2, int(segments))
-        points = [(0.0, 0.0)]
-        x = y = 0.0
-        heading = rng.uniform(0.0, math.tau)
-        step_length = max(1.0, float(length)) / segments
-        for index in range(segments):
-            turn = rng.uniform(-0.38, 0.38)
-            # Small successive turns make a long, gently winding seam rather
-            # than a compact random-walk blob or a perfectly straight line.
-            heading += turn + math.sin(index * 1.7 + heading) * 0.07
-            step = step_length * rng.uniform(0.82, 1.18)
-            x += math.cos(heading) * step
-            y += math.sin(heading) * step
-            points.append((x, y))
-        min_x = min(px for px, _ in points)
-        max_x = max(px for px, _ in points)
-        min_y = min(py for _, py in points)
-        max_y = max(py for _, py in points)
-        center_x, center_y = (min_x + max_x) * 0.5, (min_y + max_y) * 0.5
-        return [(cx + px - center_x, cy + py - center_y)
-                for px, py in points]
-
-    @staticmethod
-    def _distance_to_path(tx: float, ty: float,
-                          path: list[tuple[float, float]]) -> float:
-        """Minimum point-to-segment distance from a tile center to a path."""
-        minimum = float('inf')
-        for (x1, y1), (x2, y2) in zip(path, path[1:]):
-            dx, dy = x2 - x1, y2 - y1
-            length_sq = dx * dx + dy * dy
-            if length_sq <= 1e-9:
-                distance = math.hypot(tx - x1, ty - y1)
-            else:
-                t = max(0.0, min(1.0,
-                    ((tx - x1) * dx + (ty - y1) * dy) / length_sq
-                ))
-                distance = math.hypot(tx - (x1 + t * dx),
-                                      ty - (y1 + t * dy))
-            minimum = min(minimum, distance)
-        return minimum
-
     # ================================================================
     # ВОДА С ГЛУБИНОЙ
     # ================================================================
@@ -362,26 +317,89 @@ class WorldGenerator:
     # РЕСУРСНЫЕ ЖИЛЫ (через шум Перлина)
     # ================================================================
 
+    def _place_resource_patch(self, grid: Grid, cx: int, cy: int,
+                              tile_type: int, radius: float, amount: int,
+                              scale: float = 0.08,
+                              threshold: float = 0.62) -> int:
+        """Place a compact deposit with a noisy, scalloped outer edge."""
+        aspect = self.rng.uniform(0.90, 1.12)
+        rotation = self.rng.uniform(0.0, math.tau)
+        cos_a, sin_a = math.cos(rotation), math.sin(rotation)
+        radius_x = radius * aspect
+        radius_y = radius / aspect
+        extent = math.ceil(max(radius_x, radius_y) * 1.31 + 2)
+        phase = (self.seed * 0.00073 + cx * 0.137 + cy * 0.071
+                 + tile_type * 0.71) % math.tau
+        noise_x = tile_type * 137.5 + cx * 0.31
+        noise_y = tile_type * 89.3 + cy * 0.29
+        edge_roughness = 0.23 + (0.62 - threshold) * 0.5
+        placed = 0
+
+        for ty in range(cy - extent, cy + extent + 1):
+            for tx in range(cx - extent, cx + extent + 1):
+                if not grid.is_valid_tile(tx, ty):
+                    continue
+                tile = grid.get_tile(tx, ty)
+                if (tile is None or tile.is_water or
+                        tile.biome == BiomeType.GREEN or
+                        tile.tile_type not in (TileType.GROUND, tile_type)):
+                    continue
+
+                dx, dy = tx + 0.5 - cx, ty + 0.5 - cy
+                local_x = dx * cos_a + dy * sin_a
+                local_y = -dx * sin_a + dy * cos_a
+                normalized_x = local_x / radius_x
+                normalized_y = local_y / radius_y
+                radial = math.hypot(normalized_x, normalized_y)
+                if radial > 1.31:
+                    continue
+
+                noise = self.noise.octave_noise(
+                    (tx + noise_x) * scale,
+                    (ty + noise_y) * scale,
+                    octaves=2, persistence=0.58,
+                )
+                noise = max(0.0, min(1.0, (noise + 1.0) * 0.5))
+                angle = math.atan2(normalized_y, normalized_x)
+                scallops = (
+                    0.070 * math.sin(angle * 3.0 + phase)
+                    + 0.045 * math.sin(angle * 5.0 - phase * 0.73)
+                    + 0.025 * math.sin(angle * 8.0 + phase * 1.31)
+                )
+                boundary = 1.0 + scallops + (noise - 0.5) * edge_roughness
+                if radial > boundary:
+                    continue
+
+                edge_factor = max(0.0, 1.0 - (radial / boundary) ** 1.55)
+                richness_noise = self.noise.octave_noise(
+                    tx * 0.15 + noise_x,
+                    ty * 0.15 + noise_y,
+                    octaves=2, persistence=0.5,
+                )
+                richness = max(0.0, min(1.0, (richness_noise + 1.0) * 0.5))
+                tile_amount = max(
+                    100,
+                    int(amount * edge_factor * (0.65 + richness * 0.7)),
+                )
+                grid.set_tile_type(tx, ty, tile_type, tile_amount)
+                placed += 1
+        return placed
+
     def _generate_resource_veins(self, grid: Grid, tile_type: int,
                                   num_veins: int, scale: float = 0.08,
                                   threshold: float = 0.62):
-        """Generate narrow, noisy ore seams along curved random centerlines."""
+        """Generate rounded ore deposits with imperfect natural outlines."""
         amount_min = WORLD_GEN['resource_min_amount']
         amount_max = WORLD_GEN['resource_max_amount']
-        noise_offset_x = tile_type * 137.5
-        noise_offset_y = tile_type * 89.3
-
         placed = 0
         attempts = 0
         while placed < num_veins and attempts < num_veins * 15:
             attempts += 1
-            vein_radius = self.rng.randint(
+            radius = self.rng.randint(
                 WORLD_GEN['cluster_min_radius'] + 2,
                 WORLD_GEN['cluster_max_radius'] + 4,
             )
-            length = vein_radius * self.rng.uniform(3.7, 4.2)
-            half_width = max(2.5, vein_radius * self.rng.uniform(0.40, 0.54))
-            margin = math.ceil(length * 0.55 + half_width + 2)
+            margin = max(20, math.ceil(radius * 1.5 + 3))
             if margin >= WORLD_SIZE_TILES // 2:
                 return
             cx = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
@@ -389,54 +407,11 @@ class WorldGenerator:
             if self._is_near_spawn(cx, cy):
                 continue
 
-            path = self._make_winding_path(
-                cx, cy, length, self.rng, segments=self.rng.randint(4, 6)
+            amount = self.rng.randint(amount_min, amount_max)
+            count = self._place_resource_patch(
+                grid, cx, cy, tile_type, radius, amount,
+                scale=scale, threshold=threshold,
             )
-            min_x = math.floor(min(x for x, _ in path) - half_width - 2)
-            max_x = math.ceil(max(x for x, _ in path) + half_width + 2)
-            min_y = math.floor(min(y for _, y in path) - half_width - 2)
-            max_y = math.ceil(max(y for _, y in path) + half_width + 2)
-            base_amount = self.rng.randint(amount_min, amount_max)
-            count = 0
-
-            for ty in range(min_y, max_y + 1):
-                for tx in range(min_x, max_x + 1):
-                    if not grid.is_valid_tile(tx, ty) or self._is_near_spawn(tx, ty):
-                        continue
-                    tile = grid.get_tile(tx, ty)
-                    if (tile is None or tile.is_water or
-                            tile.biome == BiomeType.GREEN or
-                            tile.tile_type not in (TileType.GROUND, tile_type)):
-                        continue
-
-                    distance = self._distance_to_path(tx + 0.5, ty + 0.5, path)
-                    noise = self.noise.octave_noise(
-                        (tx + noise_offset_x) * scale,
-                        (ty + noise_offset_y) * scale,
-                        octaves=3, persistence=0.55,
-                    )
-                    noise = (noise + 1.0) * 0.5
-                    # The seam bends with its polyline and its edges breathe
-                    # in/out with low-frequency noise, instead of filling a disk.
-                    width_bias = 1.0 + (0.62 - threshold) * 0.35
-                    local_width = half_width * (0.70 + noise * 0.58) * width_bias
-                    if distance > local_width:
-                        continue
-
-                    edge_factor = max(0.0, 1.0 - (distance / local_width) ** 1.35)
-                    richness = self.noise.octave_noise(
-                        tx * 0.15 + noise_offset_x,
-                        ty * 0.15 + noise_offset_y,
-                        octaves=2, persistence=0.5,
-                    )
-                    richness = (richness + 1.0) * 0.5
-                    amount = max(
-                        100,
-                        int(base_amount * edge_factor * (0.65 + richness * 0.7)),
-                    )
-                    grid.set_tile_type(tx, ty, tile_type, amount)
-                    count += 1
-
             if count > 0:
                 placed += 1
 
@@ -444,7 +419,7 @@ class WorldGenerator:
                            num_clusters: int,
                            amount_min: int = None,
                            amount_max: int = None):
-        """Старый метод для нефти (маленькие круглые пятна)."""
+        """Generate compact irregular resource patches (used for oil)."""
         if amount_min is None:
             amount_min = WORLD_GEN['resource_min_amount']
         if amount_max is None:
@@ -452,43 +427,23 @@ class WorldGenerator:
 
         placed = 0
         attempts = 0
-
         while placed < num_clusters and attempts < num_clusters * 10:
             attempts += 1
-            margin = 20
-            cx_tile = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
-            cy_tile = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
-
-            if self._is_near_spawn(cx_tile, cy_tile):
-                continue
-
             radius = self.rng.randint(
                 WORLD_GEN['cluster_min_radius'],
-                WORLD_GEN['cluster_max_radius']
+                WORLD_GEN['cluster_max_radius'],
             )
-            base_amount = self.rng.randint(amount_min, amount_max)
-            count = 0
+            margin = max(20, math.ceil(radius * 1.5 + 3))
+            cx = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            cy = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            if self._is_near_spawn(cx, cy):
+                continue
 
-            for dy in range(-radius, radius + 1):
-                for dx in range(-radius, radius + 1):
-                    dist = math.sqrt(dx * dx + dy * dy)
-                    if dist > radius:
-                        continue
-                    tx = cx_tile + dx
-                    ty = cy_tile + dy
-                    if not grid.is_valid_tile(tx, ty):
-                        continue
-                    tile = grid.get_tile(tx, ty)
-                    if tile is None or tile.is_water:
-                        continue
-                    if tile.biome == BiomeType.GREEN:
-                        continue
-                    edge_factor = 1.0 - (dist / radius) ** 2
-                    jitter = self.rng.uniform(0.7, 1.3)
-                    amount = max(100, int(base_amount * edge_factor * jitter))
-                    grid.set_tile_type(tx, ty, tile_type, amount)
-                    count += 1
-
+            amount = self.rng.randint(amount_min, amount_max)
+            count = self._place_resource_patch(
+                grid, cx, cy, tile_type, radius, amount,
+                scale=0.12, threshold=0.66,
+            )
             if count > 0:
                 placed += 1
 
@@ -497,7 +452,7 @@ class WorldGenerator:
         sx, sy = self.spawn_x, self.spawn_y
         base_amount = 2000
 
-        # Используем жилы даже для стартовых
+        # Starting deposits use the same compact, rough-edged patch profile.
         self._place_vein(grid, sx + 15, sy, TileType.COAL,
                          radius=5, amount=base_amount)
         self._place_vein(grid, sx - 15, sy - 10, TileType.IRON,
@@ -505,68 +460,46 @@ class WorldGenerator:
         self._place_vein(grid, sx + 10, sy + 15, TileType.COPPER,
                          radius=5, amount=base_amount)
 
-        # A small winding starter stream leaves the resource area walkable.
-        lake_radius = 3
-        lake_path = self._make_winding_path(
-            sx - 20, sy, lake_radius * 2.5, self.rng, segments=3
-        )
-        min_x = math.floor(min(x for x, _ in lake_path) - lake_radius - 2)
-        max_x = math.ceil(max(x for x, _ in lake_path) + lake_radius + 2)
-        min_y = math.floor(min(y for _, y in lake_path) - lake_radius - 2)
-        max_y = math.ceil(max(y for _, y in lake_path) + lake_radius + 2)
-        for ty in range(min_y, max_y + 1):
-            for tx in range(min_x, max_x + 1):
+        # A small irregular starter pond keeps the resource area walkable.
+        lake_radius = 3.2
+        lake_cx, lake_cy = sx - 20, sy
+        lake_phase = (self.seed * 0.00073 + 1.7) % math.tau
+        lake_extent = math.ceil(lake_radius * 1.35 + 2)
+        for ty in range(lake_cy - lake_extent, lake_cy + lake_extent + 1):
+            for tx in range(lake_cx - lake_extent, lake_cx + lake_extent + 1):
                 if not grid.is_valid_tile(tx, ty):
                     continue
-                dist = self._distance_to_path(tx + 0.5, ty + 0.5, lake_path)
-                noise = self.noise.octave_noise(
-                    (tx + self.seed) * 0.23,
-                    (ty - self.seed) * 0.23,
+                dx, dy = tx + 0.5 - lake_cx, ty + 0.5 - lake_cy
+                radial = math.hypot(dx, dy) / lake_radius
+                angle = math.atan2(dy, dx)
+                shore_noise = self.noise.octave_noise(
+                    (tx + self.seed) * 0.21,
+                    (ty - self.seed) * 0.21,
                     octaves=2, persistence=0.6,
                 )
-                width = lake_radius * (0.78 + (noise + 1.0) * 0.20)
-                if dist <= width:
+                shore_noise = max(0.0, min(1.0, (shore_noise + 1.0) * 0.5))
+                boundary = (
+                    1.0
+                    + 0.075 * math.sin(angle * 3.0 + lake_phase)
+                    + 0.045 * math.sin(angle * 5.0 - lake_phase * 0.7)
+                    + (shore_noise - 0.5) * 0.16
+                )
+                if radial <= boundary:
                     grid.set_tile_type(tx, ty, TileType.WATER)
                     tile = grid.get_tile(tx, ty)
                     if tile:
-                        tile.water_depth = max(0.0, min(1.0, (width - dist) / width))
+                        tile.water_depth = max(
+                            0.0, min(1.0, (boundary - radial) / boundary)
+                        )
                         tile.color = tile._get_water_color()
 
     def _place_vein(self, grid: Grid, cx: int, cy: int,
                     tile_type: int, radius: int, amount: int):
-        """Place a compact starter seam with the same winding ore profile."""
-        noise_off = tile_type * 200
-        half_width = max(2.5, radius * 0.74)
-        path = self._make_winding_path(
-            cx, cy, radius * 1.9, self.rng, segments=3
+        """Place an irregularly rounded starter deposit."""
+        return self._place_resource_patch(
+            grid, cx, cy, tile_type, radius, amount,
+            scale=0.12, threshold=0.62,
         )
-        min_x = math.floor(min(x for x, _ in path) - half_width - 2)
-        max_x = math.ceil(max(x for x, _ in path) + half_width + 2)
-        min_y = math.floor(min(y for _, y in path) - half_width - 2)
-        max_y = math.ceil(max(y for _, y in path) + half_width + 2)
-        for ty in range(min_y, max_y + 1):
-            for tx in range(min_x, max_x + 1):
-                if not grid.is_valid_tile(tx, ty):
-                    continue
-                tile = grid.get_tile(tx, ty)
-                if (tile is None or tile.is_water or
-                        tile.biome == BiomeType.GREEN):
-                    continue
-
-                dist = self._distance_to_path(tx + 0.5, ty + 0.5, path)
-                noise = self.noise.octave_noise(
-                    (tx + noise_off) * 0.12,
-                    (ty + noise_off) * 0.12,
-                    octaves=2, persistence=0.6,
-                )
-                noise = (noise + 1.0) * 0.5
-                width = half_width * (0.72 + noise * 0.58)
-                if dist <= width:
-                    edge = max(0.0, 1.0 - (dist / width) ** 1.4)
-                    tile_amount = max(
-                        100, int(amount * edge * (0.7 + noise * 0.6))
-                    )
-                    grid.set_tile_type(tx, ty, tile_type, tile_amount)
 
     def _generate_forests(self, grid: Grid) -> list:
         scale = 0.06
