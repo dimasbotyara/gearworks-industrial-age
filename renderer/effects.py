@@ -5,7 +5,7 @@ import math
 import random
 import pygame
 from config import Colors
-from renderer.primitives import draw_glow
+from renderer.primitives import draw_glow, get_alpha_circle
 
 
 class Particle:
@@ -59,7 +59,7 @@ class ParticleSystem:
                 p.life = random.uniform(0.8, 1.8)
                 p.max_life = p.life
                 # Дым от тёмного к светлому
-                shade = random.randint(60, 100)
+                shade = random.randrange(60, 101, 8)  # шаг 8 — меньше спрайтов в кэше
                 p.color = (shade, shade, shade)
                 p.size = random.uniform(3, 7)
                 p.gravity = -10
@@ -201,8 +201,7 @@ class ParticleSystem:
                 # Дым — растущий и выцветающий
                 grow = 1.0 + (1.0 - frac) * 0.5
                 size = int(size * grow)
-                ps = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
-                pygame.draw.circle(ps, (*p.color, int(alpha * 0.6)), (size, size), size)
+                ps = get_alpha_circle(size, p.color, int(alpha * 0.6))
                 surface.blit(ps, (int(sx) - size, int(sy) - size))
 
             elif p.type == 'spark':
@@ -220,6 +219,5 @@ class ParticleSystem:
 
             else:
                 # Обычная частица
-                ps = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
-                pygame.draw.circle(ps, (*p.color, alpha), (size, size), size)
+                ps = get_alpha_circle(size, p.color, alpha)
                 surface.blit(ps, (int(sx) - size, int(sy) - size))

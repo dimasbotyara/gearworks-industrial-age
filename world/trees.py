@@ -763,6 +763,9 @@ class TreeManager:
         self.grid = grid
         self.trees: list = []  # Все деревья
         self._chunk_trees: dict = {}  # (cx, cy) -> [Tree, ...]
+        # Корни пней — единственные деревья, которые нужно тикать вне
+        # активных чанков. Индекс не даёт обходить весь мир каждый кадр.
+        self._roots: set = set()
 
     def create_trees_from_data(self, trees_data: list):
         """Create trees from generated or legacy world data."""
@@ -785,12 +788,15 @@ class TreeManager:
         if key not in self._chunk_trees:
             self._chunk_trees[key] = []
         self._chunk_trees[key].append(tree)
+        if tree.state == TreeState.ROOTS:
+            self._roots.add(tree)
         self.grid.add_tree(tree)
 
     def remove_tree(self, tree: Tree):
         """Remove a tree from all manager/grid indexes."""
         if tree in self.trees:
             self.trees.remove(tree)
+        self._roots.discard(tree)
         cx = int(tree.wx // (16 * TILE_SIZE))
         cy = int(tree.wy // (16 * TILE_SIZE))
         key = (cx, cy)
@@ -798,29 +804,47 @@ class TreeManager:
             self._chunk_trees[key].remove(tree)
         self.grid.remove_tree(tree)
 
+    def _nearby_trees(self, tree: Tree) -> list:
+        """Деревья из 3x3 чанков вокруг дерева (радиус огня << размера чанка)."""
+        cx = int(tree.wx // (16 * TILE_SIZE))
+        cy = int(tree.wy // (16 * TILE_SIZE))
+        nearby = []
+        for dcx in (-1, 0, 1):
+            for dcy in (-1, 0, 1):
+                nearby.extend(self._chunk_trees.get((cx + dcx, cy + dcy), ()))
+        return nearby
+
     def update(self, dt: float, active_chunks: list):
         """Update trees in active chunks."""
         active_keys = {(chunk.cx, chunk.cy) for chunk in active_chunks}
         dead_trees = []
         for key in active_keys:
             chunk_trees = self._chunk_trees.get(key, [])
-            for tree in chunk_trees:
+            for tree in chunk_trees[:]:
                 if not tree.alive:
                     dead_trees.append(tree)
                     continue
-                tree.update(dt, self.grid, self.trees)
+                # Огонь ищет цели только рядом, поэтому не сканируем весь мир.
+                burning = tree.state == TreeState.BURNING
+                tree.update(dt, self.grid,
+                            self._nearby_trees(tree) if burning else None)
+                if tree.state == TreeState.ROOTS and tree.alive:
+                    self._roots.add(tree)
                 if not tree.alive:
                     dead_trees.append(tree)
 
         # Roots are short-lived visual traces. Advance them even when their
         # chunk is outside the active simulation radius, so "30 seconds"
         # remains a real world-time duration rather than a screen-time one.
-        for tree in self.trees:
+        # Only the root index is walked here, not every tree in the world.
+        for tree in list(self._roots):
+            if not tree.alive:
+                dead_trees.append(tree)
+                continue
             key = (int(tree.wx // (16 * TILE_SIZE)),
                    int(tree.wy // (16 * TILE_SIZE)))
-            if (tree.state == TreeState.ROOTS and key not in active_keys and
-                    tree.alive):
-                tree.update(dt, self.grid, self.trees)
+            if key not in active_keys:
+                tree.update(dt, self.grid, None)
                 if not tree.alive:
                     dead_trees.append(tree)
 
@@ -898,6 +922,7 @@ class TreeManager:
             self.grid.remove_tree(tree)
         self.trees.clear()
         self._chunk_trees.clear()
+        self._roots.clear()
         for td in data or []:
             tree = Tree.from_dict(td)
             if tree.alive:

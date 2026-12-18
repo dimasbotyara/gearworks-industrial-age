@@ -4,6 +4,7 @@ buildings/boiler.py — Бойлер 3x2.
 Выход: пар (по трубам к турбине).
 """
 import math
+import random
 import pygame
 from config import (
     Colors, Direction, ItemType, TILE_SIZE,
@@ -11,6 +12,7 @@ from config import (
 )
 from buildings.building_base import Building
 from buildings.pipes import FluidType
+from renderer.primitives import get_alpha_circle
 
 
 class Boiler(Building):
@@ -157,7 +159,6 @@ class Boiler(Building):
             fire_x = isx + sw // 2 - fire_w // 2
             fire_y = isy + sh - fire_h - 3
 
-            import random
             for i in range(3):
                 fx = fire_x + random.randint(0, fire_w)
                 fy = fire_y + random.randint(0, fire_h)
@@ -170,10 +171,7 @@ class Boiler(Building):
                 steam_x = isx + sw // 2 + int(math.sin(self._steam_timer * 3) * 5)
                 steam_y = isy - max(2, int(5 * camera.zoom))
                 steam_r = max(2, int(4 * camera.zoom))
-                steam_surf = pygame.Surface((steam_r * 2, steam_r * 2),
-                                           pygame.SRCALPHA)
-                pygame.draw.circle(steam_surf, (*Colors.STEAM, 120),
-                                   (steam_r, steam_r), steam_r)
+                steam_surf = get_alpha_circle(steam_r, Colors.STEAM, 120)
                 surface.blit(steam_surf, (steam_x - steam_r, steam_y - steam_r))
 
         # Рамка

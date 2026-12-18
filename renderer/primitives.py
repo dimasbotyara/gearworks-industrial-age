@@ -20,16 +20,20 @@ def draw_gradient_rect(surface: pygame.Surface, rect: pygame.Rect,
     if rect.height <= 0:
         return
 
-    temp_surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+    def make():
+        temp_surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        for y in range(rect.height):
+            ratio = y / rect.height
+            r = int(color_top[0] * (1 - ratio) + color_bottom[0] * ratio)
+            g = int(color_top[1] * (1 - ratio) + color_bottom[1] * ratio)
+            b = int(color_top[2] * (1 - ratio) + color_bottom[2] * ratio)
+            pygame.draw.line(temp_surf, (r, g, b, alpha), (0, y), (rect.width, y))
+        return temp_surf
 
-    for y in range(rect.height):
-        ratio = y / rect.height
-        r = int(color_top[0] * (1 - ratio) + color_bottom[0] * ratio)
-        g = int(color_top[1] * (1 - ratio) + color_bottom[1] * ratio)
-        b = int(color_top[2] * (1 - ratio) + color_bottom[2] * ratio)
-        pygame.draw.line(temp_surf, (r, g, b, alpha), (0, y), (rect.width, y))
-
-    surface.blit(temp_surf, rect.topleft)
+    # Градиент зависит только от размера и цветов — строим его один раз.
+    key = ('grad', rect.width, rect.height, tuple(color_top),
+           tuple(color_bottom), alpha)
+    surface.blit(_cache_sprite(key, make), rect.topleft)
 
 
 def draw_gradient_circle(surface: pygame.Surface, center: Tuple[int, int],
@@ -53,21 +57,73 @@ def draw_gradient_circle(surface: pygame.Surface, center: Tuple[int, int],
     surface.blit(temp_surf, (center[0] - radius, center[1] - radius))
 
 
+# Кэш готовых SRCALPHA-спрайтов. Частицы, пар и свечение рисуются десятки раз
+# за кадр; раньше каждый вызов создавал новую поверхность (аллокация + заливка
+# на каждый кадр и каждую частицу). Ключи квантуются, чтобы кэш оставался мал.
+_SPRITE_CACHE: dict = {}
+_SPRITE_CACHE_LIMIT = 4096
+# Бюджет памяти: крупные спрайты (здания при зуме 3x) весят сотни КБ.
+_SPRITE_CACHE_BYTES_LIMIT = 48 * 1024 * 1024
+_sprite_cache_bytes = 0
+
+
+def _cache_sprite(key, factory):
+    global _sprite_cache_bytes
+    surf = _SPRITE_CACHE.get(key)
+    if surf is None:
+        surf = factory()
+        size_bytes = surf.get_width() * surf.get_height() * 4
+        if (len(_SPRITE_CACHE) >= _SPRITE_CACHE_LIMIT or
+                _sprite_cache_bytes + size_bytes > _SPRITE_CACHE_BYTES_LIMIT):
+            _SPRITE_CACHE.clear()
+            _sprite_cache_bytes = 0
+        _SPRITE_CACHE[key] = surf
+        _sprite_cache_bytes += size_bytes
+    return surf
+
+
+def get_alpha_circle(radius: int, color: Tuple[int, int, int],
+                     alpha: int) -> pygame.Surface:
+    """Кэшированный круг заданного цвета и прозрачности (радиус в пикселях).
+
+    Прозрачность квантуется до шага 8: для дыма и пара это незаметно.
+    """
+    radius = max(1, int(radius))
+    alpha_q = max(0, min(255, int(alpha))) & ~7
+
+    def make():
+        surf = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+        pygame.draw.circle(surf, (*color, alpha_q), (radius, radius), radius)
+        return surf
+
+    return _cache_sprite(('circle', radius, tuple(color), alpha_q), make)
+
+
+def _glow_sprite(radius: int, color: Tuple[int, int, int],
+                 intensity: float) -> pygame.Surface:
+    steps = 5
+    key_i = max(0, min(32, int(round(intensity * 32))))
+
+    def make():
+        size = radius * 2
+        glow_surf = pygame.Surface((size, size), pygame.SRCALPHA)
+        inten = key_i / 32.0
+        for i in range(steps):
+            r = radius - (i * radius // steps)
+            alpha = int(255 * inten * (1 - i / steps))
+            pygame.draw.circle(glow_surf, (*color, alpha), (radius, radius), r)
+        return glow_surf
+
+    return _cache_sprite(('glow', radius, tuple(color), key_i), make)
+
+
 def draw_glow(surface: pygame.Surface, center: Tuple[int, int],
               radius: int, color: Tuple[int, int, int], intensity: float = 0.5):
     """Эффект свечения (мягкое размытие)."""
     if radius <= 0:
         return
 
-    size = radius * 2
-    glow_surf = pygame.Surface((size, size), pygame.SRCALPHA)
-
-    steps = 5
-    for i in range(steps):
-        r = radius - (i * radius // steps)
-        alpha = int(255 * intensity * (1 - i / steps))
-        pygame.draw.circle(glow_surf, (*color, alpha), (radius, radius), r)
-
+    glow_surf = _glow_sprite(int(radius), color, intensity)
     surface.blit(glow_surf, (center[0] - radius, center[1] - radius))
 
 
@@ -75,15 +131,18 @@ def draw_shadow(surface: pygame.Surface, rect: pygame.Rect,
                 offset: Tuple[int, int] = (2, 2), blur: int = 4,
                 alpha: int = 80):
     """Мягкая тень под объектом."""
-    shadow_surf = pygame.Surface((rect.width + blur * 2, rect.height + blur * 2),
-                                 pygame.SRCALPHA)
-    shadow_rect = pygame.Rect(blur, blur, rect.width, rect.height)
+    def make():
+        shadow_surf = pygame.Surface(
+            (rect.width + blur * 2, rect.height + blur * 2), pygame.SRCALPHA)
+        shadow_rect = pygame.Rect(blur, blur, rect.width, rect.height)
+        for i in range(blur):
+            a = int(alpha * (1 - i / blur))
+            pygame.draw.rect(shadow_surf, (0, 0, 0, a),
+                             shadow_rect.inflate(i * 2, i * 2))
+        return shadow_surf
 
-    for i in range(blur):
-        a = int(alpha * (1 - i / blur))
-        pygame.draw.rect(shadow_surf, (0, 0, 0, a),
-                         shadow_rect.inflate(i * 2, i * 2))
-
+    shadow_surf = _cache_sprite(('shadow', rect.width, rect.height, blur, alpha),
+                                make)
     surface.blit(shadow_surf, (rect.x + offset[0] - blur,
                                rect.y + offset[1] - blur))
 
