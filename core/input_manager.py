@@ -33,11 +33,17 @@ SCAN_F3 = pygame.KSCAN_F3         # 60
 SCAN_F5 = pygame.KSCAN_F5         # 62
 SCAN_F9 = pygame.KSCAN_F9         # 66
 SCAN_F11 = pygame.KSCAN_F11       # 68
-SCAN_TAB = pygame.KSCAN_TAB       # 43
-SCAN_SPACE = pygame.KSCAN_SPACE   # 44
-SCAN_ESCAPE = pygame.KSCAN_ESCAPE # 41
-SCAN_RETURN = pygame.KSCAN_RETURN # 40
+SCAN_TAB = pygame.KSCAN_TAB           # 43
+SCAN_SPACE = pygame.KSCAN_SPACE       # 44
+SCAN_ESCAPE = pygame.KSCAN_ESCAPE     # 41
+SCAN_RETURN = pygame.KSCAN_RETURN     # 40
 SCAN_BACKSPACE = pygame.KSCAN_BACKSPACE  # 42
+SCAN_GRAVE = pygame.KSCAN_GRAVE       # 53 — «~» / «ё»: игровая консоль
+SCAN_F10 = pygame.KSCAN_F10           # 67 — альтернатива консоли
+SCAN_UP = pygame.KSCAN_UP
+SCAN_DOWN = pygame.KSCAN_DOWN
+SCAN_PAGEUP = pygame.KSCAN_PAGEUP
+SCAN_PAGEDOWN = pygame.KSCAN_PAGEDOWN
 
 
 class InputManager:
@@ -74,10 +80,11 @@ class InputManager:
         self.build_ghost_ty = 0
         self.build_can_place = False
 
-        # Текстовый ввод (для чата/ника)
+        # Текстовый ввод (для чата/ника/консоли)
         self.text_input_active = False
         self.text_buffer = ""
         self.text_callback = None
+        self._skip_text_once = False
 
         # Горячая панель (1-9)
         self.hotbar_slots = [None] * 9
@@ -112,7 +119,11 @@ class InputManager:
                     camera.handle_zoom(event)
             elif event.type == pygame.TEXTINPUT:
                 if self.text_input_active:
-                    self.text_buffer += event.text
+                    # «~» уже обработан как хоткей консоли — символ не вводим.
+                    if getattr(self, '_skip_text_once', False):
+                        self._skip_text_once = False
+                    else:
+                        self.text_buffer += event.text
 
         # Обновляем мировые координаты мыши
         if camera:
@@ -127,7 +138,7 @@ class InputManager:
         """Обработка нажатия клавиши через СКАН-КОД."""
         sc = event.scancode
 
-        # ---- Текстовый ввод (чат, ник) ----
+        # ---- Текстовый ввод (чат, ник, консоль) ----
         if self.text_input_active:
             if sc == SCAN_RETURN:
                 self.actions['text_submit'] = self.text_buffer
@@ -141,6 +152,24 @@ class InputManager:
                 self.text_callback = None
             elif sc == SCAN_BACKSPACE:
                 self.text_buffer = self.text_buffer[:-1]
+            # Спецклавиши: история/автодополнение/прокрутка консоли.
+            elif sc == SCAN_TAB:
+                self.actions['text_tab'] = True
+            elif sc == SCAN_UP:
+                self.actions['text_up'] = True
+            elif sc == SCAN_DOWN:
+                self.actions['text_down'] = True
+            elif sc == SCAN_PAGEUP:
+                self.actions['text_pageup'] = True
+            elif sc == SCAN_PAGEDOWN:
+                self.actions['text_pagedown'] = True
+            elif sc == SCAN_F10:
+                self.actions['console_toggle'] = True
+            elif sc == SCAN_GRAVE:
+                # «~» закрывает консоль, но не должен попадать в текст:
+                # пропускаем соответствующий TEXTINPUT.
+                self.actions['console_toggle'] = True
+                self._skip_text_once = True
             # Ввод символов обрабатывается через TEXTINPUT
             return
 
@@ -172,6 +201,9 @@ class InputManager:
             self.actions['shoot'] = True
         elif sc == SCAN_TAB:
             self.actions['tab'] = True
+        elif sc == SCAN_GRAVE or sc == SCAN_F10:
+            # «~» (ё) / F10 — открыть игровую консоль
+            self.actions['console_toggle'] = True
 
         # ---- Горячие клавиши 1-9 (скан-коды) ----
         elif SCAN_1 <= sc <= SCAN_9:
@@ -241,10 +273,14 @@ class InputManager:
 
     def start_text_input(self, initial_text: str = "",
                          callback=None):
-        """Активировать текстовый ввод (чат, ник)."""
+        """Активировать текстовый ввод (чат, ник, консоль)."""
         self.text_input_active = True
         self.text_buffer = initial_text
         self.text_callback = callback
+        self._skip_text_once = False
+        # Нажатые клавиши движения не должны «протекать» в игру.
+        for key in self.keys:
+            self.keys[key] = False
         # Включаем повтор клавиш для удобного ввода
         pygame.key.set_repeat(500, 50)
         # Включаем IME / текстовый ввод

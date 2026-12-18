@@ -42,6 +42,7 @@ class MessageType:
     RESEARCH_COMPLETE = 50
     ROCKET_LAUNCH = 51
     GAME_OVER = 52
+    CHEATS_STATE = 53       # Читы включены (уведомление для всех игроков)
 
     # Пинг
     PING = 60
@@ -124,4 +125,11 @@ def make_shoot(player_id: str, x: float, y: float,
 def make_chat(player_id: str, nickname: str, text: str) -> bytes:
     return encode(MessageType.CHAT, {
         'id': player_id, 'nick': nickname, 'text': text,
+    })
+
+
+def make_cheats_state(player_id: str, enabled: bool) -> bytes:
+    """Уведомление о включении читов (показывается всем игрокам)."""
+    return encode(MessageType.CHEATS_STATE, {
+        'id': player_id, 'enabled': bool(enabled),
     })

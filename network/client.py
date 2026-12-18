@@ -12,7 +12,7 @@ from network.protocol import (
     MessageType, encode, decode,
     make_player_update, make_build, make_demolish,
     make_demolish_start, make_demolish_heartbeat, make_demolish_stop,
-    make_shoot, make_chat
+    make_shoot, make_chat, make_cheats_state
 )
 
 
@@ -423,6 +423,12 @@ class GameClient:
             if chat:
                 chat.add_message(nick, text)
 
+        elif msg_type == MessageType.CHEATS_STATE:
+            enabled = bool(data.get('enabled', True))
+            apply_state = getattr(self.game, 'set_cheats_state', None)
+            if callable(apply_state):
+                apply_state(enabled, show_banner=enabled)
+
         elif msg_type == MessageType.WORLD_SYNC:
             self._apply_world_sync(data)
 
@@ -490,6 +496,12 @@ class GameClient:
             nick = self.game.settings.get('nickname', 'Engineer')
             msg = make_chat(self.player_id, nick, text)
             self._send_queue.append(msg)
+
+    def send_cheats_state(self, enabled: bool):
+        """Сообщить серверу и другим игрокам о включении читов."""
+        if self.player_id:
+            self._send_queue.append(
+                make_cheats_state(self.player_id, bool(enabled)))
 
     def _apply_remote_build(self, data):
         from core.game import BUILDING_CLASSES
@@ -612,6 +624,14 @@ class GameClient:
 
         if 'biters' in data and game.biters:
             game.biters.load_from_dict(data['biters'])
+
+        # Читы — свойство мира: подключившийся игрок видит только индикатор,
+        # плашка при синхронизации не показывается.
+        if 'cheats_enabled' in data:
+            set_state = getattr(game, 'set_cheats_state', None)
+            if callable(set_state):
+                set_state(bool(data.get('cheats_enabled', False)),
+                          show_banner=False)
 
     def _apply_biter_sync(self, data):
         """Synchronize colony development, biomass and global evolution."""

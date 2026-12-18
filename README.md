@@ -17,6 +17,7 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - 🧬 Mycelids: physical organic cores, settlement levels, distinct defenders, and pink biomass that claims terrain cells.
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
 - 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
+- 🖥️ An in-game console overlay (`~` or F10) with 70+ commands in Russian and English (with aliases like `disconnect=leave=quit=q`). Many commands work without cheats (settings, UI, saves), while cheats are enabled by the dedicated `cheats`/`читы` command — showing a 5-second banner above the inventory for every player, a persistent pause-menu indicator, and binding to a specific world/save.
 
 > 🚧 **Work in progress:** mechanics and balance are still being developed; a
 > complete playthrough has not yet been verified. Multiplayer has a basic lobby

@@ -40,6 +40,8 @@ class SaveSystem:
                 'multiplayer_inventories': dict(
                     getattr(game, 'multiplayer_inventories', {})
                 ),
+                # Читы привязаны к конкретному миру/сохранению, а не к игре.
+                'cheats_enabled': bool(getattr(game, 'cheats_enabled', False)),
             }
 
             if game.rocket_silo:
@@ -138,6 +140,11 @@ class SaveSystem:
 
             game.camera.snap_to(game.player.x, game.player.y)
             game.world_meta = {'seed': data.get('seed', 0)}
+
+            # Читы — свойство сохранения: если в мире их не включали,
+            # индикатор и плашка не появляются.
+            game.set_cheats_state(bool(data.get('cheats_enabled', False)),
+                                  show_banner=False)
 
             log_success(
                 logger,

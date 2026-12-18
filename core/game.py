@@ -110,6 +110,17 @@ class Game:
         self.running = True
         self.debug_mode = False
 
+        # Внутриигровая консоль и читы.
+        # Читы привязаны к миру/сохранению, а не к игре целиком.
+        self._console = None
+        self.cheats_enabled = False
+        self.cheats_banner_timer = 0.0   # 5-секундная плашка над инвентарём
+        self.session_time = 0.0
+        self.show_fps = False
+        self.show_minimap = True
+        self.muted = False
+        self._mute_restore_volume = None
+
         # Ввод
         self.input = InputManager()
 
@@ -255,6 +266,54 @@ class Game:
             self._world_renderer = WorldRenderer(self)
         return self._world_renderer
 
+    @property
+    def console(self):
+        if self._console is None:
+            from ui.game_console import GameConsole
+            self._console = GameConsole(self)
+        return self._console
+
+    # ================================================================
+    # ЧИТЫ (per-world / per-save)
+    # ================================================================
+    def set_cheats_state(self, enabled: bool, show_banner: bool = True):
+        """
+        Установить состояние читов для текущего мира.
+
+        show_banner=True показывает 5-секундную плашку над инвентарём
+        (при активации). При загрузке/синхронизации мира плашка не
+        показывается — остаётся только индикатор в меню паузы.
+        """
+        enabled = bool(enabled)
+        changed = enabled and not self.cheats_enabled
+        self.cheats_enabled = enabled
+        if enabled and show_banner and (changed or self.cheats_banner_timer <= 0):
+            self.cheats_banner_timer = 5.0
+        if not enabled:
+            self.cheats_banner_timer = 0.0
+        if changed:
+            logger.info("Cheats enabled for the current world/save.")
+
+    def enable_cheats(self):
+        """Активировать читы и уведомить всех игроков (мультиплеер)."""
+        if self.cheats_enabled:
+            return False
+        self.set_cheats_state(True, show_banner=True)
+        # В мультиплеере плашка появляется у ВСЕХ игроков.
+        if self.network_server:
+            from network.protocol import make_cheats_state
+            self.network_server.queue_broadcast(
+                make_cheats_state('host', True))
+        elif self.network_client and getattr(self.network_client,
+                                             'connected', False):
+            self.network_client.send_cheats_state(True)
+        return True
+
+    def reset_cheats_state(self):
+        """Сброс читов (новый мир / пересоздание мира)."""
+        self.cheats_enabled = False
+        self.cheats_banner_timer = 0.0
+
     # ================================================================
     # ДИСПЛЕЙ / ШРИФТЫ
     # ================================================================
@@ -304,7 +363,7 @@ class Game:
         self.font_small = create_font(14)
         self.font_tiny = create_font(11)
         for ui in (self._hud, self._inventory_ui, self._building_ui,
-                   self._minimap, self._chat):
+                   self._minimap, self._chat, self._console):
             refresh = getattr(ui, 'refresh_fonts', None)
             if callable(refresh):
                 refresh()
@@ -477,7 +536,14 @@ class Game:
     # ================================================================
     def handle_events(self, events) -> bool:
         """Обработка событий. Возвращает False для выхода."""
-        self.input.update(events, self.camera if self.state == GameState.PLAYING and not (self._building_ui and self._building_ui.visible) else None)
+        console_open = self._console is not None and self._console.visible
+        self.input.update(
+            events,
+            self.camera if (self.state == GameState.PLAYING
+                            and not console_open
+                            and not (self._building_ui and self._building_ui.visible))
+            else None
+        )
 
         # Переключение полноэкранного режима
         if self.input.is_action('fullscreen'):
@@ -485,6 +551,15 @@ class Game:
                 self._windowed_size = self.screen.get_size()
             self.settings['fullscreen'] = not self.settings.get('fullscreen', False)
             self._apply_display_mode()
+
+        # ---- Игровая консоль («~» / F10) ----
+        if self.input.is_action('console_toggle') and self.state in (
+                GameState.PLAYING, GameState.PAUSED):
+            self.console.toggle()
+            return True
+        if self.console.visible:
+            self.console.handle_input()
+            return True
 
         # Обработка по состояниям
         if self.state == GameState.MENU:
@@ -1218,6 +1293,7 @@ class Game:
                 self._building_ui = None
                 self._minimap = None
                 self._reset_demolition_state()
+                self.reset_cheats_state()
                 self.last_built_tile = None
                 self.last_demolished_tile = None
 
@@ -1287,6 +1363,7 @@ class Game:
         self._building_ui = None
         self._minimap = None
         self._reset_demolition_state()
+        self.reset_cheats_state()
         self.last_built_tile = None
         self.last_demolished_tile = None
 
@@ -1371,6 +1448,12 @@ class Game:
         if self.state == GameState.MENU:
             self.menu.update(dt)
             return
+
+        # 5-секундная плашка читов отсчитывается в реальном времени.
+        if self.cheats_banner_timer > 0:
+            self.cheats_banner_timer = max(0.0, self.cheats_banner_timer - dt)
+        if self.state != GameState.LOADING:
+            self.session_time += dt
 
         if self.state == GameState.LOADING:
             # Проверяем, завершилась ли генерация
@@ -1652,25 +1735,40 @@ class Game:
         # UI поверх мира
         if self.state == GameState.PLAYING:
             self.hud.render(self.screen)
-            self.minimap.render(self.screen)
+            if self.show_minimap:
+                self.minimap.render(self.screen)
             self.chat.render(self.screen)
 
             # UI здания
             if self.building_ui.visible:
                 self.building_ui.render(self.screen)
 
+            # Плашка читов над инвентарём (5 секунд после активации)
+            self._render_cheats_banner()
+
         elif self.state == GameState.PAUSED:
             self._render_pause()
 
         elif self.state == GameState.INVENTORY:
             self.inventory_ui.render(self.screen, self.player)
+            self._render_cheats_banner()
 
         elif self.state == GameState.VICTORY:
             self._render_victory()
 
+        # Счётчик FPS
+        if self.show_fps:
+            draw_text(self.screen, f"FPS: {self.clock.get_fps():.0f}",
+                      self.screen.get_width() - 10, 10,
+                      self.font_small, Colors.UI_HIGHLIGHT, anchor="topright")
+
         # Дебаг оверлей
         if self.debug_mode:
             self._render_debug()
+
+        # Игровая консоль — поверх всего
+        if self._console is not None and self._console.visible:
+            self._console.render(self.screen)
 
     def _render_world(self):
         """Отрисовка игрового мира через WorldRenderer."""
@@ -1721,6 +1819,42 @@ class Game:
         y = int(sy)
         draw_progress_bar(self.screen, x, y, w, h, frac, color)
 
+    def _render_cheats_banner(self):
+        """
+        5-секундная плашка «ЧИТЫ ВКЛЮЧЕНЫ» над инвентарём.
+        Показывается в момент активации читов (у всех игроков в мультиплеере).
+        """
+        if self.cheats_banner_timer <= 0 or not self.cheats_enabled:
+            return
+        sw, sh = self.screen.get_size()
+        text = t("cheats_banner")
+        font = self.font_medium
+        tw, th = font.size(text)
+        pad_x, pad_y = scale_ui(20), scale_ui(8)
+
+        # Над панелью быстрого доступа (инвентарём) внизу экрана.
+        hotbar_top = sh - scale_ui(40) - 10 - 6
+        rect = pygame.Rect(0, 0, tw + pad_x * 2, th + pad_y * 2)
+        rect.centerx = sw // 2
+        rect.bottom = hotbar_top - scale_ui(6)
+
+        # Плавное затухание в последнюю секунду.
+        alpha = 255
+        if self.cheats_banner_timer < 1.0:
+            alpha = max(0, min(255, int(255 * self.cheats_banner_timer)))
+
+        surf = pygame.Surface(rect.size, pygame.SRCALPHA)
+        surf.fill((24, 18, 12, min(225, alpha)))
+        pygame.draw.rect(surf, (*Colors.YELLOW_WARN, alpha),
+                         surf.get_rect(),
+                         width=max(1, scale_ui(2)),
+                         border_radius=scale_ui(8))
+        self.screen.blit(surf, rect.topleft)
+
+        text_surf = font.render(text, True, Colors.YELLOW_WARN)
+        text_surf.set_alpha(alpha)
+        self.screen.blit(text_surf, text_surf.get_rect(center=rect.center))
+
     def _render_pause(self):
         """Кликабельный экран паузы поверх игрового мира."""
         self._ensure_pause_ui()
@@ -1729,6 +1863,24 @@ class Game:
         overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 150))
         self.screen.blit(overlay, (0, 0))
+
+        # Индикатор читов в левом верхнем углу меню паузы.
+        # В отличие от плашки над инвентарём — НЕ пропадает, пока читы включены.
+        if self.cheats_enabled:
+            badge_text = t("cheats_indicator")
+            badge_font = self.font_small
+            btw, bth = badge_font.size(badge_text)
+            pad = scale_ui(9)
+            badge = pygame.Rect(scale_ui(12), scale_ui(12),
+                                btw + pad * 2, bth + pad * 2)
+            pygame.draw.rect(self.screen, (30, 22, 18), badge,
+                             border_radius=scale_ui(6))
+            pygame.draw.rect(self.screen, Colors.YELLOW_WARN, badge,
+                             width=max(1, scale_ui(2)),
+                             border_radius=scale_ui(6))
+            draw_text(self.screen, badge_text,
+                      badge.centerx, badge.centery,
+                      badge_font, Colors.YELLOW_WARN, anchor="center")
 
         sw, sh = self.screen.get_size()
         if self._pause_screen == 'settings':
