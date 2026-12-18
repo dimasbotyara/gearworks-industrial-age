@@ -364,7 +364,8 @@ PARASITE_MAX_PER_COLONY = 18
 COLONY_GROWTH_BASE = 1.0
 COLONY_GROWTH_FROM_POLLUTION = 0.035
 COLONY_TERRITORY_GROW_INTERVAL = 0.75
-# Reclaimed territory fades in small visible steps and clears in roughly 36s.
+# Sequential cell recovery updates at intervals of 0.5 seconds or less,
+# completing a colony's reclaimed territory in roughly 36 seconds at any size.
 COLONY_BIOMASS_RECLAIM_INTERVAL = 0.5
 COLONY_BIOMASS_RECLAIM_FADE_SECONDS = 36.0
 COLONY_MANUAL_MINE_SECONDS = 60.0
