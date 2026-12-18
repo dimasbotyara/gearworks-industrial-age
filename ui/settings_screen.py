@@ -2,9 +2,9 @@
 ui/settings_screen.py — Экран настроек с вкладками.
 
 Используется и в главном меню, и в паузе (один и тот же компонент):
-большая панель с боковыми вкладками, слайдеры, переключатели,
-выпадающие списки, переназначение клавиш (Kenney keycaps) и модальные
-окна (смена ника, сброс настроек).
+крупная панель почти на весь экран, вкладки сверху, слайдеры,
+переключатели, выпадающие списки, переназначение клавиш (Kenney
+keycaps) и модальные окна (смена ника, сброс настроек).
 
 Значения применяются сразу при изменении, а сохранение выполняется
 автоматически (см. Game.mark_settings_dirty) — в интерфейсе об этом
@@ -16,6 +16,7 @@ from config import (
     Colors, DEFAULT_KEYBINDS, DEFAULT_SETTINGS, KEYBIND_ORDER,
     PARTICLE_PRESETS, QUALITY_PRESETS, ui_scale_multiplier,
 )
+from core import translations as _translations
 from core.input_manager import RESERVED_SCANCODES
 from core.translations import t, set_language
 from renderer.keycap_icons import get_keycap, scancode_display_name
@@ -461,7 +462,9 @@ class SettingsScreen:
         else:
             sw, sh = self._screen_size()
         import config as config_module
-        key = (sw, sh, round(config_module.UI_SCALE, 3), self.tab)
+        # Язык в ключе: ширины вкладок/строк зависят от длины подписей.
+        key = (sw, sh, round(config_module.UI_SCALE, 3), self.tab,
+               _translations.CURRENT_LANG)
         if key == self._layout_key:
             return
         # При смене размера/вкладки закрываем временные состояния.
@@ -475,44 +478,60 @@ class SettingsScreen:
 
     def _layout(self):
         sw, sh = self._sw, self._sh
-        pad = scale_ui(14)
+        pad = scale_ui(16)
 
         # Заголовок экрана
-        self._title_y = int(sh * 0.055)
+        self._title_y = int(sh * 0.048)
 
-        # Окно настроек — почти весь экран
-        panel_w = min(scale_ui(1180), sw - scale_ui(56))
-        panel_w = max(panel_w, scale_ui(700))
-        panel_top = int(sh * 0.165)
-        panel_bottom = sh - scale_ui(58)
-        panel_h = max(scale_ui(300), panel_bottom - panel_top)
+        # Окно настроек — крупно, почти весь экран (запас под заголовок
+        # и строку версии снизу).
+        panel_w = min(scale_ui(1460), sw - scale_ui(36))
+        panel_w = max(panel_w, min(scale_ui(680), sw - scale_ui(36)))
+        panel_top = int(sh * 0.115)
+        panel_bottom = sh - scale_ui(50)
+        panel_h = max(scale_ui(320), panel_bottom - panel_top)
         self._panel = pygame.Rect((sw - panel_w) // 2, panel_top,
                                   panel_w, panel_h)
 
-        sidebar_w = scale_ui(210)
-        bottom_h = scale_ui(58)
-        content_x = self._panel.x + sidebar_w + pad
-        content_y = self._panel.y + pad
-        content_w = (self._panel.w - sidebar_w - pad * 2)
-        content_h = self._panel.h - bottom_h - pad * 2
+        # Полоса вкладок сверху, нижняя панель снизу.
+        self._tab_bar_h = scale_ui(54)
+        self._bottom_h = scale_ui(58)
+
+        # Контент — прямо на панели, без внутренней «рамки в рамке».
+        content_x = self._panel.x + pad
+        content_y = self._panel.y + self._tab_bar_h + scale_ui(8)
+        content_w = self._panel.w - pad * 2
+        content_bottom = self._panel.bottom - self._bottom_h + scale_ui(2)
+        content_h = content_bottom - content_y
         self._content = pygame.Rect(content_x, content_y,
                                     max(scale_ui(200), content_w),
                                     max(scale_ui(120), content_h))
 
-        # Вкладки
+        # Вкладки сверху: по центру панели, ширина — по подписи.
         self._tabs_rects = []
-        tab_w = sidebar_w - scale_ui(24)
-        tab_h = scale_ui(50)
-        tab_gap = scale_ui(6)
-        tab_x = self._panel.x + scale_ui(12)
-        # Список вкладок вертикально центрирован в панели
-        total_h = len(TABS) * tab_h + (len(TABS) - 1) * tab_gap
-        tab_y = self._panel.y + max(pad, (self._panel.h - total_h) // 3)
-        for tab_id, icon, label_key in TABS:
+        tab_h = self._tab_bar_h - scale_ui(10)
+        tab_y = self._panel.y + scale_ui(5)
+        gap = scale_ui(6)
+        icon_size = scale_ui(18)
+        widths = []
+        for _tab_id, _icon, label_key in TABS:
+            text_w = self.font_small.size(t(label_key))[0]
+            widths.append(scale_ui(34) + icon_size + scale_ui(10) + text_w)
+        avail = self._panel.w - scale_ui(24)
+        total_w = sum(widths) + gap * (len(TABS) - 1)
+        if total_w > avail:
+            # Не влезает (узкий экран / длинные подписи) — ужимаем,
+            # но не меньше разумного минимума.
+            factor = avail / max(1, total_w)
+            widths = [max(scale_ui(84), int(w * factor)) for w in widths]
+            total_w = sum(widths) + gap * (len(TABS) - 1)
+        tab_x = self._panel.x + (self._panel.w - total_w) // 2
+        for (tab_id, icon, label_key), tab_w in zip(TABS, widths):
             self._tabs_rects.append(
                 (tab_id, pygame.Rect(tab_x, tab_y, tab_w, tab_h), icon,
                  label_key))
-            tab_y += tab_h + tab_gap
+            tab_x += tab_w + gap
+        self._tabs_line_y = self._panel.y + self._tab_bar_h
 
         # Строки выбранной вкладки
         self._rows = self._build_rows()
@@ -558,6 +577,7 @@ class SettingsScreen:
 
         # Геометрия нижней панели
         btn_h = scale_ui(38)
+        bottom_h = self._bottom_h
         btn_y = (self._panel.bottom - bottom_h + (bottom_h - btn_h) // 2)
         reset_w = scale_ui(216)
         back_w = scale_ui(176)
@@ -589,7 +609,9 @@ class SettingsScreen:
         popup_h = opt_h * n + scale_ui(8)
         x = screen_rect.right - dd_w
         y = screen_rect.bottom + scale_ui(4)
-        if y + popup_h > self._panel.bottom - scale_ui(64):
+        max_y = self._panel.bottom - getattr(self, "_bottom_h",
+                                             scale_ui(58)) - scale_ui(4)
+        if y + popup_h > max_y:
             y = screen_rect.y - popup_h - scale_ui(4)
         popup = pygame.Rect(x, y, dd_w, popup_h)
         items = []
@@ -705,6 +727,7 @@ class SettingsScreen:
                 self._open_dropdown = None
                 self._dd_layout = None
                 return None
+            self._drag_row = None
             self.flush()
             return "back"
 
@@ -752,50 +775,52 @@ class SettingsScreen:
             self._modal = "reset"
             return None
         if clicked and self._btn_back.collidepoint(mouse):
+            self._drag_row = None
             self.flush()
             return "back"
 
         # ---- Строки (только внутри области контента: он обрезается) ----
-        if not self._content.collidepoint(mouse):
-            return None
-        content_mouse = (mouse[0] - self._content.x,
-                         mouse[1] - self._content.y + int(self._scroll))
-        for row in self._rows:
-            rect = row["rect"]
-            screen_rect = self._row_screen_rect(row)
-            if not screen_rect.collidepoint(mouse):
-                continue
-            kind = row["kind"]
-            if kind == "slider":
-                track = self._slider_track(row, screen_rect)
-                if clicked and (track.collidepoint(mouse)
-                                or rect.collidepoint(content_mouse)):
-                    self._drag_row = row["id"]
-                    self._drag_slider(row, mouse)
+        if self._content.collidepoint(mouse):
+            content_mouse = (mouse[0] - self._content.x,
+                             mouse[1] - self._content.y + int(self._scroll))
+            for row in self._rows:
+                rect = row["rect"]
+                screen_rect = self._row_screen_rect(row)
+                if not screen_rect.collidepoint(mouse):
+                    continue
+                kind = row["kind"]
+                if kind == "slider":
+                    track = self._slider_track(row, screen_rect)
+                    if clicked and (track.collidepoint(mouse)
+                                    or rect.collidepoint(content_mouse)):
+                        self._drag_row = row["id"]
+                        self._drag_slider(row, mouse)
+                        break
+                elif kind == "toggle" and clicked:
+                    current = bool(self.game.settings.get(row["key"], False))
+                    if row.get("invert"):
+                        current = not current
+                    self._set(row["key"], not current)
                     break
-            elif kind == "toggle" and clicked:
-                current = bool(self.game.settings.get(row["key"], False))
-                if row.get("invert"):
-                    current = not current
-                self._set(row["key"], not current)
-                break
-            elif kind == "dropdown" and clicked:
-                if self._open_dropdown == row["id"]:
-                    self._open_dropdown = None
-                    self._dd_layout = None
-                else:
-                    self._open_dropdown = row["id"]
-                    self._compute_dropdown_layout()
-                break
-            elif kind == "action" and clicked:
-                self._open_nickname_modal(inp)
-                break
-            elif kind == "keybind" and clicked:
-                self._capture_action = row["action"]
-                inp.start_key_capture()
-                break
+                elif kind == "dropdown" and clicked:
+                    if self._open_dropdown == row["id"]:
+                        self._open_dropdown = None
+                        self._dd_layout = None
+                    else:
+                        self._open_dropdown = row["id"]
+                        self._compute_dropdown_layout()
+                    break
+                elif kind == "action" and clicked:
+                    self._open_nickname_modal(inp)
+                    break
+                elif kind == "keybind" and clicked:
+                    self._capture_action = row["action"]
+                    inp.start_key_capture()
+                    break
 
         # ---- Перетаскивание слайдера ----
+        # Выполняется и вне контента: зажатый ползунок должен корректно
+        # завершиться (иначе «залипал» при отпускании за краем списка).
         if self._drag_row is not None:
             row = self._row_by_id(self._drag_row)
             if row is None or not inp.mouse_left:
@@ -936,15 +961,21 @@ class SettingsScreen:
                          width=max(1, scale_ui(2)), border_radius=radius)
 
     def _draw_tabs(self, surface):
+        mouse = self._safe_mouse()
+        # Разделитель под полосой вкладок.
+        line_y = getattr(self, "_tabs_line_y",
+                         self._panel.y + scale_ui(54))
+        line = pygame.Rect(self._panel.x + scale_ui(16), line_y,
+                           self._panel.w - scale_ui(32), 1)
+        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, line)
+
         for tab_id, rect, icon, label_key in self._tabs_rects:
             active = tab_id == self.tab
-            hovered = rect.collidepoint(self._safe_mouse())
+            hovered = rect.collidepoint(mouse)
             if active:
-                pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER, rect,
-                                 border_radius=scale_ui(8))
-                bar = pygame.Rect(rect.x, rect.y + scale_ui(6),
-                                  max(3, scale_ui(4)),
-                                  rect.h - scale_ui(12))
+                # Активная вкладка — акцентное подчёркивание на разделителе.
+                bar = pygame.Rect(rect.x + scale_ui(8), line_y - scale_ui(1),
+                                  rect.w - scale_ui(16), scale_ui(3))
                 pygame.draw.rect(surface, Colors.UI_ACCENT, bar,
                                  border_radius=scale_ui(2))
                 text_color = Colors.UI_HIGHLIGHT
@@ -958,16 +989,19 @@ class SettingsScreen:
                 text_color = Colors.UI_TEXT_DIM
                 icon_color = Colors.UI_TEXT_DIM
 
-            icon_size = scale_ui(20)
+            # Иконка + подпись по центру вкладки.
+            icon_size = scale_ui(18)
+            label = t(label_key)
+            text_w = self.font_small.size(label)[0]
+            total = icon_size + scale_ui(10) + text_w
+            ix = rect.centerx - total // 2
             icon_img = get_lucide_icon(icon, icon_size, icon_color)
-            ix = rect.x + scale_ui(14)
-            iy = rect.centery - icon_size // 2
             if icon_img is not None:
-                surface.blit(icon_img, (ix, iy))
-                tx = ix + icon_size + scale_ui(12)
+                surface.blit(icon_img, (ix, rect.centery - icon_size // 2))
+                tx = ix + icon_size + scale_ui(10)
             else:
                 tx = ix
-            draw_text(surface, t(label_key), tx, rect.centery,
+            draw_text(surface, label, tx, rect.centery,
                       self.font_small, text_color, anchor="midleft")
 
     def _safe_mouse(self):
@@ -979,12 +1013,7 @@ class SettingsScreen:
         content = self._content
         mouse = self._safe_mouse()
 
-        # Подложка контента
-        pygame.draw.rect(surface, Colors.UI_BG_SOFT,
-                         content, border_radius=scale_ui(8))
-        pygame.draw.rect(surface, Colors.UI_BORDER_DIM, content,
-                         width=1, border_radius=scale_ui(8))
-
+        # Внутренней рамки/подложки нет — строки лежат прямо на панели.
         if self._content_height > content.h:
             # Полоса прокрутки
             track = pygame.Rect(content.right + max(2, scale_ui(3)),
@@ -1002,26 +1031,27 @@ class SettingsScreen:
                              border_radius=thumb.w // 2)
 
         surface.set_clip(content)
-        hovered_row = None
         for row in self._rows:
             rect = self._row_screen_rect(row)
             if rect.bottom < content.y - 4 or rect.top > content.bottom + 4:
                 continue
-            if rect.collidepoint(mouse):
-                hovered_row = row["id"]
+            # Подсветка — строго по текущей строке (раньше «унаследованная»
+            # от предыдущей строки подсветка распространялась на все строки
+            # ниже курсора).
+            hovered = rect.collidepoint(mouse)
             kind = row["kind"]
             if kind == "header":
                 self._render_header(surface, row, rect)
             elif kind == "slider":
-                self._render_slider(surface, row, rect, hovered_row)
+                self._render_slider(surface, row, rect, hovered)
             elif kind == "toggle":
-                self._render_toggle(surface, row, rect, hovered_row)
+                self._render_toggle(surface, row, rect, hovered)
             elif kind == "dropdown":
-                self._render_dropdown(surface, row, rect, hovered_row)
+                self._render_dropdown(surface, row, rect, hovered)
             elif kind == "action":
-                self._render_action(surface, row, rect, hovered_row)
+                self._render_action(surface, row, rect, hovered)
             elif kind == "keybind":
-                self._render_keybind(surface, row, rect, hovered_row)
+                self._render_keybind(surface, row, rect, hovered)
         surface.set_clip(None)
 
         # Открытый список — вне клипа (поверх строк)
@@ -1257,9 +1287,10 @@ class SettingsScreen:
     def _draw_bottom_bar(self, surface):
         pad = scale_ui(14)
         y = self._btn_reset.centery
-        # Разделительная линия
+        # Разделительная линия над нижней панелью
+        bottom_h = getattr(self, "_bottom_h", scale_ui(58))
         line = pygame.Rect(self._panel.x + pad,
-                           self._panel.bottom - scale_ui(58) + scale_ui(6),
+                           self._panel.bottom - bottom_h + scale_ui(6),
                            self._panel.w - pad * 2, 1)
         pygame.draw.rect(surface, Colors.UI_BORDER_DIM, line)
 
