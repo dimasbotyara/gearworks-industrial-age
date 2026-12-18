@@ -17,6 +17,7 @@ class CraftingSystem:
         self.craft_queue = []    # [{item_type, progress, time}]
         self.is_crafting = False
         self.current_craft = None
+        self.instant = False     # чит: мгновенный ручной крафт
 
     def get_available_recipes(self, inventory: Inventory,
                               building_type: str = "hand") -> list:
@@ -101,7 +102,11 @@ class CraftingSystem:
                 self._start_next()
             return
 
-        self.current_craft['progress'] += dt
+        if self.instant:
+            # Чит «мгновенный крафт» — мгновенно завершаем текущую операцию.
+            self.current_craft['progress'] = self.current_craft['time']
+        else:
+            self.current_craft['progress'] += dt
 
         if self.current_craft['progress'] >= self.current_craft['time']:
             # Готово!

@@ -103,6 +103,10 @@ class Player:
         self.invincible_timer = 0.0
         self.invincible_duration = 0.5
 
+        # Читы (включаются игровой консолью)
+        self.god_mode = False    # полная неуязвимость
+        self.noclip = False      # проход сквозь всё
+
         # Всплывающие тексты
         self.floating_texts = []
         self._float_font = None
@@ -218,6 +222,8 @@ class Player:
 
     def _check_collision(self, new_x: float, new_y: float, grid) -> tuple:
         """Коллизия с тайлами И деревьями."""
+        if self.noclip:
+            return new_x, new_y
         r = self.radius
 
         can_x = True
@@ -417,6 +423,8 @@ class Player:
         self.mining_total = 0.0
 
     def take_damage(self, amount: float, source=None):
+        if self.god_mode:
+            return
         if self.invincible_timer > 0:
             return
         armor_reduction = 0.0

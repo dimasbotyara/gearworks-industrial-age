@@ -533,6 +533,7 @@ class ParasiteManager:
         self.siege_mode = False
         self.siege_target = None
         self.siege_spawn_multiplier = 1.0
+        self.peaceful = False  # чит: мицелиды бездействуют
         self._ai_timer = 0.0
         self._ai_interval = 1.0
         self._spawn_timer = 0.0
@@ -672,6 +673,11 @@ class ParasiteManager:
                 self.biters.append(parasite)
 
     def _update_ai_targets(self):
+        if self.peaceful:
+            # Чит «мирный режим»: цели снимаются, мицелиды бездействуют.
+            for parasite in self.biters:
+                parasite.target = None
+            return
         if self.siege_mode and self.siege_target and self.siege_target.alive:
             target_x, target_y = self.siege_target.get_center_world()
             for parasite in self.biters:

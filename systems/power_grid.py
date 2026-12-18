@@ -316,6 +316,7 @@ class PowerGrid:
         self._dirty = True
         self._update_timer = 0.0
         self._update_interval = 0.5
+        self.infinite_power = False  # чит: бесконечная энергия
 
     def add_pole(self, pole: PowerPole):
         """Добавить столб и автоматически подключить к ближайшим."""
@@ -385,6 +386,15 @@ class PowerGrid:
 
         if self._dirty:
             self.rebuild_networks()
+
+        # Чит «бесконечная энергия»: каждый потребитель получает полную мощность,
+        # даже без столбов и генераторов.
+        if self.infinite_power:
+            for building in self.grid.all_buildings:
+                if building.power_consumption > 0:
+                    building.powered = True
+                    building.power_satisfaction = 1.0
+            return
 
         # Рассчитываем баланс для каждой сети
         for network in self.networks:

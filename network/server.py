@@ -31,6 +31,7 @@ class GameServer:
 
         self.clients = {}       # websocket -> {'id': str, 'nickname': str, ...}
         self.player_states = {} # player_id -> {x, y, angle, hp, ...}
+        self._outbound = []     # байтовые сообщения хоста -> рассылка клиентам
         if not hasattr(game, 'multiplayer_inventories'):
             game.multiplayer_inventories = {}
 
@@ -263,6 +264,17 @@ class GameServer:
             chat_msg = encode(MessageType.CHAT, data)
             await self._broadcast(chat_msg)
 
+        elif msg_type == MessageType.CHEATS_STATE:
+            # Клиент включил читы: хост тоже показывает плашку и
+            # ретранслирует событие всем остальным игрокам.
+            enabled = bool(data.get('enabled', True))
+            apply_state = getattr(self.game, 'set_cheats_state', None)
+            if callable(apply_state):
+                apply_state(enabled, show_banner=enabled)
+            data['id'] = client_id
+            await self._broadcast(encode(MessageType.CHEATS_STATE, data),
+                                  exclude=websocket)
+
         elif msg_type == MessageType.PING:
             pong = encode(MessageType.PONG, {'t': data.get('t', 0)})
             await websocket.send(pong)
@@ -318,6 +330,10 @@ class GameServer:
         if callable(touch):
             touch(client_id, key)
 
+    def queue_broadcast(self, message: bytes):
+        """Поставить сообщение от хоста в очередь рассылки (из главного потока)."""
+        self._outbound.append(message)
+
     async def _broadcast(self, message, exclude=None):
         """Отправить сообщение всем клиентам."""
         disconnected = []
@@ -344,6 +360,8 @@ class GameServer:
             'research': self.game.research.to_dict(),
             'biters': self.game.biters.to_dict() if self.game.biters else {},
             'seed': (self.game.world_meta or {}).get('seed'),
+            'cheats_enabled': bool(
+                getattr(self.game, 'cheats_enabled', False)),
         }
         msg = encode(MessageType.WORLD_SYNC, world_data)
         await websocket.send(msg)
@@ -354,6 +372,10 @@ class GameServer:
         while self.running:
             await asyncio.sleep(0.1)
             biter_timer += 0.1
+
+            # Сообщения, поставленные в очередь главным потоком (читы и т.п.)
+            while self._outbound:
+                await self._broadcast(self._outbound.pop(0))
 
             # Позиция хоста
             if self.game.player:
