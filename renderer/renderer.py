@@ -99,6 +99,11 @@ class WorldRenderer:
         # 11. Превью строительства (ghost)
         self._render_build_ghost(surface, camera)
 
+        # Health UI is a dedicated topmost world pass. Bodies, players, and
+        # effects can overlap a swarm but never hide its damage indicators.
+        if self.game.biters:
+            self.entity_renderer.render_health_bars(surface, camera)
+
     def _render_tiles(self, surface, camera):
         """Отрисовка тайлов через чанковую систему + анимированные блики воды."""
         if self.game.grid is None:

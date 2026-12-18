@@ -301,7 +301,7 @@ class Grid:
                 if (ttx, tty) in self.buildings_map:
                     return False, "Место занято другим зданием"
                 if (ttx, tty) in self.parasite_structures_map:
-                    return False, "Место занято органическим ядром колонии"
+                    return False, "Место занято органическим сооружением колонии"
 
         # Специальные условия
         from config import ItemType

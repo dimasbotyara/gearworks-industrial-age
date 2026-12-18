@@ -942,12 +942,18 @@ class Game:
 
     @staticmethod
     def _target_kind(target) -> str:
-        return 'colony' if getattr(target, 'is_parasite_colony', False) else 'building'
+        if getattr(target, 'is_parasite_colony', False):
+            return 'colony'
+        if getattr(target, 'is_parasite_structure', False):
+            return getattr(target, 'demolition_kind', 'colony_structure')
+        return 'building'
 
     def _demolition_key(self, target) -> str:
         kind = self._target_kind(target)
         if kind == 'colony':
             return getattr(target, 'colony_id', f'colony:{target.tx}:{target.ty}')
+        if kind in ('colony_structure', 'larva'):
+            return f'{kind}:{target.tx}:{target.ty}'
         return f'building:{target.tx}:{target.ty}'
 
     def _demolition_metadata(self, target) -> dict:
@@ -958,10 +964,13 @@ class Game:
         }
 
     def _demolition_total(self, target) -> float:
-        if self._target_kind(target) == 'colony':
+        kind = self._target_kind(target)
+        if kind == 'colony':
             # One player needs about a minute to break a healthy core. Each
             # additional worker contributes the same direct HP damage rate.
             return float(COLONY_MANUAL_MINE_SECONDS)
+        if kind in ('colony_structure', 'larva'):
+            return max(0.5, float(getattr(target, 'manual_mine_time', 3.0)))
         return float(BUILDING_MINE_TIMES.get(target.item_type, 1.0))
 
     def _local_demolition_worker_id(self) -> str:
@@ -974,9 +983,13 @@ class Game:
     def get_demolition_target(self, kind: str, tx: int, ty: int):
         if self.grid is None:
             return None
-        if kind == 'colony':
+        if kind in ('colony', 'colony_structure', 'larva'):
             target = self.grid.get_parasite_structure_at(int(tx), int(ty))
-            return target if target and getattr(target, 'alive', False) else None
+            if not target or not getattr(target, 'alive', False):
+                return None
+            if self._target_kind(target) != kind:
+                return None
+            return target
         target = self.grid.get_building_at(int(tx), int(ty))
         return target if target and getattr(target, 'alive', False) else None
 
@@ -1037,7 +1050,10 @@ class Game:
         self._local_demolition_key = key
         self._demolition_heartbeat_timer = 0.0
         self._demolition_network_started = False
-        self.player.set_active_tool('axe' if metadata['kind'] == 'colony' else 'pickaxe')
+        self.player.set_active_tool(
+            'axe' if metadata['kind'] in ('colony', 'colony_structure', 'larva')
+            else 'pickaxe'
+        )
         self._sync_demolition_view()
         if self.network_client and self.network_client.connected:
             self.network_client.send_demolish_start(key, metadata['kind'],
@@ -1163,8 +1179,9 @@ class Game:
             'ty': int(target.ty),
             'key': self._demolition_key(target),
         }
-        if kind == 'colony':
-            if not self.biters or not self.biters.destroy_colony(target):
+        if kind in ('colony', 'colony_structure', 'larva'):
+            if (not self.biters or
+                    not self.biters.destroy_parasite_structure(target)):
                 return
             self.sound.play('build_demolish')
         else:
@@ -1202,8 +1219,8 @@ class Game:
         client_id = self.network_client.player_id if self.network_client else None
         rewarded = False
         if target is not None:
-            if kind == 'colony':
-                self.biters.destroy_colony(target)
+            if kind in ('colony', 'colony_structure', 'larva'):
+                self.biters.destroy_parasite_structure(target)
             else:
                 removed = self.grid.remove_building(tx, ty)
                 if removed:
@@ -1783,9 +1800,9 @@ class Game:
         b = self._demolish_target
         if b is not None and self._demolish_total > 0:
             cx, cy = b.get_center_world()
-            is_colony = self._target_kind(b) == 'colony'
+            is_organic = self._target_kind(b) != 'building'
             bar_y = cy - b.get_size()[1] * TILE_SIZE * 0.5 - 14
-            if not is_colony:
+            if not is_organic:
                 self._draw_mine_bar(
                     cx, bar_y,
                     self._demolish_progress / self._demolish_total,

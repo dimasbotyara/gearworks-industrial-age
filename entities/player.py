@@ -870,7 +870,9 @@ class Player:
     def _build_tool_base(self, r: int, tool: str) -> pygame.Surface:
         """Draw an axe or pickaxe pointing toward +X on a stable canvas."""
         length = max(8, round(r * 1.85))
-        pad = max(5, round(r * .55))
+        # The axe head is wider than the shaft; reserve room so its sharp tip
+        # is not clipped when the rotated sprite is drawn.
+        pad = max(5, round(r * (1.35 if tool == 'axe' else .55)))
         w = length * 2 + pad * 2
         h = max(round(r * 2.4), 12) + pad * 2
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
@@ -888,37 +890,50 @@ class Player:
                          (cx + length - 2, cy - 1), 1)
         head_x = cx + length
         if tool == 'axe':
-            # A readable steel hatchet head: dark forged socket, broad blade,
-            # bright sharpened edge, and a visible wooden haft/grip.
+            # A broad, unmistakably triangular hatchet blade. Its long outer
+            # point and bright bevel read as a sharp cutting edge at game zoom.
             collar_x = head_x - max(2, round(r * .22))
             pygame.draw.line(surf, (70, 45, 25),
                              (collar_x, cy - max(2, r // 3)),
                              (collar_x, cy + max(2, r // 3)),
-                             max(2, round(r * .24)))
+                             max(2, round(r * .26)))
             blade = [
-                (head_x - max(2, round(r * .36)), cy - max(3, round(r * .78))),
-                (head_x + max(2, round(r * .05)), cy - max(3, round(r * .72))),
-                (head_x + max(5, round(r * .72)), cy - max(2, round(r * .40))),
-                (head_x + max(6, round(r * .90)), cy),
-                (head_x + max(4, round(r * .67)), cy + max(2, round(r * .42))),
-                (head_x + max(1, round(r * .02)), cy + max(3, round(r * .62))),
-                (head_x - max(2, round(r * .36)), cy + max(2, round(r * .34))),
+                (head_x - max(2, round(r * .30)), cy - max(3, round(r * .42))),
+                (head_x + max(2, round(r * .12)), cy - max(3, round(r * .70))),
+                (head_x + max(7, round(r * 1.16)), cy),
+                (head_x + max(2, round(r * .12)), cy + max(3, round(r * .70))),
+                (head_x - max(2, round(r * .30)), cy + max(3, round(r * .42))),
             ]
-            pygame.draw.polygon(surf, (38, 42, 47), blade)
-            inner = [
+            pygame.draw.polygon(surf, (32, 37, 43), blade)
+            face = [
                 blade[0],
                 blade[1],
-                (head_x + max(3, round(r * .48)), cy - max(1, round(r * .25))),
-                (head_x + max(4, round(r * .60)), cy),
-                (head_x + max(3, round(r * .44)), cy + max(1, round(r * .25))),
-                blade[5], blade[6],
+                (head_x + round(r * .30), cy - round(r * .44)),
+                (head_x + round(r * .92), cy),
+                (head_x + round(r * .30), cy + round(r * .44)),
+                blade[3], blade[4],
             ]
-            pygame.draw.polygon(surf, (150, 163, 169), inner)
-            pygame.draw.line(surf, (226, 231, 230), blade[2], blade[3],
+            pygame.draw.polygon(surf, (110, 125, 134), face)
+            # The bevel is a clean wedge that narrows to the cutting point.
+            bevel = [
+                (head_x + round(r * .36), cy - round(r * .39)),
+                blade[2],
+                (head_x + round(r * .36), cy + round(r * .39)),
+                (head_x + round(r * .18), cy + round(r * .54)),
+                (head_x + round(r * .18), cy - round(r * .54)),
+            ]
+            pygame.draw.polygon(surf, (190, 202, 207), bevel)
+            pygame.draw.line(surf, (246, 249, 247), blade[1], blade[2],
                              max(1, round(r * .10)))
-            pygame.draw.line(surf, (190, 201, 204), blade[3], blade[4],
+            pygame.draw.line(surf, (224, 232, 233), blade[2], blade[3],
                              max(1, round(r * .10)))
-            pygame.draw.line(surf, (86, 94, 101), blade[0], blade[6], 1)
+            pygame.draw.line(surf, (71, 82, 90), blade[0], blade[4],
+                             max(1, round(r * .08)))
+            # A dark forged eye/socket and a warm haft seam finish the tool.
+            pygame.draw.line(surf, (49, 53, 57),
+                             (head_x - round(r * .12), cy - round(r * .36)),
+                             (head_x - round(r * .12), cy + round(r * .36)),
+                             max(1, round(r * .09)))
             pygame.draw.line(surf, (139, 91, 48),
                              (cx + max(2, round(length * .35)), cy + 1),
                              (head_x - max(3, round(r * .35)), cy + 1), 1)
