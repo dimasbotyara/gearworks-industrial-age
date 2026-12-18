@@ -9,13 +9,14 @@ being destroyed.
 """
 from __future__ import annotations
 
+import heapq
 import math
 import random
 import uuid
 import pygame
 
 from config import (
-    Colors, TILE_SIZE, CHUNK_SIZE,
+    Colors, TILE_SIZE, WORLD_SIZE_TILES,
     PARASITE_STATS, PARASITE_MAX_PER_COLONY,
     COLONY_LEVELS, COLONY_GROWTH_BASE, COLONY_GROWTH_FROM_POLLUTION,
     COLONY_TERRITORY_GROW_INTERVAL,
@@ -71,9 +72,10 @@ class Parasite:
         "path", "path_index", "path_timer", "attack_timer", "attack_cooldown",
         "color", "base_color", "body_radius", "hit_radius", "colony_id",
         "entity_id", "orphaned", "orphan_elapsed", "no_attack",
-        "colony_speed_multiplier", "colony_damage_multiplier", "_anim_timer",
-        "_leg_offset", "_stuck_time", "_sidestep_sign", "_detour",
-        "_detour_timer",
+        "orphan_following", "colony_speed_multiplier",
+        "colony_damage_multiplier", "_anim_timer",
+        "_leg_offset", "_stuck_time", "_path_goal", "_follow_offset_x",
+        "_follow_offset_y",
     )
 
     def __init__(self, x: float, y: float, species: str = "sporeling",
@@ -108,6 +110,7 @@ class Parasite:
         self.orphaned = False
         self.orphan_elapsed = 0.0
         self.no_attack = False
+        self.orphan_following = False
         self.colony_speed_multiplier = 1.0
         self.colony_damage_multiplier = 1.0
 
@@ -121,16 +124,36 @@ class Parasite:
         self._anim_timer = random.uniform(0, math.tau)
         self._leg_offset = 0.0
         self._stuck_time = 0.0
-        self._sidestep_sign = random.choice((-1, 1))
-        self._detour = None
-        self._detour_timer = 0.0
+        self._path_goal = None
+        self._follow_offset_x = 0.0
+        self._follow_offset_y = 0.0
+
+    def _clear_path(self):
+        self.path = None
+        self.path_index = 0
+        self._path_goal = None
+
+    def _ensure_follow_offset(self):
+        """Give each orphan a stable spot around its followed engineer."""
+        if self._follow_offset_x or self._follow_offset_y:
+            return
+        seed = 2166136261
+        for character in f"{self.colony_id or ''}:{self.entity_id}":
+            seed = ((seed ^ ord(character)) * 16777619) & 0xFFFFFFFF
+        angle = seed / 4294967296.0 * math.tau
+        radius = TILE_SIZE * (1.75 + ((seed >> 8) % 7) * 0.45)
+        self._follow_offset_x = math.cos(angle) * radius
+        self._follow_offset_y = math.sin(angle) * radius
 
     def mark_orphaned(self, elapsed: float = 0.0):
         """Detach this unit from its destroyed core without erasing ownership."""
+        if not self.orphaned:
+            self._ensure_follow_offset()
         self.orphaned = True
         self.orphan_elapsed = max(self.orphan_elapsed, float(elapsed))
         self.no_attack = self.orphan_elapsed >= _ORPHAN_TRANSITION_SECONDS
-        self._detour = None
+        self.orphan_following = False
+        self._clear_path()
         self._stuck_time = 0.0
 
     def _update_orphan_status(self, dt: float) -> float:
@@ -167,30 +190,40 @@ class Parasite:
         if not self.alive:
             return
         dt = max(0.0, float(dt))
+        self.path_timer = max(0.0, self.path_timer - dt)
         orphan_speed = self._update_orphan_status(dt)
         if not self.alive:
             return
         self._anim_timer += dt * (4.2 if self.species == "guardian" else 6.0)
         self.attack_timer = max(0.0, self.attack_timer - dt)
-        self._detour_timer = max(0.0, self._detour_timer - dt)
 
         if self.target is not None:
             if not getattr(self.target, "alive", True):
                 self.target = None
-                if self.orphaned:
-                    self.target_x = self.target_y = 0.0
+                self.target_x = self.target_y = 0.0
+                self.vx = self.vy = 0.0
+                self._clear_path()
                 return
             if hasattr(self.target, "get_center_world"):
                 self.target_x, self.target_y = self.target.get_center_world()
             else:
                 self.target_x = getattr(self.target, "x", self.target_x)
                 self.target_y = getattr(self.target, "y", self.target_y)
+            if self.orphaned and self.no_attack:
+                self.target_x += self._follow_offset_x
+                self.target_y += self._follow_offset_y
         elif self.target_x == 0 and self.target_y == 0:
             self.vx = self.vy = 0.0
+            self._clear_path()
             return
 
-        dx = self.target_x - self.x
-        dy = self.target_y - self.y
+        goal_x, goal_y = self.target_x, self.target_y
+        if grid is not None:
+            world_edge = (WORLD_SIZE_TILES - 0.5) * TILE_SIZE
+            goal_x = max(TILE_SIZE * 0.5, min(world_edge, goal_x))
+            goal_y = max(TILE_SIZE * 0.5, min(world_edge, goal_y))
+            self.target_x, self.target_y = goal_x, goal_y
+        dx, dy = goal_x - self.x, goal_y - self.y
         dist = math.hypot(dx, dy)
         target_radius = getattr(self.target, "radius", None) if self.target is not None else None
         if target_radius is None:
@@ -198,28 +231,43 @@ class Parasite:
         attack_range = self.body_radius + float(target_radius) + 2.0
         if dist < attack_range:
             self.vx = self.vy = 0.0
-            self._detour = None
+            self._clear_path()
             if not self.no_attack:
                 self._try_attack()
             return
-        if dist <= 1:
+        if dist <= 1.0:
+            self.vx = self.vy = 0.0
             return
 
-        # When a horde hits a shore, wall corner, or another blocked tile,
-        # pure direct steering leaves the whole group pressed against it. A
-        # short, alternating sidestep gives each unit a way around the obstacle.
-        if self._detour is not None:
-            detour_dx = self._detour[0] - self.x
-            detour_dy = self._detour[1] - self.y
-            if (self._detour_timer <= 0 or
-                    detour_dx * detour_dx + detour_dy * detour_dy < (TILE_SIZE * .35) ** 2):
-                self._detour = None
-            else:
-                dx, dy = detour_dx, detour_dy
-                dist = math.hypot(dx, dy)
-
-        nx, ny = dx / dist, dy / dist
         movement_speed = self.speed * orphan_speed * self.colony_speed_multiplier
+        waypoint = None
+        if grid is not None and self.path:
+            if (self._path_goal is not None and
+                    distance_sq(goal_x, goal_y, *self._path_goal) > (TILE_SIZE * 2.5) ** 2):
+                self._clear_path()
+            else:
+                while self.path_index < len(self.path):
+                    point_x, point_y = self.path[self.path_index]
+                    arrival = max(5.0, movement_speed * dt * 1.25)
+                    if distance_sq(self.x, self.y, point_x, point_y) > arrival * arrival:
+                        break
+                    self.path_index += 1
+                if self.path_index >= len(self.path):
+                    self._clear_path()
+                else:
+                    point_x, point_y = self.path[self.path_index]
+                    if grid.is_passable_for_biter(
+                            int(point_x // TILE_SIZE), int(point_y // TILE_SIZE)):
+                        waypoint = (point_x, point_y)
+                    else:
+                        self._clear_path()
+
+        if waypoint is not None:
+            dx, dy = waypoint[0] - self.x, waypoint[1] - self.y
+        dist = math.hypot(dx, dy)
+        if dist <= 1.0:
+            return
+        nx, ny = dx / dist, dy / dist
         self.vx = nx * movement_speed
         self.vy = ny * movement_speed
         self._leg_offset += movement_speed * dt * 0.3
@@ -237,56 +285,133 @@ class Parasite:
                                            int(new_y // TILE_SIZE))
         if can_x:
             self.x = new_x
-        else:
-            obstacle = grid.get_building_at(int(new_x // TILE_SIZE),
-                                            int(old_y // TILE_SIZE))
-            if obstacle is not None and obstacle.alive:
-                self.target = obstacle
-                self.target_x, self.target_y = obstacle.get_center_world()
         if can_y:
             self.y = new_y
-        else:
-            obstacle = grid.get_building_at(int(old_x // TILE_SIZE),
-                                            int(new_y // TILE_SIZE))
-            if obstacle is not None and obstacle.alive:
-                self.target = obstacle
-                self.target_x, self.target_y = obstacle.get_center_world()
 
         moved_sq = (self.x - old_x) ** 2 + (self.y - old_y) ** 2
         expected_step = movement_speed * dt
         if moved_sq < max(0.04, (expected_step * 0.18) ** 2):
             self._stuck_time += dt
-            if self._stuck_time >= 0.35:
-                self._sidestep_sign *= -1
-                self._plan_detour(grid, self.target_x, self.target_y)
+            if self._stuck_time >= 0.30:
+                if self.path_timer <= 0.0:
+                    self._plan_path(grid, goal_x, goal_y, attack_range)
+                    # Throttle expensive searches when a unit is trapped in
+                    # an actually enclosed pocket, but keep retrying so newly
+                    # opened terrain is noticed promptly.
+                    self.path_timer = 0.45
                 self._stuck_time = 0.0
         else:
             self._stuck_time = 0.0
 
-    def _plan_detour(self, grid, goal_x: float, goal_y: float) -> None:
-        dx, dy = goal_x - self.x, goal_y - self.y
-        length = math.hypot(dx, dy)
-        if length <= 1.0:
-            return
-        dx, dy = dx / length, dy / length
-        perpendicular = (-dy, dx)
-        # Prefer the unit's alternating side, then try the other side and a
-        # wider arc. Candidates are picked only on passable tiles.
-        for side in (self._sidestep_sign, -self._sidestep_sign):
-            for lateral_tiles, forward_tiles in ((1.6, .35), (2.5, .8), (3.2, 0.0)):
-                candidate_x = (self.x + perpendicular[0] * side * TILE_SIZE * lateral_tiles
-                               + dx * TILE_SIZE * forward_tiles)
-                candidate_y = (self.y + perpendicular[1] * side * TILE_SIZE * lateral_tiles
-                               + dy * TILE_SIZE * forward_tiles)
-                if grid.is_passable_for_biter(int(candidate_x // TILE_SIZE),
-                                              int(candidate_y // TILE_SIZE)):
-                    self._detour = (candidate_x, candidate_y)
-                    self._detour_timer = 2.0
-                    self.path = [self._detour]
-                    return
-        self._detour = None
-        self._detour_timer = 0.0
-        self.path = None
+    def _plan_path(self, grid, goal_x: float, goal_y: float,
+                   approach_distance: float) -> bool:
+        """Find a passable route around water/buildings using bounded A*."""
+        start = (int(self.x // TILE_SIZE), int(self.y // TILE_SIZE))
+        if not grid.is_valid_tile(*start):
+            self._clear_path()
+            return False
+
+        goal_tx = int(goal_x // TILE_SIZE)
+        goal_ty = int(goal_y // TILE_SIZE)
+        if not grid.is_valid_tile(goal_tx, goal_ty):
+            self._clear_path()
+            return False
+
+        def tile_center(cell):
+            return ((cell[0] + 0.5) * TILE_SIZE,
+                    (cell[1] + 0.5) * TILE_SIZE)
+
+        def distance_to_goal(cell):
+            center_x, center_y = tile_center(cell)
+            return math.hypot(center_x - goal_x, center_y - goal_y)
+
+        def heuristic(cell):
+            return max(0.0, distance_to_goal(cell) - approach_distance) / TILE_SIZE
+
+        passable_cache = {start: True}
+
+        def passable(cell):
+            if cell not in passable_cache:
+                passable_cache[cell] = (
+                    grid.is_valid_tile(*cell) and
+                    grid.is_passable_for_biter(*cell)
+                )
+            return passable_cache[cell]
+
+        start_h = heuristic(start)
+        open_nodes = [(start_h, start_h, 0, start)]
+        came_from = {}
+        g_score = {start: 0.0}
+        closed = set()
+        sequence = 0
+        best_partial = None
+        best_partial_score = None
+        found_goal = None
+        expansions = 0
+        max_expansions = 8192
+        diagonal_cost = math.sqrt(2.0)
+        neighbors = (
+            (1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+            (1, 1, diagonal_cost), (1, -1, diagonal_cost),
+            (-1, 1, diagonal_cost), (-1, -1, diagonal_cost),
+        )
+
+        while open_nodes and expansions < max_expansions:
+            _, _, _, current = heapq.heappop(open_nodes)
+            if current in closed:
+                continue
+            closed.add(current)
+            expansions += 1
+
+            if distance_to_goal(current) <= approach_distance:
+                found_goal = current
+                break
+
+            current_g = g_score[current]
+            for offset_x, offset_y, step_cost in neighbors:
+                neighbor = (current[0] + offset_x, current[1] + offset_y)
+                if not passable(neighbor) or neighbor in closed:
+                    continue
+                if offset_x and offset_y:
+                    if (not passable((current[0] + offset_x, current[1])) or
+                            not passable((current[0], current[1] + offset_y))):
+                        continue
+
+                tentative_g = current_g + step_cost
+                if tentative_g >= g_score.get(neighbor, float("inf")):
+                    continue
+                came_from[neighbor] = current
+                g_score[neighbor] = tentative_g
+                neighbor_h = heuristic(neighbor)
+                sequence += 1
+                heapq.heappush(
+                    open_nodes,
+                    (tentative_g + neighbor_h, neighbor_h, sequence, neighbor),
+                )
+                partial_score = (tentative_g + neighbor_h, neighbor_h, tentative_g)
+                if (best_partial_score is None or
+                        partial_score < best_partial_score):
+                    best_partial = neighbor
+                    best_partial_score = partial_score
+
+        destination = found_goal if found_goal is not None else best_partial
+        if destination is None or destination == start:
+            self._clear_path()
+            return False
+
+        cells = []
+        cursor = destination
+        while cursor != start:
+            cells.append(cursor)
+            cursor = came_from.get(cursor)
+            if cursor is None:
+                self._clear_path()
+                return False
+        cells.reverse()
+        self.path = [tile_center(cell) for cell in cells]
+        self.path_index = 0
+        self._path_goal = (goal_x, goal_y)
+        return True
 
     def _try_attack(self):
         if self.no_attack or self.attack_timer > 0 or self.target is None:
@@ -315,6 +440,7 @@ class Parasite:
     def set_target_pos(self, x: float, y: float):
         self.target = None
         self.target_x, self.target_y = float(x), float(y)
+        self._clear_path()
 
     def render(self, surface: pygame.Surface, camera):
         if not self.alive:
@@ -1307,10 +1433,27 @@ class ParasiteManager:
             ))
             parasite.alive = bool(data.get('alive', True)) and parasite.health > 0.0
             parasite.colony_id = data.get('colony_id', parasite.colony_id)
-            parasite.orphaned = bool(data.get('orphaned', parasite.orphaned))
-            parasite.orphan_elapsed = max(0.0, float(
+            incoming_orphaned = bool(data.get('orphaned', parasite.orphaned))
+            incoming_elapsed = max(0.0, float(
                 data.get('orphan_elapsed', parasite.orphan_elapsed)
             ))
+            if incoming_orphaned:
+                if not parasite.orphaned:
+                    parasite.mark_orphaned(incoming_elapsed)
+                    parasite.target = None
+                    parasite.target_x = parasite.target_y = 0.0
+                else:
+                    parasite._ensure_follow_offset()
+                parasite.orphaned = True
+                parasite.orphan_elapsed = incoming_elapsed
+                parasite.no_attack = incoming_elapsed >= _ORPHAN_TRANSITION_SECONDS
+            else:
+                parasite.orphaned = False
+                parasite.orphan_elapsed = 0.0
+                parasite.no_attack = False
+                parasite.orphan_following = False
+                parasite._follow_offset_x = 0.0
+                parasite._follow_offset_y = 0.0
             parasite._update_orphan_status(0.0)
             synced.append(parasite)
         self.biters = synced
@@ -1652,17 +1795,26 @@ class ParasiteManager:
                 parasite.target_x = parasite.target_y = 0.0
             return
 
-        # Units whose core has fallen abandon buildings and follow the nearest
-        # living engineer instead. Their attack switch is handled by Parasite.
+        # Only a colony's own orphaned units react to its core being lost.
+        # During the five-second transition they keep their existing intent;
+        # once disarmed, each follows a stable, spaced slot around an engineer
+        # rather than dogpiling the exact same coordinate.
         for parasite in self.biters:
             if not parasite.orphaned:
                 continue
-            if player is not None and getattr(player, "alive", False):
+            if (parasite.no_attack and player is not None and
+                    getattr(player, "alive", False)):
+                if (not parasite.orphan_following or
+                        parasite.target is not player):
+                    parasite._clear_path()
+                parasite.orphan_following = True
                 parasite.target = player
                 parasite.target_x, parasite.target_y = player.x, player.y
-            else:
+            elif parasite.no_attack:
+                parasite.orphan_following = False
                 parasite.target = None
                 parasite.target_x = parasite.target_y = 0.0
+                parasite._clear_path()
 
         if self.siege_mode and self.siege_target and self.siege_target.alive:
             target_x, target_y = self.siege_target.get_center_world()
@@ -1694,23 +1846,31 @@ class ParasiteManager:
 
         most_polluted = self.grid.get_most_polluted_chunk()
         if most_polluted is None:
+            target_building = None
+        else:
+            target_building = None
+            best_pollution = -1.0
+            for building in most_polluted.buildings:
+                pollution_rate = getattr(building, "pollution_rate", 0)
+                if (getattr(building, "alive", False) and
+                        pollution_rate > best_pollution):
+                    best_pollution = pollution_rate
+                    target_building = building
+
+        if target_building is None:
+            # Residual pollution can outlive its source. Don't make every
+            # idle colony converge on an arbitrary chunk-center waypoint.
+            for parasite in active_parasites:
+                if parasite.target is None:
+                    parasite.target_x = parasite.target_y = 0.0
+                    parasite._clear_path()
             return
-        target_building = None
-        best_pollution = -1.0
-        for building in most_polluted.buildings:
-            if getattr(building, "alive", False) and getattr(building, "pollution_rate", 0) > best_pollution:
-                best_pollution = building.pollution_rate
-                target_building = building
-        target_x = most_polluted.world_x + TILE_SIZE * CHUNK_SIZE / 2
-        target_y = most_polluted.world_y + TILE_SIZE * CHUNK_SIZE / 2
+
         for parasite in active_parasites:
             if parasite.target is not None and getattr(parasite.target, "alive", False):
                 continue
-            if target_building is not None:
-                parasite.target = target_building
-                parasite.target_x, parasite.target_y = target_building.get_center_world()
-            else:
-                parasite.set_target_pos(target_x, target_y)
+            parasite.target = target_building
+            parasite.target_x, parasite.target_y = target_building.get_center_world()
 
     def destroy_colony(self, colony: ParasiteColony) -> bool:
         """Remove the core, orphan its defenders and start territory recovery."""
@@ -1743,8 +1903,6 @@ class ParasiteManager:
         for parasite in self.biters:
             if parasite.colony_id == colony.colony_id:
                 parasite.mark_orphaned()
-                parasite.target = None
-                parasite.target_x = parasite.target_y = 0.0
         for larva in self.larvae:
             if larva.colony_id == colony.colony_id:
                 larva.orphaned = True
