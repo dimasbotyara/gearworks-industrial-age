@@ -11,6 +11,13 @@ from paths import resource_path
 
 logger = logging.getLogger("gearworks.audio")
 
+# Зацикленные фоновые звуки мира управляются слайдером «Фон в игре»
+# (ambient_volume), а не слайдером эффектов.
+_AMBIENT_LOOPS = frozenset({
+    "drill_loop", "furnace_loop", "fire_loop",
+    "car_engine", "tank_engine", "train_move",
+})
+
 
 class SoundManager:
     """
@@ -56,21 +63,34 @@ class SoundManager:
         """Применить текущие настройки громкости ко всем звукам."""
         if not self._audio_available:
             return
-        master = self.settings.get("master_volume", 0.7)
+        # Немая режим (settings["muted"]) обнуляет master, не останавливая
+        # музыку/слои — unmute продолжает всё с того же места.
+        master = 0.0 if self.settings.get("muted") else \
+            self.settings.get("master_volume", 0.7)
         sfx = self.settings.get("sfx_volume", 0.8)
         music = self.settings.get("music_volume", 0.5)
+        ambient = self.settings.get("ambient_volume", 0.4)
 
         for name, sound in self.sounds.items():
-            if "music" in name or "theme" in name or "ambient" in name:
+            if "music" in name or "theme" in name:
                 sound.set_volume(master * music)
+            elif "ambient" in name or name in _AMBIENT_LOOPS:
+                sound.set_volume(master * ambient)
             else:
                 sound.set_volume(master * sfx)
 
-        pygame.mixer.music.set_volume(master * music)
+        # mixer.music играет и тему меню, и фоновую музыку мира —
+        # громкость зависит от текущего трека.
+        if self.music_playing == "game_ambient":
+            pygame.mixer.music.set_volume(master * ambient)
+        else:
+            pygame.mixer.music.set_volume(master * music)
 
     def play(self, name: str):
         """Воспроизвести звук один раз."""
         if not self._enabled:
+            return
+        if name.startswith("ui_") and not self.settings.get("ui_sounds", True):
             return
         sound = self.sounds.get(name)
         if sound:

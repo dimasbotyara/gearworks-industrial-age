@@ -6,6 +6,9 @@ ui/menu.py — Главное меню: Одиночная, Мультиплее
 окна и UI_SCALE, поэтому интерфейс не «съезжает» на любом разрешении
 (1280x720, 1920x1080, 2560x1440, полный экран и т.д.).
 Стиль — тёплая палитра Gruvbox.
+
+Экран настроек вынесен в ui/settings_screen.SettingsScreen и
+используется также в меню паузы.
 """
 import logging
 import math
@@ -14,6 +17,7 @@ from config import Colors
 from utils import draw_text, create_font, scale_ui
 from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
+from ui.settings_screen import SettingsScreen
 
 
 logger = logging.getLogger("gearworks.ui.menu")
@@ -21,8 +25,7 @@ logger = logging.getLogger("gearworks.ui.menu")
 BUTTON_ICONS = {
     'start': 'factory', 'multiplayer': 'route', 'settings': 'settings',
     'load': 'package-open', 'quit': 'package-x',
-    'toggle_lang': 'map', 'toggle_lowq': 'zap',
-    'nickname': 'briefcase-business', 'back': 'arrow-left-right',
+    'back': 'arrow-left-right',
     'en': 'circle-check', 'ru': 'circle-check',
     'host': 'building-2', 'join': 'mouse-pointer-2',
     'edit_port': 'toolbox', 'start_host': 'zap',
@@ -179,18 +182,6 @@ class MainMenu:
             Button(t("menu_load"), 'load'),
             Button(t("menu_quit"), 'quit'),
         ]
-        self.sliders = [
-            Slider(t("settings_master_vol"), s.get('master_volume', 0.7)),
-            Slider(t("settings_music_vol"), s.get('music_volume', 0.5)),
-            Slider(t("settings_sfx_vol"), s.get('sfx_volume', 0.8)),
-            Slider(t("settings_particles"), s.get('particle_density', 1.0)),
-        ]
-        self.buttons_settings = [
-            Button("", 'toggle_lang'),
-            Button("", 'toggle_lowq'),
-            Button(t("settings_nickname"), 'nickname'),
-            Button(t("settings_back"), 'back'),
-        ]
         self.buttons_lang = [
             Button(t("lang_en"), 'en'),
             Button(t("lang_ru"), 'ru'),
@@ -215,11 +206,13 @@ class MainMenu:
 
         # Ник/лобби
         self.nickname = s.get('nickname', 'Engineer')
-        self.nickname_editing = False
         self.mp_port = str(s.get('mp_port', 7777))
         self.mp_address = s.get('mp_address', '127.0.0.1')
         self.mp_status = ''
         self._mp_editing = None  # 'host_port' | 'join_address' | 'join_port'
+
+        # Экран настроек (вкладки, слайдеры, переназначение клавиш)
+        self.settings_screen = SettingsScreen(game)
 
         # LAN discovery
         self._lan_scanner = None
@@ -259,13 +252,11 @@ class MainMenu:
         self.font_tiny = create_font(12)
         for group in (self._all_buttons() if hasattr(self, 'buttons_main') else []):
             group.font = self.font_medium
-        if hasattr(self, 'sliders'):
-            for sl in self.sliders:
-                sl.font = self.font_small
-                sl.value_font = self.font_small
+        if hasattr(self, 'settings_screen'):
+            self.settings_screen.refresh_fonts()
 
     def _all_buttons(self):
-        return (self.buttons_main + self.buttons_settings +
+        return (self.buttons_main +
                 self.buttons_lang + self.buttons_multiplayer +
                 self.buttons_mp_host + self.buttons_mp_join)
 
@@ -274,9 +265,6 @@ class MainMenu:
         # Шрифты виджетов
         for b in self._all_buttons():
             b.font = self.font_medium
-        for sl in self.sliders:
-            sl.font = self.font_small
-            sl.value_font = self.font_small
 
         sw = self._sw
         sh = self._sh
@@ -308,18 +296,6 @@ class MainMenu:
         for b in self.buttons_lang:
             b.rect = pygame.Rect(cx - btn_w // 2, y, btn_w, lang_h)
             y += lang_h + scale_ui(18)
-
-        # ---- Настройки ----
-        slider_w = max(scale_ui(320), min(scale_ui(480), int(sw * 0.32)))
-        slider_h = scale_ui(14)
-        slider_x = cx - slider_w // 2
-        row_h = scale_ui(62)
-        sy = int(sh * 0.22)
-        for i, sl in enumerate(self.sliders):
-            sl.rect = pygame.Rect(slider_x, sy + i * row_h, slider_w, slider_h)
-
-        set_top = sy + len(self.sliders) * row_h + scale_ui(10)
-        place_column(self.buttons_settings, set_top)
 
         # ---- Мультиплеер ----
         place_column(self.buttons_multiplayer, int(sh * 0.36))
@@ -474,34 +450,10 @@ class MainMenu:
             return None
 
         elif self.screen == 'settings':
-            for slider in self.sliders:
-                slider.update(mouse_pos, inp.mouse_left, clicked)
-
-            for btn in self.buttons_settings:
-                result = btn.update(mouse_pos, clicked)
-                if result == 'back':
-                    self._apply_settings()
-                    self.screen = 'main'
-                elif result == 'toggle_lowq':
-                    self.game.settings['low_quality_mode'] = not self.game.settings.get('low_quality_mode', False)
-                elif result == 'toggle_lang':
-                    lang = self.game.settings.get('language', 'en')
-                    new_lang = 'ru' if lang == 'en' else 'en'
-                    self.game.settings['language'] = new_lang
-                    set_language(new_lang)
-                    self._update_texts()
-                elif result == 'nickname':
-                    self.nickname_editing = True
-                    inp.start_text_input(self.nickname, self._on_nickname_set)
-
-            if inp.is_action('text_submit'):
-                self.nickname_editing = False
-
-            if inp.is_action('escape') and not inp.text_input_active:
-                self._apply_settings()
+            result = self.settings_screen.handle_input(inp)
+            if result == 'back':
                 self.screen = 'main'
-
-        return None
+            return None
 
     def _on_mp_text(self, text):
         if self._mp_editing == 'host_port':
@@ -518,12 +470,6 @@ class MainMenu:
         self.buttons_main[2].text = t("menu_settings")
         self.buttons_main[3].text = t("menu_load")
         self.buttons_main[4].text = t("menu_quit")
-        self.sliders[0].label = t("settings_master_vol")
-        self.sliders[1].label = t("settings_music_vol")
-        self.sliders[2].label = t("settings_sfx_vol")
-        self.sliders[3].label = t("settings_particles")
-        self.buttons_settings[2].text = t("settings_nickname")
-        self.buttons_settings[3].text = t("settings_back")
         self.buttons_lang[0].text = t("lang_en")
         self.buttons_lang[1].text = t("lang_ru")
         self.buttons_multiplayer[0].text = t("lobby_host")
@@ -534,11 +480,6 @@ class MainMenu:
         self.buttons_mp_join[2].text = t("lobby_connect")
         self.buttons_mp_join[3].text = t("lobby_scan")
         self.buttons_mp_join[4].text = t("lobby_back")
-
-    def _on_nickname_set(self, text):
-        self.nickname = text[:20] if text else "Engineer"
-        self.game.settings['nickname'] = self.nickname
-        self.nickname_editing = False
 
     def _start_lan_scan(self, restart=False):
         from network.discovery import LanScanner
@@ -594,19 +535,31 @@ class MainMenu:
         return None
 
     def _apply_settings(self):
+        """Синхронизировать локальное состояние лобби/ника и сохранить.
+
+        Значения самих настроек (громкость, графика и т.д.) применяются
+        экраном настроек сразу при изменении; здесь остаётся только то,
+        что живёт в локальных полях меню.
+        """
         s = self.game.settings
-        s['master_volume'] = self.sliders[0].value
-        s['music_volume'] = self.sliders[1].value
-        s['sfx_volume'] = self.sliders[2].value
-        s['particle_density'] = self.sliders[3].value
         s['nickname'] = self.nickname
         s['mp_port'] = self._parse_port(self.mp_port) or 7777
         s['mp_address'] = self.mp_address
-        self.game.sound.update_volumes(s)
-        self.game.settings_manager.save(s)
+        sound = getattr(self.game, 'sound', None)
+        if sound is not None:
+            sound.update_volumes(s)
+        manager = getattr(self.game, 'settings_manager', None)
+        if manager is not None:
+            try:
+                manager.save(s)
+            except Exception:
+                logger.warning("Could not save settings from the menu.",
+                               exc_info=True)
 
     def update(self, dt):
         self._bg_timer += dt
+        if hasattr(self, 'settings_screen'):
+            self.settings_screen.update(dt)
         if self.screen == 'mp_join' and self._lan_scanner:
             self._lan_scan_timer += dt
             if self._lan_scan_timer >= 1.0:
@@ -757,40 +710,8 @@ class MainMenu:
         self._draw_version(surface)
 
     def _render_settings(self, surface):
-        sw, sh = self._sw, self._sh
-        self._draw_title(surface, t("settings_title"))
-
-        # Ник
-        nick_color = Colors.YELLOW_WARN if self.nickname_editing else Colors.UI_TEXT
-        nick_y = int(sh * 0.11) + scale_ui(62)
-        draw_text(surface, f"{self.nickname}", sw // 2, nick_y,
-                  self.font_medium, nick_color, anchor="center")
-
-        # Панель вокруг слайдеров и кнопок
-        top = self.sliders[0].rect.y - scale_ui(38)
-        bottom = self.buttons_settings[-1].rect.bottom
-        pad_x = scale_ui(30)
-        panel_w = max(self.sliders[0].rect.w, self.buttons_settings[0].rect.w) + pad_x * 2
-        panel = pygame.Rect(sw // 2 - panel_w // 2, top,
-                            panel_w, bottom - top + scale_ui(24))
-        self._draw_panel(surface, panel)
-
-        for slider in self.sliders:
-            slider.render(surface)
-
-        # Статус языка
-        lang = self.game.settings.get('language', 'en')
-        self.buttons_settings[0].text = f"{t('settings_language')}: {t('lang_' + lang)}"
-
-        # Статус низкого качества
-        lq = self.game.settings.get('low_quality_mode', False)
-        lq_text = t("settings_on") if lq else t("settings_off")
-        self.buttons_settings[1].text = f"{t('settings_low_quality')}: {lq_text}"
-
-        for btn in self.buttons_settings:
-            btn.render(surface)
-
-        self._draw_version(surface)
+        """Экран настроек — общий компонент с меню паузы."""
+        self.settings_screen.render(surface)
 
     def _render_language_select(self, surface):
         sw, sh = self._sw, self._sh

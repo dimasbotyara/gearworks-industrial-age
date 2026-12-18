@@ -16,6 +16,7 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - 🧪 Research, science packs and rocket-related recipes.
 - 🧬 Mycelids: physical organic cores, settlement levels, distinct defenders, and pink biomass that claims terrain cells.
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
+- ⚙️ A tabbed settings screen: graphics quality and particle presets, display and audio options, interface scale, silent auto-saving, per-tab reset — and fully rebindable controls shown with key caps.
 - 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
 - 🖥️ An in-game console overlay (`~` or F10) with 70+ commands in Russian and English (with aliases like `disconnect=leave=quit=q`). Many commands work without cheats (settings, UI, saves), while cheats are enabled by the dedicated `cheats`/`читы` command — showing a 5-second banner above the inventory for every player, a persistent pause-menu indicator, and binding to a specific world/save.
 
@@ -96,6 +97,9 @@ required. Set `NO_COLOR=1` to disable colors, `FORCE_COLOR=1` to force them, or
 | **Space** | Shoot |
 | **F5** / **F9** | Quick save / quick load |
 | **F11** / **Esc** | Toggle fullscreen / pause or close a panel |
+
+Most keyboard controls can be reassigned in **Settings → Controls**; Esc, Enter
+and the number row stay reserved for menus and the hotbar.
 
 🎒 In the inventory, hover over a recipe to see ingredients and crafting time.
 Click the filter to show craftable recipes; click a recipe to add it to the

@@ -544,6 +544,84 @@ class Direction:
 
 
 # ============================================================
+# КЛАВИШИ ПО УМОЛЧАНИЮ (переназначаются в настройках)
+# ============================================================
+# action -> физический скан-код. Хранится в настройках как "keybinds";
+# SettingsManager при загрузке дополняет отсутствующие действия этими
+# значениями, поэтому старые файлы настроек продолжают работать.
+DEFAULT_KEYBINDS = {
+    "move_up": pygame.KSCAN_W,
+    "move_down": pygame.KSCAN_S,
+    "move_left": pygame.KSCAN_A,
+    "move_right": pygame.KSCAN_D,
+    "interact": pygame.KSCAN_E,
+    "inventory": pygame.KSCAN_I,
+    "drop_item": pygame.KSCAN_Z,
+    "rotate": pygame.KSCAN_R,
+    "pipette": pygame.KSCAN_Q,
+    "shoot": pygame.KSCAN_SPACE,
+    "console_toggle": pygame.KSCAN_GRAVE,
+    "quicksave": pygame.KSCAN_F5,
+    "quickload": pygame.KSCAN_F9,
+    "debug": pygame.KSCAN_F3,
+    "fullscreen": pygame.KSCAN_F11,
+}
+
+# Порядок строк в списке переназначения клавиш (вкладка «Управление»).
+KEYBIND_ORDER = (
+    "move_up", "move_down", "move_left", "move_right",
+    "interact", "inventory", "drop_item", "rotate", "pipette",
+    "shoot", "console_toggle", "quicksave", "quickload",
+    "debug", "fullscreen",
+)
+
+# ============================================================
+# ПРЕСЕТЫ КАЧЕСТВА ГРАФИКИ
+# ============================================================
+# Выпадающий список «Качество графики» в настройках применяет сразу
+# группу значений; индивидуальная правка любой из них переключает
+# отображение пресета в «Своё».
+QUALITY_PRESETS = {
+    "low": {
+        "low_quality_mode": True,
+        "particle_density": 0.35,
+        "render_distance": 2,
+        "show_pollution": False,
+        "max_biters_rendered": 100,
+    },
+    "medium": {
+        "low_quality_mode": False,
+        "particle_density": 0.5,
+        "render_distance": 3,
+        "show_pollution": True,
+        "max_biters_rendered": 150,
+    },
+    "high": {
+        "low_quality_mode": False,
+        "particle_density": 1.0,
+        "render_distance": 3,
+        "show_pollution": True,
+        "max_biters_rendered": 200,
+    },
+    "ultra": {
+        "low_quality_mode": False,
+        "particle_density": 1.5,
+        "render_distance": 5,
+        "show_pollution": True,
+        "max_biters_rendered": 300,
+    },
+}
+
+# Пресеты плотности частиц (выпадающий список вместо процентов).
+PARTICLE_PRESETS = (
+    (0.0, "particles_off"),
+    (0.35, "particles_low"),
+    (0.5, "particles_medium"),
+    (1.0, "particles_high"),
+    (1.5, "particles_ultra"),
+)
+
+# ============================================================
 # НАСТРОЙКИ ПО УМОЛЧАНИЮ
 # ============================================================
 DEFAULT_SETTINGS = {
@@ -552,18 +630,28 @@ DEFAULT_SETTINGS = {
     "music_volume": 0.5,
     "sfx_volume": 0.8,
     "ambient_volume": 0.4,
+    "muted": False,
+    "ui_sounds": True,
     "fullscreen": False,
     "vsync": True,
+    # "auto" берёт масштаб из разрешения; числа — явный множитель.
+    "ui_scale_pref": "auto",
     # Клеточная сетка отключена по умолчанию: природные зоны и жилы
     # выглядят цельными, а не собранными из квадратов.
     "show_grid": False,
     "show_pollution": True,
     "show_power_areas": False,
+    "show_minimap": True,
+    "show_fps": False,
     "render_distance": 3,
     "particle_density": 1.0,
     "max_biters_rendered": 200,
     "target_fps": 60,
     "low_quality_mode": False,
+    # Скорость колеса масштабирования камеры (за один щелчок).
+    "zoom_speed": 0.1,
+    # Пусто = дополнить DEFAULT_KEYBINDS при загрузке (см. save/settings.py).
+    "keybinds": {},
     "language": "en",
     "first_launch": True,
 }
@@ -1352,8 +1440,27 @@ def calculate_ui_scale(screen_width, screen_height):
     scale_w = screen_width / base_w
     scale_h = screen_height / base_h
     scale = min(scale_w, scale_h)
-    # Ограничиваем разумными пределами
-    return max(0.5, min(3.0, scale))
+    # Ограничиваем разумными пределами, затем применяем пользовательский
+    # множитель из настроек (ui_scale_pref).
+    scale = max(0.5, min(3.0, scale)) * UI_SCALE_MULT
+    return max(0.4, min(4.0, scale))
 
 # Глобальная переменная (будет установлена в main.py)
 UI_SCALE = 1.0
+
+# Явный множитель масштаба интерфейса из настроек ("ui_scale_pref").
+# calculate_ui_scale учитывает его автоматически, поэтому все места,
+# пересчитывающие UI_SCALE при старте/смене окна, работают единообразно.
+UI_SCALE_MULT = 1.0
+
+
+def ui_scale_multiplier(pref) -> float:
+    """Множитель масштаба из значения настройки ui_scale_pref.
+
+    "auto" и любые некорректные значения дают 1.0 (базовый масштаб
+    зависит только от разрешения экрана).
+    """
+    try:
+        return max(0.5, min(2.0, float(pref)))
+    except (TypeError, ValueError):
+        return 1.0
