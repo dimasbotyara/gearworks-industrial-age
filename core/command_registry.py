@@ -378,6 +378,7 @@ def _cmd_fps(ctx: ConsoleContext, args: list):
     if value is None:
         return
     game.show_fps = value
+    game.settings['show_fps'] = value
     ctx.out("console_fps_on" if value else "console_fps_off", "info")
 
 
@@ -437,6 +438,7 @@ def _cmd_minimap(ctx: ConsoleContext, args: list):
     if value is None:
         return
     game.show_minimap = value
+    game.settings['show_minimap'] = value
     ctx.out("console_minimap_on" if value else "console_minimap_off", "info")
 
 
@@ -540,18 +542,20 @@ def _cmd_nickname(ctx: ConsoleContext, args: list):
 
 def _cmd_mute(ctx: ConsoleContext, args: list):
     game = ctx.game
-    if game.muted:
-        game.muted = False
-        if game._mute_restore_volume is not None:
-            game.settings['master_volume'] = game._mute_restore_volume
-        game.sound.update_volumes(game.settings)
-        ctx.out("console_mute_off", "info")
-    else:
-        game.muted = True
+    # Общий флаг с экраном настроек: settings["muted"] — источник истины,
+    # game.muted дублируется для быстрой проверки в игровом коде.
+    muted = not (game.muted or game.settings.get('muted'))
+    game.muted = muted
+    game.settings['muted'] = muted
+    if not muted and game._mute_restore_volume is not None:
+        # Совместимость со старыми сохранениями: раньше mute обнулял
+        # master_volume — возвращаем его при разmute.
+        game.settings['master_volume'] = game._mute_restore_volume
+        game._mute_restore_volume = None
+    elif muted:
         game._mute_restore_volume = game.settings.get('master_volume', 0.7)
-        game.settings['master_volume'] = 0.0
-        game.sound.update_volumes(game.settings)
-        ctx.out("console_mute_on", "info")
+    game.sound.update_volumes(game.settings)
+    ctx.out("console_mute_on" if muted else "console_mute_off", "info")
 
 
 # ============================================================

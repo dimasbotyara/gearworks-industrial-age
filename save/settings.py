@@ -4,13 +4,24 @@ save/settings.py — Менеджер настроек и ника. Хранит
 import json
 import logging
 import os
-from config import DEFAULT_SETTINGS
+from config import DEFAULT_KEYBINDS, DEFAULT_SETTINGS
 from paths import settings_path
 from pathlib import Path
 import pygame
 
 SETTINGS_FILE = settings_path()
 logger = logging.getLogger("gearworks.settings")
+
+
+def _merge_keybinds(saved) -> dict:
+    """Слить сохранённые привязки с дефолтными (старые файлы без keybinds)."""
+    merged = dict(DEFAULT_KEYBINDS)
+    if isinstance(saved, dict):
+        for action, scancode in saved.items():
+            if action in merged and isinstance(scancode, int):
+                merged[action] = scancode
+    return merged
+
 
 def detect_screen_resolution():
     """Определить нативное разрешение монитора."""
@@ -52,6 +63,7 @@ class SettingsManager:
                 for key, value in DEFAULT_SETTINGS.items():
                     if key not in data:
                         data[key] = value
+                data['keybinds'] = _merge_keybinds(data.get('keybinds'))
                 logger.info("Loaded settings from '%s'.", self.filepath)
                 return data
             except (json.JSONDecodeError, IOError) as e:
@@ -64,6 +76,7 @@ class SettingsManager:
                 data['screen_width'] = w
                 data['screen_height'] = h
                 data['fullscreen'] = True
+                data['keybinds'] = dict(DEFAULT_KEYBINDS)
                 return data
 
         # Первый запуск — определяем разрешение
@@ -73,6 +86,7 @@ class SettingsManager:
         data['screen_width'] = w
         data['screen_height'] = h
         data['fullscreen'] = True
+        data['keybinds'] = dict(DEFAULT_KEYBINDS)
         self.save(data)  # Сохраняем сразу
         return data
 
@@ -87,5 +101,7 @@ class SettingsManager:
 
     def reset(self):
         """Сбросить настройки на дефолтные."""
-        self.save(dict(DEFAULT_SETTINGS))
-        return dict(DEFAULT_SETTINGS)
+        data = dict(DEFAULT_SETTINGS)
+        data['keybinds'] = dict(DEFAULT_KEYBINDS)
+        self.save(data)
+        return data

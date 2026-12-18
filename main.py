@@ -86,9 +86,12 @@ def main() -> int:
             flags = pygame.RESIZABLE
             display_mode = "windowed"
 
-        from config import calculate_ui_scale
+        from config import calculate_ui_scale, ui_scale_multiplier
         import config
 
+        # Пользовательский масштаб интерфейса (ui_scale_pref) применяется
+        # внутри calculate_ui_scale через config.UI_SCALE_MULT.
+        config.UI_SCALE_MULT = ui_scale_multiplier(settings.get("ui_scale_pref"))
         config.UI_SCALE = calculate_ui_scale(screen_w, screen_h)
         logger.info(
             "Display configuration: %s %sx%s | UI scale %.2fx | VSync %s | target %s FPS.",
