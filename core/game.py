@@ -6,7 +6,8 @@ import logging
 import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
-    BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE
+    BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
+    COLONY_MINE_TIMES
 )
 from core.camera import Camera
 from core.input_manager import InputManager
@@ -22,7 +23,8 @@ from systems.power_grid import (
 )
 from systems.fluid_system import FluidSystem
 from systems.combat import CombatSystem
-from systems.biters import BiterManager
+from systems.biters import ParasiteManager
+from systems.demolition import CooperativeDemolition, DemolitionSession
 from systems.research import ResearchSystem
 from systems.crafting import CraftingSystem
 from buildings.conveyor import Conveyor, Splitter
@@ -176,10 +178,16 @@ class Game:
         self.last_built_tile = None
         self.last_demolished_tile = None
 
-        # Состояние медленного сноса зданий (добыча зданий)
-        self._demolish_target = None
+        # Shared manual deconstruction. A session belongs to the target, not
+        # one player, so joining/leaving workers never resets its progress.
+        self.demolition = CooperativeDemolition()
+        self._local_demolition_key = None
+        self._demolish_target = None  # compatibility/UI view of local session
         self._demolish_progress = 0.0
         self._demolish_total = 0.0
+        self._demolition_heartbeat_timer = 0.0
+        self._demolition_network_started = False
+        self._demolition_events = []  # host -> websocket sync loop
 
         # Последний размер окна до перехода в полный экран
         self._windowed_size = (screen.get_width(), screen.get_height())
@@ -800,124 +808,346 @@ class Game:
                 self.network_client.send_build(item_type, tx, ty, rotation)
 
     def _handle_right_click(self, is_drag=False):
-        """ПКМ — снос здания (с добычей) или ручная добыча ресурсов."""
+        """RMB: dismantle player buildings/colony cores or mine natural targets."""
         tx, ty = self.input.mouse_tile
 
-        # Защита от спама при перетаскивании (снос)
-        if getattr(self, 'last_demolished_tile', None) == (tx, ty):
-            return
-
-        # Попытка сноса здания (занимает время — как добыча руды)
+        # Colony cores have priority over terrain and are intentionally not
+        # routed through buildings_map: they are hostile physical structures.
+        colony = self.grid.get_parasite_structure_at(tx, ty)
         building = self.grid.get_building_at(tx, ty)
-        if building:
+        target = colony or building
+        if target is not None:
             if self.player.mining_target:
                 self.player.stop_mining()
-            if self._demolish_target is not building:
-                if not self._in_build_range(building.tx, building.ty,
-                                            building.item_type,
-                                            building.rotation):
+            # An authoritative multiplayer snapshot can arrive between the
+            # local RMB press and the host registering it. Rejoin if that
+            # optimistic local session was cleared; never leave a held worker
+            # silently contributing nowhere.
+            if (self._demolish_target is not target or
+                    self.demolition.get(self._local_demolition_key) is None):
+                if not self._in_demolition_range(target):
                     if not is_drag:
                         self.sound.play('ui_error')
                     return
-                self._start_demolish(building)
+                self._start_demolish(target)
             self.last_demolished_tile = (tx, ty)
             return
 
         self._cancel_demolish()
 
-        # Рубка дерева (дерево приоритетнее тайла под ним)
+        # Trees and stumps are cut with an axe.
         wx, wy = self.input.mouse_world
         tree = self.tree_manager.get_tree_at(wx, wy, 24)
         if tree:
+            self.player.set_active_tool('axe')
             if not is_drag or self.player.mining_target != tree:
                 self.player.start_mining(tree)
             return
 
-        # Ручная добыча ресурса с тайла
+        # Ore is mined with a pickaxe.
         tile = self.grid.get_tile(tx, ty)
         if tile and tile.is_resource() and tile.resource_amount > 0:
+            self.player.set_active_tool('pickaxe')
             if not is_drag or self.player.mining_target != tile:
                 self.player.start_mining(tile)
         else:
             if self.player.mining_target:
                 self.player.stop_mining()
+            self.player.clear_active_tool()
 
     def _in_build_range(self, tx, ty, item_type=None, rotation=0) -> bool:
-        """Дистанция от игрока до ближайшего тайла здания <= PLAYER_BUILD_RANGE."""
+        """Distance from player to a building's nearest tile is bounded."""
         ptx, pty = self.player.get_tile_pos()
         w, h = BUILDING_SIZES.get(item_type, (1, 1)) if item_type else (1, 1)
         if rotation in (Direction.EAST, Direction.WEST):
             w, h = h, w
-        # Ближайший тайл здания к игроку
         nx = max(tx, min(ptx, tx + w - 1))
         ny = max(ty, min(pty, ty + h - 1))
         return distance_tile(ptx, pty, nx, ny) <= PLAYER_BUILD_RANGE
 
-    def _start_demolish(self, building):
-        """Начать медленный снос здания (добычу)."""
-        self._demolish_target = building
-        self._demolish_progress = 0.0
-        self._demolish_total = BUILDING_MINE_TIMES.get(building.item_type, 1.0)
+    @staticmethod
+    def _target_kind(target) -> str:
+        return 'colony' if getattr(target, 'is_parasite_colony', False) else 'building'
+
+    def _demolition_key(self, target) -> str:
+        kind = self._target_kind(target)
+        if kind == 'colony':
+            return getattr(target, 'colony_id', f'colony:{target.tx}:{target.ty}')
+        return f'building:{target.tx}:{target.ty}'
+
+    def _demolition_metadata(self, target) -> dict:
+        return {
+            'kind': self._target_kind(target),
+            'tx': int(target.tx),
+            'ty': int(target.ty),
+        }
+
+    def _demolition_total(self, target) -> float:
+        if self._target_kind(target) == 'colony':
+            return float(getattr(
+                target, 'manual_mine_time',
+                COLONY_MINE_TIMES.get(getattr(target, 'level', 1), 3.0),
+            ))
+        return float(BUILDING_MINE_TIMES.get(target.item_type, 1.0))
+
+    def _local_demolition_worker_id(self) -> str:
+        if self.network_client and self.network_client.player_id:
+            return self.network_client.player_id
+        # Stable across switching a freshly created single-player world into
+        # host mode; this prevents a held host worker from becoming stale.
+        return 'host'
+
+    def get_demolition_target(self, kind: str, tx: int, ty: int):
+        if self.grid is None:
+            return None
+        if kind == 'colony':
+            target = self.grid.get_parasite_structure_at(int(tx), int(ty))
+            return target if target and getattr(target, 'alive', False) else None
+        target = self.grid.get_building_at(int(tx), int(ty))
+        return target if target and getattr(target, 'alive', False) else None
+
+    @staticmethod
+    def _tiles_for_target(target) -> list:
+        get_tiles = getattr(target, 'get_tiles', None)
+        if callable(get_tiles):
+            tiles = get_tiles()
+            if tiles:
+                return tiles
+        return [(getattr(target, 'tx', 0), getattr(target, 'ty', 0))]
+
+    def is_position_in_demolition_range(self, world_x: float, world_y: float,
+                                        target) -> bool:
+        """Server-safe range validation for host and remote workers."""
+        ptx, pty = int(world_x // TILE_SIZE), int(world_y // TILE_SIZE)
+        return any(
+            distance_tile(ptx, pty, tx, ty) <= PLAYER_BUILD_RANGE
+            for tx, ty in self._tiles_for_target(target)
+        )
+
+    def _in_demolition_range(self, target) -> bool:
+        return self.is_position_in_demolition_range(
+            self.player.x, self.player.y, target
+        )
+
+    def _is_valid_demolition_session(self, session: DemolitionSession) -> bool:
+        target = session.target
+        if target is None or not getattr(target, 'alive', False):
+            return False
+        kind = session.kind
+        resolved = self.get_demolition_target(
+            kind, session.metadata.get('tx', getattr(target, 'tx', 0)),
+            session.metadata.get('ty', getattr(target, 'ty', 0)),
+        )
+        return resolved is target
+
+    def _sync_demolition_view(self):
+        session = self.demolition.get(self._local_demolition_key)
+        if session is None:
+            self._demolish_target = None
+            self._demolish_progress = 0.0
+            self._demolish_total = 0.0
+            return
+        self._demolish_target = session.target
+        self._demolish_progress = session.progress
+        self._demolish_total = session.total
+
+    def _start_demolish(self, target):
+        """Join/start a shared dismantling session without resetting progress."""
+        worker_id = self._local_demolition_worker_id()
+        key = self._demolition_key(target)
+        if self._local_demolition_key and self._local_demolition_key != key:
+            self._cancel_demolish()
+        metadata = self._demolition_metadata(target)
+        self.demolition.begin(worker_id, key, target, self._demolition_total(target),
+                              kind=metadata['kind'], metadata=metadata)
+        self._local_demolition_key = key
+        self._demolition_heartbeat_timer = 0.0
+        self._demolition_network_started = False
+        self.player.set_active_tool('axe' if metadata['kind'] == 'colony' else 'pickaxe')
+        self._sync_demolition_view()
+        if self.network_client and self.network_client.connected:
+            self.network_client.send_demolish_start(key, metadata['kind'],
+                                                    metadata['tx'], metadata['ty'])
+            self._demolition_network_started = True
 
     def _cancel_demolish(self):
-        """Отменить текущий снос."""
+        """Leave only the local worker; all other workers keep their progress."""
+        key = self._local_demolition_key
+        if key:
+            worker_id = self._local_demolition_worker_id()
+            self.demolition.stop_worker(worker_id, key)
+            if self.network_client and self.network_client.connected:
+                self.network_client.send_demolish_stop(key)
+        self._local_demolition_key = None
+        self._demolition_heartbeat_timer = 0.0
+        self._demolition_network_started = False
         self._demolish_target = None
         self._demolish_progress = 0.0
         self._demolish_total = 0.0
+        if self.player:
+            self.player.clear_active_tool()
+
+    def _reset_demolition_state(self):
+        self.demolition.clear()
+        self._local_demolition_key = None
+        self._demolition_heartbeat_timer = 0.0
+        self._demolition_network_started = False
+        self._demolition_events.clear()
+        self._demolish_target = None
+        self._demolish_progress = 0.0
+        self._demolish_total = 0.0
+        if self.player:
+            self.player.clear_active_tool()
 
     def _update_demolish(self, dt):
-        """Прогресс сноса здания, пока зажата ПКМ."""
-        building = self._demolish_target
-        if building is None:
-            return
-        if not self.input.mouse_right:
-            self._cancel_demolish()
-            return
-        if not building.alive or self.grid.get_building_at(
-                building.tx, building.ty) is not building:
-            self._cancel_demolish()
-            return
-        if not self._in_build_range(building.tx, building.ty,
-                                    building.item_type, building.rotation):
-            self._cancel_demolish()
+        """Advance a session at N× speed, or heartbeat it to the host."""
+        key = self._local_demolition_key
+        session = self.demolition.get(key)
+        if session is not None:
+            target = session.target
+            if (not self.input.mouse_right or
+                    not self._is_valid_demolition_session(session) or
+                    not self._in_demolition_range(target)):
+                self._cancel_demolish()
+                session = None
+            else:
+                self.demolition.touch(self._local_demolition_worker_id(), key)
+                if self.network_client and self.network_client.connected:
+                    if not self._demolition_network_started:
+                        metadata = self._demolition_metadata(target)
+                        self.network_client.send_demolish_start(
+                            key, metadata['kind'], metadata['tx'], metadata['ty']
+                        )
+                        self._demolition_network_started = True
+                    self._demolition_heartbeat_timer += dt
+                    if self._demolition_heartbeat_timer >= 0.18:
+                        self._demolition_heartbeat_timer = 0.0
+                        self.network_client.send_demolish_heartbeat(key)
+
+        # A joining client only presents server-authoritative state, including
+        # while reconnecting. Only a host/single-player game advances work.
+        if self.network_client:
+            self._sync_demolition_view()
             return
 
-        self._demolish_progress += dt
-        if self._demolish_progress >= self._demolish_total:
-            self._finish_demolish(building)
+        for completed in self.demolition.update(dt, self._is_valid_demolition_session):
+            self._finish_demolish(completed.target, completed)
+        self._sync_demolition_view()
 
-    def _finish_demolish(self, building):
-        """Завершить снос: убрать здание и вернуть предмет игроку."""
-        tx, ty = building.tx, building.ty
-        removed = self.grid.remove_building(tx, ty)
-        self._cancel_demolish()
-        self.last_demolished_tile = None
-        if not removed:
-            return
+    # ---- Host-side multiplayer entry points ---------------------------------
+    def register_remote_demolition(self, worker_id: str, kind: str, tx: int, ty: int):
+        target = self.get_demolition_target(kind, tx, ty)
+        if target is None:
+            return None
+        metadata = self._demolition_metadata(target)
+        return self.demolition.begin(worker_id, self._demolition_key(target), target,
+                                     self._demolition_total(target), kind=kind,
+                                     metadata=metadata)
 
-        # Возвращаем предмет в инвентарь
-        self.player.inventory.add_item(removed.item_type, 1)
-        self.sound.play('build_demolish')
+    def touch_remote_demolition(self, worker_id: str, key: str) -> bool:
+        return self.demolition.touch(worker_id, key)
 
-        # Убираем из подсистем
-        self.pollution.unregister_source(removed)
+    def stop_remote_demolition(self, worker_id: str, key: str | None = None):
+        self.demolition.stop_worker(worker_id, key)
 
-        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)):
+    def get_demolition_sync(self) -> list[dict]:
+        return self.demolition.snapshot()
+
+    def consume_demolition_events(self) -> list[dict]:
+        events = self._demolition_events[:]
+        self._demolition_events.clear()
+        return events
+
+    def apply_demolition_sync(self, sessions: list[dict]):
+        self.demolition.apply_snapshot(
+            sessions,
+            resolver=lambda data: self.get_demolition_target(
+                data.get('kind', 'building'), data.get('tx', 0), data.get('ty', 0),
+            ),
+        )
+        self._sync_demolition_view()
+
+    def _remove_building_from_systems(self, removed):
+        if self.pollution:
+            self.pollution.unregister_source(removed)
+        if isinstance(removed, (SmallPowerPole, BigPowerPole, Substation)) and self.power_grid:
             self.power_grid.remove_pole(removed)
-        if isinstance(removed, Pipe):
+        if isinstance(removed, Pipe) and self.fluid_system:
             self.fluid_system.mark_dirty()
         if removed is self.rocket_silo:
             self.rocket_silo = None
+        self._invalidate_neighbors(removed.tx, removed.ty)
+        if self._building_ui and self._building_ui.target_building is removed:
+            self._building_ui.close()
 
-        self._invalidate_neighbors(tx, ty)
+    def _finish_demolish(self, target, session: DemolitionSession | None = None):
+        """Destroy one target and publish a completion event for clients."""
+        kind = self._target_kind(target)
+        event = {
+            'kind': kind,
+            'tx': int(target.tx),
+            'ty': int(target.ty),
+            'key': self._demolition_key(target),
+        }
+        if kind == 'colony':
+            if not self.biters or not self.biters.destroy_colony(target):
+                return
+            self.sound.play('build_demolish')
+        else:
+            removed = self.grid.remove_building(target.tx, target.ty)
+            if not removed:
+                return
+            self._remove_building_from_systems(removed)
+            event['item'] = removed.item_type
+            reward_to = session.reward_worker if session else self._local_demolition_worker_id()
+            event['reward_to'] = reward_to
+            if reward_to == self._local_demolition_worker_id():
+                self.player.inventory.add_item(removed.item_type, 1)
+            self.sound.play('build_demolish')
 
-        # Закрываем UI здания если оно было открыто
-        if self.building_ui.target_building is removed:
-            self.building_ui.close()
+        self.last_demolished_tile = None
+        if self._local_demolition_key == event['key']:
+            self._local_demolition_key = None
+            self._demolition_network_started = False
+            self._demolish_target = None
+            self._demolish_progress = self._demolish_total = 0.0
+            self.player.clear_active_tool()
+        if self.network_server:
+            self._demolition_events.append(event)
 
-        # Синхронизация
-        if self.network_client:
-            self.network_client.send_demolish(tx, ty)
+    def apply_remote_demolition_complete(self, data: dict):
+        """Apply the host's finished demolition on a connected client.
+
+        A colony-state sync can reach a client just before its completion
+        event.  In that valid ordering the target has already vanished
+        locally, but the held tool/session must still be cleared.
+        """
+        kind = data.get('kind', 'building')
+        tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        target = self.get_demolition_target(kind, tx, ty)
+        client_id = self.network_client.player_id if self.network_client else None
+        rewarded = False
+        if target is not None:
+            if kind == 'colony':
+                self.biters.destroy_colony(target)
+            else:
+                removed = self.grid.remove_building(tx, ty)
+                if removed:
+                    self._remove_building_from_systems(removed)
+                    rewarded = True
+        # A building can have been removed by a preceding authoritative world
+        # update. The completion packet is still the single source of its
+        # refund, so credit its designated worker exactly once on receipt.
+        if (kind == 'building' and data.get('reward_to') == client_id and
+                data.get('item') and (target is None or rewarded)):
+            self.player.inventory.add_item(data['item'], 1)
+        self.demolition.stop_worker(self._local_demolition_worker_id(), data.get('key'))
+        if self._local_demolition_key == data.get('key'):
+            self._local_demolition_key = None
+            self._demolition_network_started = False
+            self._demolish_target = None
+            self._demolish_progress = self._demolish_total = 0.0
+            self.player.clear_active_tool()
 
     def _invalidate_neighbors(self, tx, ty):
         """Сбросить кэши соседних зданий после постройки/сноса."""
@@ -969,9 +1199,9 @@ class Game:
                 self.power_grid = PowerGrid(self.grid)
                 self.fluid_system = FluidSystem(self.grid)
                 self.combat = CombatSystem()
-                self.biters = BiterManager(self.grid, self.pollution)
-                self.biters.create_nests_from_data(
-                    self.world_meta.get('nests', [])
+                self.biters = ParasiteManager(self.grid, self.pollution)
+                self.biters.create_colonies_from_data(
+                    self.world_meta.get('colonies', self.world_meta.get('nests', []))
                 )
                 self.biters.max_biters_rendered = self.settings.get(
                     'max_biters_rendered', 200
@@ -987,7 +1217,7 @@ class Game:
                 self._inventory_ui = None
                 self._building_ui = None
                 self._minimap = None
-                self._cancel_demolish()
+                self._reset_demolition_state()
                 self.last_built_tile = None
                 self.last_demolished_tile = None
 
@@ -1017,7 +1247,7 @@ class Game:
         from systems.power_grid import PowerGrid
         from systems.fluid_system import FluidSystem
         from systems.combat import CombatSystem
-        from systems.biters import BiterManager
+        from systems.biters import ParasiteManager
         from systems.research import ResearchSystem
         from systems.crafting import CraftingSystem
         from entities.player import Player
@@ -1040,8 +1270,10 @@ class Game:
         self.power_grid = PowerGrid(self.grid)
         self.fluid_system = FluidSystem(self.grid)
         self.combat = CombatSystem()
-        self.biters = BiterManager(self.grid, self.pollution)
-        self.biters.create_nests_from_data(self.world_meta.get('nests', []))
+        self.biters = ParasiteManager(self.grid, self.pollution)
+        self.biters.create_colonies_from_data(
+            self.world_meta.get('colonies', self.world_meta.get('nests', []))
+        )
         self.biters.max_biters_rendered = self.settings.get('max_biters_rendered', 200)
         self.research = ResearchSystem()
         self.crafting = CraftingSystem(self.research)
@@ -1054,7 +1286,7 @@ class Game:
         self._inventory_ui = None
         self._building_ui = None
         self._minimap = None
-        self._cancel_demolish()
+        self._reset_demolition_state()
         self.last_built_tile = None
         self.last_demolished_tile = None
 
@@ -1079,7 +1311,7 @@ class Game:
             self._inventory_ui = None
             self._building_ui = None
             self._minimap = None
-            self._cancel_demolish()
+            self._reset_demolition_state()
             self.last_built_tile = None
             self.last_demolished_tile = None
             self.state = GameState.PLAYING
@@ -1192,7 +1424,7 @@ class Game:
         if self.player.in_vehicle:
             v = self.player.in_vehicle
             v.update(dt, self.input.keys, self.grid, self.input.mouse_world)
-            # Давление кусак/деревьев
+            # Давление мицелидов/деревьев
             enemies = self.biters.get_all_enemies()
             v.check_crush(enemies, dt)
             # Давление деревьев
@@ -1230,7 +1462,7 @@ class Game:
         # Жидкости
         self.fluid_system.update(dt)
 
-        # Кусаки
+        # Мицелиды и развивающиеся колонии
         self.biters.update(dt)
 
         # Турели — сканирование и стрельба
@@ -1274,9 +1506,18 @@ class Game:
                 self.world_renderer.building_renderer.update_animations(dt)
 
     def _update_buildings(self, dt):
-        """Обновление логики зданий в активных чанках."""
+        """Update buildings and remove destroyed solids from collision maps."""
+        # Combat can set alive=False between building ticks. Removing such a
+        # building here clears every occupied tile, so no invisible collision
+        # remains after it was destroyed by a player, turret or parasite.
+        for building in self.grid.all_buildings[:]:
+            if not building.alive:
+                removed = self.grid.remove_building(building.tx, building.ty)
+                if removed:
+                    self._remove_building_from_systems(removed)
+
         for chunk in self.grid.active_chunks:
-            for building in chunk.buildings:
+            for building in chunk.buildings[:]:
                 if not building.alive:
                     continue
                 building.update(dt, self.grid, self.power_grid)
@@ -1444,11 +1685,19 @@ class Game:
         b = self._demolish_target
         if b is not None and self._demolish_total > 0:
             cx, cy = b.get_center_world()
+            bar_y = cy - b.get_size()[1] * TILE_SIZE * 0.5 - 14
             self._draw_mine_bar(
-                cx, cy - b.get_size()[1] * TILE_SIZE * 0.5 - 14,
+                cx, bar_y,
                 self._demolish_progress / self._demolish_total,
                 Colors.ORANGE_GLOW
             )
+            # A visible multiplier explains why a shared RMB session speeds
+            # up instead of looking like a reset progress bar.
+            session = self.demolition.get(self._local_demolition_key)
+            if session and session.worker_count > 1:
+                sx, sy = self.camera.world_to_screen(cx, bar_y - 13)
+                draw_text(self.screen, f"×{session.worker_count}", int(sx), int(sy),
+                          self.font_tiny, Colors.UI_HIGHLIGHT, anchor="center")
 
         # Ручная добыча ресурса или дерева
         target = self.player.mining_target
@@ -1580,7 +1829,7 @@ class Game:
         y = sh // 2
         lines = [
             f"Время игры: {hours:02d}:{mins:02d}",
-            f"Кусак уничтожено: {stats['total_kills']}",
+            f"Мицелидов уничтожено: {stats['total_kills']}",
             f"Зданий потеряно: {stats['buildings_lost']}",
             f"Эволюция: {self.pollution.get_evolution_display()}",
             f"Исследований: {len(self.research.get_completed_research())}",
@@ -1652,8 +1901,8 @@ class Game:
             f"Zoom: {self.camera.zoom:.2f}",
             f"Buildings: {len(self.grid.all_buildings)}",
             f"Trees: {len(self.tree_manager.trees)}",
-            f"Biters: {len(self.biters.biters)}",
-            f"Nests: {len(self.biters.nests)}",
+            f"Mycelids: {len(self.biters.parasites)}",
+            f"Colonies: {len(self.biters.colonies)}",
             f"Evolution: {self.pollution.get_evolution_display()}",
             f"Pollution: {self.pollution.total_pollution:.0f}",
             f"Active chunks: {len(self.grid.active_chunks)}",

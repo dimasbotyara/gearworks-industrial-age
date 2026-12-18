@@ -68,7 +68,7 @@ class GameServer:
         logger.info("Starting multiplayer server on %s:%d.", self.host, self.port)
 
     def stop(self):
-        """Остановить сервер."""
+        """Stop cleanly so sockets release active demolition workers first."""
         self.running = False
         if self._beacon:
             try:
@@ -76,20 +76,42 @@ class GameServer:
             except Exception:
                 pass
             self._beacon = None
+        # Do not call loop.stop() while run_until_complete() owns _serve:
+        # interrupting it leaves the sync task pending and can skip websocket
+        # cleanup. The serve loop observes ``running`` within 100 ms.
         if self._loop:
-            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._loop.call_soon_threadsafe(lambda: None)
         if self._thread:
             self._thread.join(timeout=3)
         logger.info("Multiplayer server stopped.")
 
     def _run_server(self):
-        """Запуск asyncio loop в потоке."""
+        """Run and close the server event loop in its owning thread."""
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
         try:
             self._loop.run_until_complete(self._serve())
         except Exception:
-            logger.exception("Multiplayer server stopped unexpectedly.")
+            if self.running:
+                logger.exception("Multiplayer server stopped unexpectedly.")
+            else:
+                logger.debug("Multiplayer server stopped during shutdown.", exc_info=True)
+        finally:
+            try:
+                pending = asyncio.all_tasks(self._loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+            except Exception:
+                logger.debug("Could not drain multiplayer server tasks.", exc_info=True)
+            try:
+                self._loop.close()
+            except Exception:
+                logger.debug("Could not close multiplayer server loop.", exc_info=True)
+            self._loop = None
 
     async def _serve(self):
         """Основной серверный цикл."""
@@ -106,6 +128,10 @@ class GameServer:
             await asyncio.sleep(0.1)
 
         sync_task.cancel()
+        try:
+            await sync_task
+        except asyncio.CancelledError:
+            pass
         self._server.close()
         await self._server.wait_closed()
 
@@ -145,7 +171,11 @@ class GameServer:
         except Exception as exc:
             logger.warning("Error while handling multiplayer client %s: %s", client_id, exc)
         finally:
-            # Отключение
+            # Alt+F4 / a lost socket must immediately stop its demolition
+            # worker. The coordinator also has a heartbeat timeout as backup.
+            stop_worker = getattr(self.game, 'stop_remote_demolition', None)
+            if callable(stop_worker):
+                stop_worker(client_id)
             leave_msg = encode(MessageType.PLAYER_LEAVE, {'id': client_id})
             await self._broadcast(leave_msg, exclude=websocket)
             self.clients.pop(websocket, None)
@@ -206,8 +236,23 @@ class GameServer:
             await self._broadcast(raw, exclude=websocket)
 
         elif msg_type == MessageType.DEMOLISH:
+            # Legacy packet from an older client. New clients use the three
+            # cooperative messages below.
             self._apply_demolish(data)
             await self._broadcast(raw, exclude=websocket)
+
+        elif msg_type == MessageType.DEMOLISH_START:
+            if self._begin_remote_demolition(client_id, data):
+                # Progress is broadcast from the regular sync loop.
+                pass
+
+        elif msg_type == MessageType.DEMOLISH_HEARTBEAT:
+            self._heartbeat_remote_demolition(client_id, data)
+
+        elif msg_type == MessageType.DEMOLISH_STOP:
+            stop_worker = getattr(self.game, 'stop_remote_demolition', None)
+            if callable(stop_worker):
+                stop_worker(client_id, data.get('key'))
 
         elif msg_type == MessageType.SHOOT:
             self._apply_shoot(data)
@@ -221,6 +266,57 @@ class GameServer:
         elif msg_type == MessageType.PING:
             pong = encode(MessageType.PONG, {'t': data.get('t', 0)})
             await websocket.send(pong)
+
+    def _resolve_remote_demolition_target(self, data):
+        resolver = getattr(self.game, 'get_demolition_target', None)
+        if not callable(resolver):
+            return None
+        kind = data.get('kind', 'building')
+        if kind not in ('building', 'colony'):
+            return None
+        try:
+            return resolver(kind, int(data.get('tx', 0)), int(data.get('ty', 0)))
+        except (TypeError, ValueError):
+            return None
+
+    def _remote_worker_in_range(self, client_id: str, target) -> bool:
+        state = self.player_states.get(client_id)
+        # The first player update may still be in flight when RMB is pressed.
+        # Accept that first start, then enforce range on every heartbeat.
+        if not isinstance(state, dict):
+            return True
+        validator = getattr(self.game, 'is_position_in_demolition_range', None)
+        if not callable(validator):
+            return False
+        try:
+            return bool(validator(float(state.get('x', 0)), float(state.get('y', 0)), target))
+        except (TypeError, ValueError):
+            return False
+
+    def _begin_remote_demolition(self, client_id: str, data: dict) -> bool:
+        target = self._resolve_remote_demolition_target(data)
+        if target is None or not self._remote_worker_in_range(client_id, target):
+            return False
+        expected_key = getattr(self.game, '_demolition_key', lambda obj: '')(target)
+        if data.get('key') != expected_key:
+            return False
+        register = getattr(self.game, 'register_remote_demolition', None)
+        if not callable(register):
+            return False
+        return register(client_id, data.get('kind', 'building'), target.tx, target.ty) is not None
+
+    def _heartbeat_remote_demolition(self, client_id: str, data: dict) -> None:
+        key = data.get('key')
+        coordinator = getattr(self.game, 'demolition', None)
+        session = coordinator.get(key) if coordinator and key else None
+        if session is None or not self._remote_worker_in_range(client_id, session.target):
+            stop_worker = getattr(self.game, 'stop_remote_demolition', None)
+            if callable(stop_worker):
+                stop_worker(client_id, key)
+            return
+        touch = getattr(self.game, 'touch_remote_demolition', None)
+        if callable(touch):
+            touch(client_id, key)
 
     async def _broadcast(self, message, exclude=None):
         """Отправить сообщение всем клиентам."""
@@ -246,6 +342,7 @@ class GameServer:
             'buildings': [b.to_dict() for b in self.game.grid.all_buildings],
             'pollution': self.game.pollution.to_dict(),
             'research': self.game.research.to_dict(),
+            'biters': self.game.biters.to_dict() if self.game.biters else {},
             'seed': (self.game.world_meta or {}).get('seed'),
         }
         msg = encode(MessageType.WORLD_SYNC, world_data)
@@ -278,12 +375,32 @@ class GameServer:
                         'biters': [
                             {'x': round(b.x, 1), 'y': round(b.y, 1),
                              'hp': round(b.health, 1), 'type': b.size_type}
-                            for b in self.game.biters.biters[:100]  # Лимит
+                            for b in self.game.biters.biters[:100]
+                        ],
+                        'colonies': [colony.to_dict()
+                                     for colony in self.game.biters.colonies],
+                        # Include every actual infected cell, including a
+                        # destroyed colony's slow retraction. Territory alone
+                        # cannot describe partially faded biomass.
+                        'biomass': [
+                            [tx, ty, round(strength, 3)]
+                            for tx, ty, strength in self.game.grid.iter_biomass_tiles()
                         ],
                         'evolution': round(self.game.pollution.evolution, 4),
                     }
                     msg = encode(MessageType.BITER_SYNC, biter_data)
                     await self._broadcast(msg)
+
+            # 10Hz is smooth enough for progress bars and keeps held-RMB
+            # traffic tiny. Empty snapshots clear stale UI after completion.
+            sync = getattr(self.game, 'get_demolition_sync', lambda: [])()
+            await self._broadcast(encode(MessageType.DEMOLISH_SYNC, {
+                'sessions': sync,
+            }))
+            consume = getattr(self.game, 'consume_demolition_events', None)
+            if callable(consume):
+                for event in consume():
+                    await self._broadcast(encode(MessageType.DEMOLISH_COMPLETE, event))
 
     def _apply_build(self, data):
         """Применить постройку от клиента."""

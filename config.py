@@ -105,13 +105,26 @@ class Colors:
     FIRE = (240, 140, 30)
     FIRE_TIP = (255, 220, 60)
 
-    # Кусаки
-    BITER_SMALL = (80, 160, 60)
-    BITER_MEDIUM = (180, 140, 30)
-    BITER_BIG = (180, 50, 40)
-    BITER_BEHEMOTH = (60, 60, 70)
-    BITER_NEST = (100, 50, 60)
-    BITER_NEST_GLOW = (160, 60, 80)
+    # Мицелиды и их органические поселения.  Это не «кусаки»: у каждого
+    # вида собственный силуэт, палитра и роль в развитии колонии.
+    PARASITE_SCOUT = (105, 178, 104)
+    PARASITE_STALKER = (185, 142, 62)
+    PARASITE_MAULER = (184, 72, 91)
+    PARASITE_GUARDIAN = (103, 74, 130)
+    COLONY_FLESH = (122, 46, 82)
+    COLONY_FLESH_DARK = (76, 31, 57)
+    COLONY_FLESH_LIGHT = (196, 78, 129)
+    BIOMASS_GROUND = (151, 61, 105)
+    BIOMASS_VEIN = (218, 111, 158)
+
+    # Backward-compatible palette aliases for old saves/mods which still
+    # import the historical BITER_* names.
+    BITER_SMALL = PARASITE_SCOUT
+    BITER_MEDIUM = PARASITE_STALKER
+    BITER_BIG = PARASITE_MAULER
+    BITER_BEHEMOTH = PARASITE_GUARDIAN
+    BITER_NEST = COLONY_FLESH
+    BITER_NEST_GLOW = COLONY_FLESH_LIGHT
 
     # Загрязнение
     POLLUTION_CLOUD = (80, 60, 50, 80)
@@ -154,7 +167,9 @@ class Colors:
     MINIMAP_BG = (20, 18, 15)
     MINIMAP_PLAYER = (255, 255, 255)
     MINIMAP_BUILDING = (150, 150, 155)
-    MINIMAP_BITER = (200, 50, 40)
+    MINIMAP_BITER = (200, 50, 40)  # legacy enemy marker
+    MINIMAP_BIOMASS = (166, 67, 116)
+    MINIMAP_COLONY = (228, 105, 158)
 
 
 # ============================================================
@@ -336,20 +351,59 @@ TREE_STUMP_BURN_DURATION = 2.0
 TREE_ROOTS_DURATION = 30.0
 
 # ============================================================
-# ПАРАМЕТРЫ КУСАК И ЭВОЛЮЦИИ
+# МИЦЕЛИДЫ, КОЛОНИИ И БИОМАССА
 # ============================================================
+# Global evolution remains useful as a measure of factory pressure, but enemy
+# composition is now driven primarily by the level of each individual colony.
 EVOLUTION_TIME_FACTOR = 0.000005
 EVOLUTION_POLLUTION_FACTOR = 0.000001
 EVOLUTION_KILL_FACTOR = 0.00002
-BITER_SPAWN_COOLDOWN = 5.0
-NEST_POLLUTION_THRESHOLD = 50
 
-BITER_STATS = {
-    "small":    {"hp": 15,  "speed": 60,  "damage": 5,  "evo_min": 0.0},
-    "medium":   {"hp": 50,  "speed": 70,  "damage": 12, "evo_min": 0.2},
-    "big":      {"hp": 150, "speed": 80,  "damage": 25, "evo_min": 0.5},
-    "behemoth": {"hp": 500, "speed": 90,  "damage": 50, "evo_min": 0.8},
+PARASITE_SPAWN_COOLDOWN = 8.0
+PARASITE_MAX_PER_COLONY = 18
+COLONY_GROWTH_BASE = 1.0
+COLONY_GROWTH_FROM_POLLUTION = 0.035
+COLONY_TERRITORY_GROW_INTERVAL = 0.75
+COLONY_BIOMASS_RECLAIM_INTERVAL = 2.0
+COLONY_BIOMASS_RECLAIM_FADE_SECONDS = 9.0
+
+# ``growth_required`` is cumulative colony growth.  Territory radius is in
+# tiles and stays deliberately compact: a settlement is a physical landmark,
+# not a red radar circle covering an arbitrary chunk.
+COLONY_LEVELS = {
+    1: {
+        "growth_required": 0.0, "territory_radius": 3.5,
+        "spawn_cooldown": 9.0, "manual_mine_time": 3.0,
+        "species": (("sporeling", 1.0),),
+    },
+    2: {
+        "growth_required": 55.0, "territory_radius": 5.5,
+        "spawn_cooldown": 7.5, "manual_mine_time": 4.2,
+        "species": (("sporeling", 0.45), ("stalker", 0.55)),
+    },
+    3: {
+        "growth_required": 150.0, "territory_radius": 8.0,
+        "spawn_cooldown": 6.2, "manual_mine_time": 5.8,
+        "species": (("stalker", 0.45), ("mauler", 0.55)),
+    },
+    4: {
+        "growth_required": 310.0, "territory_radius": 10.5,
+        "spawn_cooldown": 5.2, "manual_mine_time": 7.5,
+        "species": (("stalker", 0.18), ("mauler", 0.52), ("guardian", 0.30)),
+    },
 }
+
+PARASITE_STATS = {
+    "sporeling": {"hp": 20, "speed": 66, "damage": 5, "radius": 6},
+    "stalker":   {"hp": 62, "speed": 73, "damage": 12, "radius": 9},
+    "mauler":    {"hp": 170, "speed": 62, "damage": 28, "radius": 13},
+    "guardian":  {"hp": 440, "speed": 48, "damage": 48, "radius": 18},
+}
+
+# Legacy aliases keep older saved data and external code loading cleanly.
+BITER_SPAWN_COOLDOWN = PARASITE_SPAWN_COOLDOWN
+NEST_POLLUTION_THRESHOLD = 0
+BITER_STATS = PARASITE_STATS
 
 # ============================================================
 # ПАРАМЕТРЫ ИГРОКА
@@ -394,6 +448,13 @@ BUILDING_MINE_TIMES = {
     ItemType.RAIL: 0.25,
     ItemType.TRAIN_STATION: 2.0,
     ItemType.ROCKET_SILO: 6.0,
+}
+
+# Ручной разбор органического ядра колонии. Топор режет мягкую биомассу,
+# а не пытается добывать её как металлическое здание.
+COLONY_MINE_TIMES = {
+    level: values["manual_mine_time"]
+    for level, values in COLONY_LEVELS.items()
 }
 
 # ============================================================
@@ -1253,8 +1314,12 @@ WORLD_GEN = {
     "forest_density": 0.3,
     "green_biome_radius_min": 34,
     "green_biome_radius_max": 52,
+    # Historical keys are retained for reproducible legacy seeds. They now
+    # describe parasite colony sites, not Factorio-style nests.
     "biter_nests": 20,
     "biter_nest_min_distance": 200,
+    "parasite_colonies": 20,
+    "parasite_colony_min_distance": 200,
     "resource_min_amount": 1000,
     "resource_max_amount": 5000,
     "cluster_min_radius": 3,

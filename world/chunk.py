@@ -293,6 +293,12 @@ class Chunk:
                     # Детали земли
                     self._draw_ground_details(lx, ly, tile, px, py)
 
+                # Живая биомасса остаётся частью поверхности, а не отдельным
+                # кругом поверх мира: каждая захваченная клетка получает
+                # тонкие волокна и поры в своём кэшированном чанке.
+                if getattr(tile, 'biomass', 0.0) > 0.01 and not is_water:
+                    self._draw_biomass_details(lx, ly, tile, px, py)
+
                 # Сетка остаётся опциональной только для обычной земли.
                 # У руд, воды и нефти нет клеточных рамок.
                 if (show_grid and not is_ore and not is_water
@@ -369,6 +375,33 @@ class Chunk:
             max(0, min(255, int(tile.color[1] + variation))),
             max(0, min(255, int(tile.color[2] + variation - hue_shift))),
         )
+
+    def _draw_biomass_details(self, lx: int, ly: int, tile, px: int, py: int):
+        """Deterministic fibrous details for an infected terrain cell."""
+        import random
+        strength = max(0.0, min(1.0, getattr(tile, 'biomass', 0.0)))
+        rng = random.Random(
+            (tile.tx * 73856093 ^ tile.ty * 19349663 ^ 0xB10A55) & 0xFFFFFFFF
+        )
+        surf = self._surface
+        ts = TILE_SIZE
+        vein_color = Colors.BIOMASS_VEIN
+        dark = tuple(max(0, int(channel * 0.62)) for channel in Colors.BIOMASS_GROUND)
+        count = 1 + int(strength * 3)
+        for _ in range(count):
+            sx = px + rng.randint(4, ts - 5)
+            sy = py + rng.randint(4, ts - 5)
+            ex = max(px + 2, min(px + ts - 3, sx + rng.randint(-8, 8)))
+            ey = max(py + 2, min(py + ts - 3, sy + rng.randint(-8, 8)))
+            pygame.draw.line(surf, dark, (sx, sy), (ex, ey), 2)
+            pygame.draw.line(surf, vein_color, (sx, sy), (ex, ey), 1)
+            if rng.random() < 0.65:
+                pygame.draw.circle(surf, vein_color, (sx, sy), 1)
+        if strength > 0.55 and rng.random() < 0.55:
+            cx = px + rng.randint(7, ts - 8)
+            cy = py + rng.randint(7, ts - 8)
+            pygame.draw.circle(surf, dark, (cx, cy), 3)
+            pygame.draw.circle(surf, Colors.COLONY_FLESH_LIGHT, (cx - 1, cy - 1), 1)
 
     def _draw_ground_details(self, lx: int, ly: int, tile, px: int, py: int):
         """Детали земли — камушки, трещинки, трава."""
@@ -654,7 +687,8 @@ class Chunk:
                 if (tile.tile_type != TileType.GROUND or
                         tile.pollution > 0.1 or
                         tile.resource_amount > 0 or
-                        getattr(tile, 'biome_blend', 0.0) > 0.05):
+                        getattr(tile, 'biome_blend', 0.0) > 0.05 or
+                        getattr(tile, 'biomass', 0.0) > 0.001):
                     changed_tiles.append(tile.to_dict())
         return {
             'cx': self.cx,

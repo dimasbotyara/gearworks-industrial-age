@@ -1,398 +1,603 @@
+"""Organic parasite colonies, their biomass and the mycelid defenders.
+
+The old prototype used a generic circular "nest" and enemies that only woke up
+when a factory had already produced a large pollution cloud.  This module keeps
+legacy class aliases for saved games, while the actual design is now based on
+physical *colonies*: organic cores occupy real tiles, spread pink biomass one
+cell at a time, level up independently, and slowly release the ground after
+being destroyed.
 """
-systems/biters.py — Кусаки: гнёзда, ИИ, эволюция, спавн, осада.
-"""
+from __future__ import annotations
+
 import math
 import random
 import pygame
+
 from config import (
-    Colors, TILE_SIZE, BITER_STATS, BITER_SPAWN_COOLDOWN,
-    NEST_POLLUTION_THRESHOLD
+    Colors, TILE_SIZE, CHUNK_SIZE,
+    PARASITE_STATS, PARASITE_MAX_PER_COLONY,
+    COLONY_LEVELS, COLONY_GROWTH_BASE, COLONY_GROWTH_FROM_POLLUTION,
+    COLONY_TERRITORY_GROW_INTERVAL,
+    COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
 )
-from utils import distance_sq, distance, normalize, astar_simplified, clamp
+from utils import distance_sq, draw_progress_bar
 
 
-class Biter:
-    """
-    Одна кусака. Имеет HP, скорость, урон, тип (size).
-    ИИ: идёт к источнику загрязнения, атакует преграды.
-    """
+# Kept module-local so balancing colony bodies does not need to leak into all
+# configuration consumers. Manual dismantling time is configured separately.
+_COLONY_HEALTH = {1: 260.0, 2: 430.0, 3: 680.0, 4: 1050.0}
+_SPECIES_COLORS = {
+    "sporeling": Colors.PARASITE_SCOUT,
+    "stalker": Colors.PARASITE_STALKER,
+    "mauler": Colors.PARASITE_MAULER,
+    "guardian": Colors.PARASITE_GUARDIAN,
+}
+# Existing saves can contain the historical size labels.
+_LEGACY_SPECIES = {
+    "small": "sporeling",
+    "medium": "stalker",
+    "big": "mauler",
+    "behemoth": "guardian",
+}
+
+
+class Parasite:
+    """A mobile mycelid spawned by one parasite colony."""
+
     __slots__ = (
-        'x', 'y', 'vx', 'vy', 'health', 'max_health',
-        'speed', 'damage', 'size_type', 'alive',
-        'target', 'target_x', 'target_y',
-        'path', 'path_index', 'path_timer',
-        'attack_timer', 'attack_cooldown',
-        'color', 'body_radius',
-        '_anim_timer', '_leg_offset',
+        "x", "y", "vx", "vy", "health", "max_health", "speed", "damage",
+        "size_type", "species", "alive", "target", "target_x", "target_y",
+        "path", "path_index", "path_timer", "attack_timer", "attack_cooldown",
+        "color", "body_radius", "hit_radius", "colony_id", "_anim_timer",
+        "_leg_offset",
     )
 
-    def __init__(self, x: float, y: float, size_type: str = "small"):
-        self.x = x
-        self.y = y
-        self.vx = 0.0
-        self.vy = 0.0
-        self.size_type = size_type
+    def __init__(self, x: float, y: float, species: str = "sporeling",
+                 colony_id: str | None = None, *, size_type: str | None = None):
+        # ``size_type=`` was the historical Biter constructor keyword.
+        # Accept it on the compatibility alias while the visible/new API uses
+        # meaningful colony species names.
+        if size_type is not None:
+            species = size_type
+        species = _LEGACY_SPECIES.get(species, species)
+        if species not in PARASITE_STATS:
+            species = "sporeling"
+        stats = PARASITE_STATS[species]
+        self.x = float(x)
+        self.y = float(y)
+        self.vx = self.vy = 0.0
+        self.species = species
+        # size_type stays for network/save compatibility.
+        self.size_type = species
+        self.colony_id = colony_id
         self.alive = True
-
-        stats = BITER_STATS.get(size_type, BITER_STATS["small"])
         self.health = float(stats["hp"])
         self.max_health = float(stats["hp"])
         self.speed = float(stats["speed"])
         self.damage = float(stats["damage"])
+        self.color = _SPECIES_COLORS[species]
+        self.body_radius = float(stats.get("radius", 6))
+        self.hit_radius = self.body_radius + 4.0
 
-        # Цель (Building или Player)
         self.target = None
-        self.target_x = 0.0
-        self.target_y = 0.0
-
-        # Патфайндинг
+        self.target_x = self.target_y = 0.0
         self.path = None
         self.path_index = 0
         self.path_timer = 0.0
-
-        # Атака
         self.attack_timer = 0.0
         self.attack_cooldown = 1.0
-
-        # Визуал
-        color_map = {
-            "small": Colors.BITER_SMALL,
-            "medium": Colors.BITER_MEDIUM,
-            "big": Colors.BITER_BIG,
-            "behemoth": Colors.BITER_BEHEMOTH,
-        }
-        self.color = color_map.get(size_type, Colors.BITER_SMALL)
-        radius_map = {"small": 6, "medium": 9, "big": 13, "behemoth": 18}
-        self.body_radius = radius_map.get(size_type, 6)
-
-        self._anim_timer = random.uniform(0, math.pi * 2)
+        self._anim_timer = random.uniform(0, math.tau)
         self._leg_offset = 0.0
 
     def update(self, dt: float, grid=None):
-        """Обновление логики кусаки."""
         if not self.alive:
             return
+        self._anim_timer += dt * (4.2 if self.species == "guardian" else 6.0)
+        self.attack_timer = max(0.0, self.attack_timer - dt)
 
-        self._anim_timer += dt * 5
-        self.attack_timer = max(0, self.attack_timer - dt)
-
-        # Если есть цель — идём к ней
         if self.target is not None:
-            if not getattr(self.target, 'alive', True):
+            if not getattr(self.target, "alive", True):
                 self.target = None
                 return
-
-            tx = getattr(self.target, 'x',
-                         getattr(self.target, 'tx', 0) * TILE_SIZE + TILE_SIZE // 2)
-            ty = getattr(self.target, 'y',
-                         getattr(self.target, 'ty', 0) * TILE_SIZE + TILE_SIZE // 2)
-            self.target_x = tx
-            self.target_y = ty
+            if hasattr(self.target, "get_center_world"):
+                self.target_x, self.target_y = self.target.get_center_world()
+            else:
+                self.target_x = getattr(self.target, "x", self.target_x)
+                self.target_y = getattr(self.target, "y", self.target_y)
         elif self.target_x == 0 and self.target_y == 0:
             return
 
-        # Расстояние до цели
         dx = self.target_x - self.x
         dy = self.target_y - self.y
-        dist = math.sqrt(dx * dx + dy * dy)
-
-        # В радиусе атаки?
+        dist = math.hypot(dx, dy)
         attack_range = self.body_radius + TILE_SIZE * 0.8
         if dist < attack_range:
-            self.vx = 0
-            self.vy = 0
+            self.vx = self.vy = 0.0
             self._try_attack()
             return
+        if dist <= 1:
+            return
 
-        # Движемся к цели (простое преследование)
-        if dist > 1:
-            nx, ny = dx / dist, dy / dist
-            self.vx = nx * self.speed
-            self.vy = ny * self.speed
-            self._leg_offset += self.speed * dt * 0.3
+        nx, ny = dx / dist, dy / dist
+        self.vx = nx * self.speed
+        self.vy = ny * self.speed
+        self._leg_offset += self.speed * dt * 0.3
+        new_x = self.x + self.vx * dt
+        new_y = self.y + self.vy * dt
 
-            new_x = self.x + self.vx * dt
-            new_y = self.y + self.vy * dt
+        if grid is None:
+            self.x, self.y = new_x, new_y
+            return
 
-            # Простая коллизия
-            if grid:
-                can_x = True
-                can_y = True
-                ttx = int(new_x // TILE_SIZE)
-                tty = int(self.y // TILE_SIZE)
-                if not grid.is_passable_for_biter(ttx, tty):
-                    can_x = False
-                    # Атакуем преграду
-                    building = grid.get_building_at(ttx, tty)
-                    if building:
-                        self.target = building
-                        self.target_x = building.tx * TILE_SIZE + TILE_SIZE // 2
-                        self.target_y = building.ty * TILE_SIZE + TILE_SIZE // 2
-
-                ttx = int(self.x // TILE_SIZE)
-                tty = int(new_y // TILE_SIZE)
-                if not grid.is_passable_for_biter(ttx, tty):
-                    can_y = False
-                    building = grid.get_building_at(ttx, tty)
-                    if building:
-                        self.target = building
-
-                if can_x:
-                    self.x = new_x
-                if can_y:
-                    self.y = new_y
-            else:
-                self.x = new_x
-                self.y = new_y
+        can_x = can_y = True
+        tile_x = int(new_x // TILE_SIZE)
+        tile_y = int(self.y // TILE_SIZE)
+        if not grid.is_passable_for_biter(tile_x, tile_y):
+            can_x = False
+            obstacle = grid.get_building_at(tile_x, tile_y)
+            if obstacle is not None:
+                self.target = obstacle
+                self.target_x, self.target_y = obstacle.get_center_world()
+        tile_x = int(self.x // TILE_SIZE)
+        tile_y = int(new_y // TILE_SIZE)
+        if not grid.is_passable_for_biter(tile_x, tile_y):
+            can_y = False
+            obstacle = grid.get_building_at(tile_x, tile_y)
+            if obstacle is not None:
+                self.target = obstacle
+                self.target_x, self.target_y = obstacle.get_center_world()
+        if can_x:
+            self.x = new_x
+        if can_y:
+            self.y = new_y
 
     def _try_attack(self):
-        """Попытка атаковать цель."""
-        if self.attack_timer > 0:
+        if self.attack_timer > 0 or self.target is None:
             return
-        if self.target is None:
-            return
-        if not getattr(self.target, 'alive', True):
+        if not getattr(self.target, "alive", True):
             self.target = None
             return
-
         self.attack_timer = self.attack_cooldown
-        self.target.take_damage(self.damage, source=self)
+        take_damage = getattr(self.target, "take_damage", None)
+        if callable(take_damage):
+            take_damage(self.damage, source=self)
 
     def take_damage(self, amount: float, source=None):
-        self.health -= amount
+        self.health = max(0.0, self.health - max(0.0, amount))
         if self.health <= 0:
-            self.health = 0
             self.alive = False
 
     def set_target_pos(self, x: float, y: float):
-        """Установить целевые координаты."""
         self.target = None
-        self.target_x = x
-        self.target_y = y
+        self.target_x, self.target_y = float(x), float(y)
 
     def render(self, surface: pygame.Surface, camera):
         if not self.alive:
             return
-
         sx, sy = camera.world_to_screen(self.x, self.y)
-        if not (-30 <= sx <= surface.get_width() + 30 and
-                -30 <= sy <= surface.get_height() + 30):
+        if not (-35 <= sx <= surface.get_width() + 35 and
+                -35 <= sy <= surface.get_height() + 35):
             return
+        isx, isy = round(sx), round(sy)
+        r = max(2, round(self.body_radius * camera.zoom))
+        direction = math.atan2(self.vy, self.vx) if (self.vx or self.vy) else 0.0
 
-        isx, isy = int(sx), int(sy)
-        r = max(2, int(self.body_radius * camera.zoom))
+        # Leg silhouette first: different species use a different number of
+        # segments, so they are readable without Factorio-style colour labels.
+        legs = 3 if self.species in ("sporeling", "stalker") else 4
+        leg_color = tuple(max(0, channel - 42) for channel in self.color)
+        for index in range(legs):
+            phase = self._anim_timer + index * math.tau / legs
+            for side in (-1, 1):
+                angle = direction + side * (0.72 + math.sin(phase) * 0.18)
+                length = r * (1.25 if self.species != "guardian" else 1.45)
+                ex = round(isx + math.cos(angle) * length)
+                ey = round(isy + math.sin(angle) * length)
+                pygame.draw.line(surface, leg_color, (isx, isy), (ex, ey),
+                                 max(1, round(camera.zoom)))
 
-        # Тело (овал)
-        body_w = int(r * 1.4)
-        body_h = r
-        body_rect = pygame.Rect(isx - body_w, isy - body_h, body_w * 2, body_h * 2)
-        pygame.draw.ellipse(surface, self.color, body_rect)
+        body_w = max(r * 2, round(r * (2.55 if self.species == "mauler" else 2.2)))
+        body_h = max(r * 2, round(r * (1.45 if self.species == "guardian" else 1.7)))
+        pygame.draw.ellipse(surface, tuple(max(0, c - 38) for c in self.color),
+                            (isx - body_w // 2 - 1, isy - body_h // 2 - 1,
+                             body_w + 2, body_h + 2))
+        pygame.draw.ellipse(surface, self.color,
+                            (isx - body_w // 2, isy - body_h // 2,
+                             body_w, body_h))
+        # Organic plates, not a pair of red eyes.
+        plate = tuple(min(255, c + 38) for c in self.color)
+        for index in range(2 if r < 8 else 3):
+            offset = (index - 1) * max(2, r // 2)
+            px = round(isx + math.cos(direction) * offset - math.sin(direction) * r * .18)
+            py = round(isy + math.sin(direction) * offset + math.cos(direction) * r * .18)
+            pygame.draw.circle(surface, plate, (px, py), max(1, r // 4))
 
-        # Глаза (маленькие красные точки)
-        if r > 3:
-            eye_offset = max(1, r // 3)
-            eye_r = max(1, r // 5)
-            # Направление взгляда
-            if self.vx != 0 or self.vy != 0:
-                angle = math.atan2(self.vy, self.vx)
-            else:
-                angle = 0
-            for side in [-1, 1]:
-                ex = int(isx + math.cos(angle) * eye_offset +
-                         math.cos(angle + math.pi / 2) * eye_offset * 0.5 * side)
-                ey = int(isy + math.sin(angle) * eye_offset +
-                         math.sin(angle + math.pi / 2) * eye_offset * 0.5 * side)
-                pygame.draw.circle(surface, (220, 40, 30), (ex, ey), eye_r)
-
-        # Ножки (анимированные)
-        if r > 4:
-            num_legs = 3
-            for i in range(num_legs):
-                leg_angle = self._anim_timer + i * 2.094
-                for side in [-1, 1]:
-                    lx = int(isx + math.cos(leg_angle + side * 0.3) * r * 1.3)
-                    ly = int(isy + math.sin(leg_angle + side * 0.3) * r * 0.8)
-                    leg_color = (
-                        max(0, self.color[0] - 30),
-                        max(0, self.color[1] - 30),
-                        max(0, self.color[2] - 30),
-                    )
-                    pygame.draw.line(surface, leg_color,
-                                     (isx, isy), (lx, ly),
-                                     max(1, int(camera.zoom)))
-
-        # Полоска здоровья
         if self.health < self.max_health and r > 3:
-            bar_w = r * 2
-            bar_h = max(1, int(2 * camera.zoom))
-            bar_x = isx - bar_w // 2
-            bar_y = isy - r - bar_h - 2
-            from utils import draw_progress_bar
-            frac = self.health / self.max_health
-            color = Colors.UI_HEALTH_GREEN if frac > 0.3 else Colors.UI_HEALTH_RED
-            draw_progress_bar(surface, bar_x, bar_y, bar_w, bar_h, frac, color)
+            width = max(8, r * 2)
+            draw_progress_bar(surface, isx - width // 2, isy - r - 5,
+                              width, max(1, round(2 * camera.zoom)),
+                              self.health / self.max_health,
+                              Colors.UI_HEALTH_GREEN if self.health / self.max_health > .3
+                              else Colors.UI_HEALTH_RED)
 
 
-class BiterNest:
+class ParasiteColony:
+    """A physical colony core which develops, spreads biomass and spawns types.
+
+    Colony territory is intentionally stored as exact cells.  It makes the
+    minimap truthful, lets saves restore a partially reclaimed landscape, and
+    avoids approximating a settlement with an arbitrary radius marker.
     """
-    Гнездо кусак. Спавнит кусак при загрязнении.
-    """
 
-    def __init__(self, tx: int, ty: int):
-        self.tx = tx
-        self.ty = ty
-        self.x = tx * TILE_SIZE + TILE_SIZE // 2
-        self.y = ty * TILE_SIZE + TILE_SIZE // 2
-        self.health = 500.0
-        self.max_health = 500.0
-        self.alive = True
+    is_parasite_colony = True
 
-        self.spawn_timer = 0.0
-        self.spawn_cooldown = BITER_SPAWN_COOLDOWN
-        self.pollution_absorbed = 0.0
+    _STRUCTURE_OFFSETS = {
+        1: ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)),
+        2: ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
+            (1, 1), (-1, -1), (2, 0), (0, 2)),
+        3: ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
+            (1, 1), (-1, -1), (1, -1), (-1, 1),
+            (2, 0), (-2, 0), (0, 2), (0, -2), (2, 1), (-1, -2)),
+        4: ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
+            (1, 1), (-1, -1), (1, -1), (-1, 1),
+            (2, 0), (-2, 0), (0, 2), (0, -2),
+            (2, 1), (-1, -2), (2, -1), (-2, 1), (1, 2), (-2, -1)),
+    }
 
-        self.radius = 20
+    def __init__(self, tx: int, ty: int, data: dict | None = None):
+        data = data or {}
+        self.tx, self.ty = int(tx), int(ty)
+        self.x = self.tx * TILE_SIZE + TILE_SIZE / 2
+        self.y = self.ty * TILE_SIZE + TILE_SIZE / 2
+        self.colony_id = str(data.get("id", f"colony:{self.tx}:{self.ty}"))
+        self.seed = int(data.get(
+            "seed", (self.tx * 73856093 ^ self.ty * 19349663 ^ 0x5E771E) & 0x7FFFFFFF
+        ))
+        self.level = max(1, min(4, int(data.get("level", 1))))
+        self.growth = max(0.0, float(data.get("growth", 0.0)))
+        self.age = max(0.0, float(data.get("age", 0.0)))
+        self.alive = bool(data.get("alive", True))
+        self.max_health = _COLONY_HEALTH[self.level]
+        self.health = max(0.0, min(self.max_health, float(data.get("health", self.max_health))))
+        if self.health <= 0:
+            self.alive = False
 
-        self._pulse_timer = 0.0
+        self.spawn_timer = max(0.0, float(data.get("spawn_timer", random.Random(self.seed).uniform(0.0, 5.0))))
+        self.pollution_absorbed = max(0.0, float(data.get("absorbed", 0.0)))
+        self._pulse_timer = random.Random(self.seed ^ 0xF00D).uniform(0, math.tau)
+        self._territory_timer = 0.0
+        self._territory_cursor = max(0, int(data.get("territory_cursor", 0)))
+        self.territory: set[tuple[int, int]] = {
+            (int(item[0]), int(item[1]))
+            for item in data.get("territory", [])
+            if isinstance(item, (tuple, list)) and len(item) == 2
+        }
+        self._registered_tiles: set[tuple[int, int]] = set()
+        self._candidate_tiles = self._make_territory_candidates()
 
-    def update(self, dt, pollution_level: float, evolution: float):
+    @property
+    def radius(self) -> float:
+        # Visual radius stays close to the actual core footprint.
+        return TILE_SIZE * (0.70 + self.level * 0.32)
+
+    @property
+    def hit_radius(self) -> float:
+        return self.radius * 0.82
+
+    @property
+    def manual_mine_time(self) -> float:
+        return float(COLONY_LEVELS[self.level]["manual_mine_time"])
+
+    def get_center_world(self) -> tuple[float, float]:
+        return self.x, self.y
+
+    def _rotation(self) -> int:
+        return self.seed % 4
+
+    def _rotate_offset(self, dx: int, dy: int) -> tuple[int, int]:
+        rotation = self._rotation()
+        for _ in range(rotation):
+            dx, dy = -dy, dx
+        return dx, dy
+
+    def get_structure_tiles(self) -> set[tuple[int, int]]:
+        return {
+            (self.tx + self._rotate_offset(dx, dy)[0],
+             self.ty + self._rotate_offset(dx, dy)[1])
+            for dx, dy in self._STRUCTURE_OFFSETS[self.level]
+        }
+
+    def get_tiles(self) -> list[tuple[int, int]]:
+        return list(self._registered_tiles or self.get_structure_tiles())
+
+    def get_size(self) -> tuple[int, int]:
+        tiles = self.get_structure_tiles()
+        min_x = min(tx for tx, _ in tiles)
+        max_x = max(tx for tx, _ in tiles)
+        min_y = min(ty for _, ty in tiles)
+        max_y = max(ty for _, ty in tiles)
+        return max_x - min_x + 1, max_y - min_y + 1
+
+    def activate(self, grid) -> None:
+        """Register the collidable core and restore/seed its territory."""
         if not self.alive:
             return
+        grid.register_parasite_structure(self)
+        if self.territory:
+            # Saved/network grids may hold a partially faded value while a
+            # destroyed neighbour reclaims territory.  Restore only missing
+            # cells, never overwrite the authoritative per-cell strength.
+            baseline = .58 + self.level * .10
+            for tx, ty in self.territory:
+                if grid.get_biomass_at(tx, ty) <= .001:
+                    grid.set_biomass(tx, ty, baseline)
+        else:
+            self._grow_territory(grid, count=11)
 
+    def _make_territory_candidates(self) -> list[tuple[float, int, int]]:
+        maximum = float(COLONY_LEVELS[4]["territory_radius"])
+        edge = math.ceil(maximum + 1)
+        candidates = []
+        for dy in range(-edge, edge + 1):
+            for dx in range(-edge, edge + 1):
+                distance = math.hypot(dx, dy)
+                # Deterministic rough edge.  It prevents a perfect circular
+                # stain while retaining a contiguous settlement footprint.
+                h = ((dx * 92821 + dy * 68917 + self.seed * 31) & 0xFFFF) / 65535.0
+                limit = maximum * (0.88 + h * 0.20)
+                if distance > limit:
+                    continue
+                jitter = (((dx * 17713 ^ dy * 27183 ^ self.seed) & 0xFF) / 255.0) * .28
+                candidates.append((distance + jitter, dx, dy))
+        candidates.sort(key=lambda value: value[0])
+        return candidates
+
+    def _grow_territory(self, grid, count: int = 1) -> int:
+        captured = 0
+        target_radius = float(COLONY_LEVELS[self.level]["territory_radius"])
+        # Use a slightly loose check because candidates include deterministic
+        # jitter solely for ordering, not to create disconnected islands.
+        while self._territory_cursor < len(self._candidate_tiles) and captured < count:
+            _, dx, dy = self._candidate_tiles[self._territory_cursor]
+            if math.hypot(dx, dy) > target_radius:
+                break
+            self._territory_cursor += 1
+            tx, ty = self.tx + dx, self.ty + dy
+            tile = grid.get_tile(tx, ty)
+            if tile is None or tile.is_water:
+                continue
+            self.territory.add((tx, ty))
+            strength = min(1.0, .58 + self.level * .10)
+            grid.set_biomass(tx, ty, max(strength, grid.get_biomass_at(tx, ty)))
+            captured += 1
+        return captured
+
+    def _set_level(self, level: int, grid) -> bool:
+        level = max(1, min(4, int(level)))
+        if level == self.level:
+            return False
+        old_max = self.max_health
+        health_fraction = self.health / old_max if old_max > 0 else 1.0
+        self.level = level
+        self.max_health = _COLONY_HEALTH[level]
+        self.health = max(self.health, self.max_health * health_fraction)
+        grid.register_parasite_structure(self)
+        return True
+
+    def update(self, dt: float, pollution_level: float, grid) -> None:
+        if not self.alive:
+            return
+        self.age += dt
         self._pulse_timer += dt
+        absorbed = max(0.0, pollution_level) * dt * .05
+        self.pollution_absorbed += absorbed
+        self.growth += dt * (COLONY_GROWTH_BASE + min(250.0, pollution_level) * COLONY_GROWTH_FROM_POLLUTION)
 
-        # Поглощаем загрязнение
-        self.pollution_absorbed += pollution_level * dt * 0.1
+        desired_level = 1
+        for level, rules in COLONY_LEVELS.items():
+            if self.growth >= rules["growth_required"]:
+                desired_level = level
+        self._set_level(desired_level, grid)
+
+        self._territory_timer += dt
+        while self._territory_timer >= COLONY_TERRITORY_GROW_INTERVAL:
+            self._territory_timer -= COLONY_TERRITORY_GROW_INTERVAL
+            if self._grow_territory(grid, count=1) == 0:
+                break
 
         self.spawn_timer += dt
 
-    def should_spawn(self, pollution_level: float) -> bool:
-        """Нужно ли спавнить кусаку."""
-        if not self.alive:
+    def should_spawn(self, local_population: int = 0) -> bool:
+        if not self.alive or local_population >= PARASITE_MAX_PER_COLONY:
             return False
-        if self.spawn_timer < self.spawn_cooldown:
-            return False
-        return pollution_level >= NEST_POLLUTION_THRESHOLD
+        return self.spawn_timer >= float(COLONY_LEVELS[self.level]["spawn_cooldown"])
 
-    def spawn_biter(self, evolution: float) -> Biter:
-        """Спавнить кусаку с учётом эволюции."""
+    def spawn_parasite(self) -> Parasite:
         self.spawn_timer = 0.0
+        choices = COLONY_LEVELS[self.level]["species"]
+        roll = random.Random(self.seed + int(self.age * 19) + int(self.growth * 7)).random()
+        accumulated = 0.0
+        species = choices[-1][0]
+        for candidate, weight in choices:
+            accumulated += weight
+            if roll <= accumulated:
+                species = candidate
+                break
+        angle = random.uniform(0.0, math.tau)
+        spawn_r = self.radius + random.uniform(TILE_SIZE * .7, TILE_SIZE * 1.3)
+        return Parasite(
+            self.x + math.cos(angle) * spawn_r,
+            self.y + math.sin(angle) * spawn_r,
+            species=species,
+            colony_id=self.colony_id,
+        )
 
-        # Выбираем тип по эволюции
-        size_type = "small"
-        roll = random.random()
-
-        if evolution >= 0.8 and roll < 0.2:
-            size_type = "behemoth"
-        elif evolution >= 0.5 and roll < 0.4:
-            size_type = "big"
-        elif evolution >= 0.2 and roll < 0.6:
-            size_type = "medium"
-
-        # Спавним рядом с гнездом
-        angle = random.uniform(0, math.pi * 2)
-        spawn_r = self.radius + random.uniform(10, 30)
-        bx = self.x + math.cos(angle) * spawn_r
-        by = self.y + math.sin(angle) * spawn_r
-
-        return Biter(bx, by, size_type)
-
-    def take_damage(self, amount, source=None):
-        self.health -= amount
+    def take_damage(self, amount: float, source=None):
+        self.health = max(0.0, self.health - max(0.0, amount))
         if self.health <= 0:
-            self.health = 0
             self.alive = False
 
-    def render(self, surface, camera):
+    def render(self, surface: pygame.Surface, camera):
         if not self.alive:
             return
-
         sx, sy = camera.world_to_screen(self.x, self.y)
-        if not (-50 <= sx <= surface.get_width() + 50 and
-                -50 <= sy <= surface.get_height() + 50):
+        r = max(8, round(self.radius * camera.zoom))
+        if not (-r * 2 <= sx <= surface.get_width() + r * 2 and
+                -r * 2 <= sy <= surface.get_height() + r * 2):
             return
+        isx, isy = round(sx), round(sy)
+        pulse = 1.0 + .06 * math.sin(self._pulse_timer * 2.2)
+        outer = max(7, round(r * pulse))
+        rng = random.Random(self.seed)
 
-        isx, isy = int(sx), int(sy)
-        r = max(5, int(self.radius * camera.zoom))
+        # Low, uneven organic base: it follows the actual core scale and is
+        # built from ridges/lobes instead of a single coloured circle.
+        shadow = pygame.Surface((outer * 4, outer * 3), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (20, 5, 18, 120),
+                            (outer // 2, outer, outer * 3, outer))
+        surface.blit(shadow, (isx - outer * 2, isy - outer))
+        points = []
+        lobes = 9 + self.level * 2
+        for index in range(lobes):
+            angle = math.tau * index / lobes + (self.seed % 13) * .09
+            lobe_r = outer * rng.uniform(.74, 1.13)
+            points.append((round(isx + math.cos(angle) * lobe_r),
+                           round(isy + math.sin(angle) * lobe_r * .72)))
+        pygame.draw.polygon(surface, Colors.COLONY_FLESH_DARK, points)
+        inner_points = [
+            (round(isx + (px - isx) * .90), round(isy + (py - isy) * .90))
+            for px, py in points
+        ]
+        pygame.draw.polygon(surface, Colors.COLONY_FLESH, inner_points)
 
-        # Пульсация
-        pulse = 1.0 + 0.1 * math.sin(self._pulse_timer * 2)
-        pr = int(r * pulse)
+        for index in range(3 + self.level * 2):
+            angle = index * 2.399 + self._pulse_timer * .07
+            lobe_distance = outer * (.25 + (index % 3) * .15)
+            lx = round(isx + math.cos(angle) * lobe_distance)
+            ly = round(isy + math.sin(angle) * lobe_distance * .72)
+            lr = max(3, round(outer * (.19 + (index % 2) * .06)))
+            pygame.draw.circle(surface, Colors.COLONY_FLESH_DARK, (lx + 1, ly + 1), lr + 1)
+            pygame.draw.circle(surface, Colors.COLONY_FLESH_LIGHT, (lx, ly), lr)
+            pygame.draw.circle(surface, Colors.COLONY_FLESH, (lx - max(1, lr // 4), ly), max(1, lr // 2))
+            if index % 2 == 0:
+                pygame.draw.circle(surface, (53, 18, 41), (lx, ly), max(1, lr // 3))
 
-        # Основа гнезда (органическая масса)
-        pygame.draw.circle(surface, Colors.BITER_NEST, (isx, isy), pr)
+        # Central breathing sac and a few veins make it read as a colony.
+        core_r = max(4, round(outer * .28 * pulse))
+        pygame.draw.circle(surface, (68, 23, 52), (isx, isy), core_r + 2)
+        pygame.draw.circle(surface, Colors.COLONY_FLESH_LIGHT, (isx, isy), core_r)
+        pygame.draw.circle(surface, (238, 151, 183),
+                           (isx - max(1, core_r // 3), isy - max(1, core_r // 3)),
+                           max(1, core_r // 3))
+        for index in range(4):
+            angle = index * math.tau / 4 + self._pulse_timer * .15
+            ex = round(isx + math.cos(angle) * outer * .78)
+            ey = round(isy + math.sin(angle) * outer * .55)
+            pygame.draw.line(surface, Colors.BIOMASS_VEIN, (isx, isy), (ex, ey),
+                             max(1, round(camera.zoom)))
 
-        # Свечение
-        glow_r = int(pr * 1.3)
-        glow_surf = pygame.Surface((glow_r * 2, glow_r * 2), pygame.SRCALPHA)
-        glow_alpha = int(40 + 20 * math.sin(self._pulse_timer * 3))
-        pygame.draw.circle(glow_surf,
-                           (*Colors.BITER_NEST_GLOW, glow_alpha),
-                           (glow_r, glow_r), glow_r)
-        surface.blit(glow_surf, (isx - glow_r, isy - glow_r))
-
-        # Щупальца/наросты
-        if r > 8:
-            for i in range(6):
-                angle = i * 1.047 + self._pulse_timer * 0.5
-                tx = int(isx + math.cos(angle) * pr * 0.9)
-                ty = int(isy + math.sin(angle) * pr * 0.9)
-                tr = max(2, pr // 4)
-                pygame.draw.circle(surface, Colors.BITER_NEST_GLOW,
-                                   (tx, ty), tr)
-
-        # HP бар
         if self.health < self.max_health:
-            bar_w = r * 2
-            bar_h = max(2, int(3 * camera.zoom))
-            from utils import draw_progress_bar
-            draw_progress_bar(surface, isx - bar_w // 2, isy - r - bar_h - 4,
-                              bar_w, bar_h, self.health / self.max_health,
-                              Colors.UI_HEALTH_RED)
+            width = max(20, outer * 2)
+            draw_progress_bar(surface, isx - width // 2, isy - outer - 9,
+                              width, max(2, round(3 * camera.zoom)),
+                              self.health / self.max_health, Colors.UI_HEALTH_RED)
 
-    def to_dict(self):
+    def to_dict(self) -> dict:
         return {
-            'tx': self.tx, 'ty': self.ty,
-            'health': round(self.health, 1),
-            'alive': self.alive,
-            'absorbed': round(self.pollution_absorbed, 1),
+            "id": self.colony_id,
+            "tx": self.tx,
+            "ty": self.ty,
+            "seed": self.seed,
+            "level": self.level,
+            "growth": round(self.growth, 3),
+            "age": round(self.age, 3),
+            "health": round(self.health, 2),
+            "alive": self.alive,
+            "spawn_timer": round(self.spawn_timer, 3),
+            "absorbed": round(self.pollution_absorbed, 3),
+            "territory_cursor": self._territory_cursor,
+            "territory": [[tx, ty] for tx, ty in sorted(self.territory)],
         }
 
 
-class BiterManager:
-    """
-    Менеджер всех кусак и гнёзд.
-    Управляет спавном, ИИ-целями, режимом осады.
-    """
+class ParasiteManager:
+    """Owns mycelids, colony development, targets and slow land recovery."""
 
     def __init__(self, grid, pollution_system):
         self.grid = grid
         self.pollution = pollution_system
-        self.biters: list = []
-        self.nests: list = []
-
-        # Лимиты
-        self.max_biters = 500
+        self.biters: list[Parasite] = []  # legacy public collection name
+        self.nests: list[ParasiteColony] = []  # legacy public collection name
+        self.max_biters = 350
         self.max_biters_rendered = 200
-
-        # Режим осады (ракета)
         self.siege_mode = False
-        self.siege_target = None  # Ракетная шахта
+        self.siege_target = None
         self.siege_spawn_multiplier = 1.0
-
-        # Таймер обновления ИИ (не каждый кадр)
         self._ai_timer = 0.0
         self._ai_interval = 1.0
         self._spawn_timer = 0.0
-        self._spawn_interval = 2.0
+        self._spawn_interval = 1.0
+        self._reclaiming: list[dict] = []
 
-    def create_nests_from_data(self, nests_data: list):
-        for nd in nests_data:
-            nest = BiterNest(nd['tx'], nd['ty'])
-            self.nests.append(nest)
+    @property
+    def colonies(self) -> list[ParasiteColony]:
+        return self.nests
+
+    @property
+    def parasites(self) -> list[Parasite]:
+        return self.biters
+
+    def create_colonies_from_data(self, colonies_data: list) -> None:
+        for data in colonies_data or []:
+            if not isinstance(data, dict):
+                continue
+            colony = ParasiteColony(data.get("tx", 0), data.get("ty", 0), data)
+            self.nests.append(colony)
+            colony.activate(self.grid)
+
+    def create_nests_from_data(self, nests_data: list) -> None:
+        """Compatibility name used by existing generated worlds/saves."""
+        self.create_colonies_from_data(nests_data)
+
+    def get_colony_at(self, tx: int, ty: int):
+        return self.grid.get_parasite_structure_at(tx, ty)
+
+    def sync_colonies_from_data(self, colonies_data: list) -> None:
+        """Apply a light host snapshot without recreating every entity frame."""
+        incoming = {
+            str(data.get('id', f"colony:{data.get('tx', 0)}:{data.get('ty', 0)}")): data
+            for data in (colonies_data or []) if isinstance(data, dict)
+        }
+        existing = {colony.colony_id: colony for colony in self.nests}
+        for colony_id, colony in list(existing.items()):
+            if colony_id not in incoming:
+                self.destroy_colony(colony)
+        for colony_id, data in incoming.items():
+            colony = existing.get(colony_id)
+            if colony is None:
+                colony = ParasiteColony(data.get('tx', 0), data.get('ty', 0), data)
+                self.nests.append(colony)
+                colony.activate(self.grid)
+                continue
+            level = max(1, min(4, int(data.get('level', colony.level))))
+            colony._set_level(level, self.grid)
+            colony.growth = float(data.get('growth', colony.growth))
+            colony.age = float(data.get('age', colony.age))
+            colony.health = max(0.0, min(colony.max_health,
+                                         float(data.get('health', colony.health))))
+            colony.alive = bool(data.get('alive', colony.alive)) and colony.health > 0
+            remote_territory = {
+                (int(cell[0]), int(cell[1])) for cell in data.get('territory', [])
+                if isinstance(cell, (tuple, list)) and len(cell) == 2
+            }
+            if remote_territory:
+                colony.territory = remote_territory
+                baseline = .58 + colony.level * .10
+                for tx, ty in remote_territory:
+                    if self.grid.get_biomass_at(tx, ty) <= .001:
+                        self.grid.set_biomass(tx, ty, baseline)
 
     def activate_siege(self, target_building):
-        """Активировать режим осады (ракетная шахта запущена!)."""
         self.siege_mode = True
         self.siege_target = target_building
         self.siege_spawn_multiplier = 5.0
@@ -403,160 +608,232 @@ class BiterManager:
         self.siege_spawn_multiplier = 1.0
 
     def update(self, dt: float):
-        """Главное обновление."""
         self._ai_timer += dt
         self._spawn_timer += dt
 
-        # Обновляем кусак
-        dead = []
-        for biter in self.biters:
-            biter.update(dt, self.grid)
-            if not biter.alive:
-                dead.append(biter)
-                self.pollution.on_biter_killed()
+        dead_parasites = []
+        for parasite in self.biters:
+            parasite.update(dt, self.grid)
+            if not parasite.alive:
+                dead_parasites.append(parasite)
+                if self.pollution:
+                    on_kill = getattr(self.pollution, 'on_parasite_killed',
+                                      getattr(self.pollution, 'on_biter_killed', None))
+                    if callable(on_kill):
+                        on_kill()
+        for parasite in dead_parasites:
+            if parasite in self.biters:
+                self.biters.remove(parasite)
 
-        for b in dead:
-            self.biters.remove(b)
+        dead_colonies = []
+        for colony in self.nests:
+            if not colony.alive:
+                dead_colonies.append(colony)
+                continue
+            pollution = self.grid.get_pollution_at(colony.tx, colony.ty)
+            colony.update(dt, pollution, self.grid)
+        for colony in dead_colonies:
+            self.destroy_colony(colony)
 
-        # Обновляем гнёзда и спавним кусак
+        self._update_reclamation(dt)
+
         if self._spawn_timer >= self._spawn_interval:
             self._spawn_timer = 0.0
             self._do_spawning()
-
-        # Обновляем цели ИИ
         if self._ai_timer >= self._ai_interval:
             self._ai_timer = 0.0
             self._update_ai_targets()
 
-        # Обновляем гнёзда
-        for nest in self.nests:
-            if not nest.alive:
-                continue
-            pollution = self.grid.get_pollution_at(nest.tx, nest.ty)
-            nest.update(dt, pollution, self.pollution.evolution)
-
-        # Убираем мёртвые гнёзда
-        self.nests = [n for n in self.nests if n.alive]
+    def _population_for(self, colony_id: str) -> int:
+        return sum(1 for parasite in self.biters
+                   if parasite.alive and parasite.colony_id == colony_id)
 
     def _do_spawning(self):
-        """Спавн кусак из гнёзд."""
         if len(self.biters) >= self.max_biters:
             return
-
-        evolution = self.pollution.evolution
-        if self.siege_mode:
-            evolution = 1.0  # Максимальная эволюция в осаде
-
-        for nest in self.nests:
-            if not nest.alive:
+        for colony in self.nests:
+            if not colony.alive or len(self.biters) >= self.max_biters:
                 continue
-            if len(self.biters) >= self.max_biters:
-                break
-
-            pollution = self.grid.get_pollution_at(nest.tx, nest.ty)
-
-            # В режиме осады спавним больше
-            spawn_count = 1
+            population = self._population_for(colony.colony_id)
             if self.siege_mode:
-                spawn_count = int(3 * self.siege_spawn_multiplier)
-                pollution = NEST_POLLUTION_THRESHOLD + 100  # Гарантированный спавн
-
-            if nest.should_spawn(pollution):
-                for _ in range(spawn_count):
-                    if len(self.biters) >= self.max_biters:
-                        break
-                    biter = nest.spawn_biter(evolution)
-                    self.biters.append(biter)
+                count = max(1, int(2 * self.siege_spawn_multiplier))
+                colony.spawn_timer = max(
+                    colony.spawn_timer,
+                    float(COLONY_LEVELS[colony.level]["spawn_cooldown"]),
+                )
+            else:
+                count = 1
+            if not colony.should_spawn(population):
+                continue
+            for _ in range(count):
+                if len(self.biters) >= self.max_biters:
+                    return
+                parasite = colony.spawn_parasite()
+                self.biters.append(parasite)
 
     def _update_ai_targets(self):
-        """Обновить цели для кусак."""
-        if self.siege_mode and self.siege_target:
-            # Все идут к ракетной шахте
-            tx = self.siege_target.tx * TILE_SIZE + TILE_SIZE * 2.5
-            ty = self.siege_target.ty * TILE_SIZE + TILE_SIZE * 2.5
-            for biter in self.biters:
-                if biter.target is None or not getattr(biter.target, 'alive', True):
-                    biter.set_target_pos(tx, ty)
-                    biter.target = self.siege_target
+        if self.siege_mode and self.siege_target and self.siege_target.alive:
+            target_x, target_y = self.siege_target.get_center_world()
+            for parasite in self.biters:
+                if parasite.target is None or not getattr(parasite.target, "alive", True):
+                    parasite.target = self.siege_target
+                    parasite.target_x, parasite.target_y = target_x, target_y
             return
 
-        # Обычный режим: идут к самому загрязнённому месту
         most_polluted = self.grid.get_most_polluted_chunk()
         if most_polluted is None:
             return
-
-        target_wx = most_polluted.world_x + TILE_SIZE * CHUNK_SIZE // 2
-        target_wy = most_polluted.world_y + TILE_SIZE * CHUNK_SIZE // 2
-
-        # Находим ближайшее здание в том чанке
         target_building = None
-        best_pollution = 0
+        best_pollution = -1.0
         for building in most_polluted.buildings:
-            if getattr(building, 'pollution_rate', 0) > best_pollution:
+            if getattr(building, "alive", False) and getattr(building, "pollution_rate", 0) > best_pollution:
                 best_pollution = building.pollution_rate
                 target_building = building
-
-        for biter in self.biters:
-            if biter.target is not None and getattr(biter.target, 'alive', False):
-                continue  # Уже имеет живую цель
-
-            if target_building:
-                biter.target = target_building
-                bx, by = target_building.get_center_world()
-                biter.target_x = bx
-                biter.target_y = by
+        target_x = most_polluted.world_x + TILE_SIZE * CHUNK_SIZE / 2
+        target_y = most_polluted.world_y + TILE_SIZE * CHUNK_SIZE / 2
+        for parasite in self.biters:
+            if parasite.target is not None and getattr(parasite.target, "alive", False):
+                continue
+            if target_building is not None:
+                parasite.target = target_building
+                parasite.target_x, parasite.target_y = target_building.get_center_world()
             else:
-                biter.set_target_pos(target_wx, target_wy)
+                parasite.set_target_pos(target_x, target_y)
+
+    def destroy_colony(self, colony: ParasiteColony) -> bool:
+        """Remove a core immediately and begin a very slow cell-wise recovery."""
+        if colony not in self.nests:
+            return False
+        colony.alive = False
+        self.grid.unregister_parasite_structure(colony)
+        cells = sorted(
+            colony.territory,
+            key=lambda cell: math.hypot(cell[0] - colony.tx, cell[1] - colony.ty),
+            reverse=True,
+        )
+        if cells:
+            self._reclaiming.append({
+                "pending": cells,
+                "cursor": 0,
+                "active": {},
+                "timer": 0.0,
+            })
+        self.nests.remove(colony)
+        # Orphaned parasites eventually stop defending a non-existent core;
+        # they remain attackable and are not silently deleted.
+        for parasite in self.biters:
+            if parasite.colony_id == colony.colony_id:
+                parasite.colony_id = None
+        return True
+
+    def _update_reclamation(self, dt: float):
+        if not self._reclaiming:
+            return
+        finished = []
+        for record in self._reclaiming:
+            record["timer"] = float(record.get("timer", 0.0)) + dt
+            pending = record.get("pending", [])
+            cursor = int(record.get("cursor", 0))
+            active = record.setdefault("active", {})
+            while (record["timer"] >= COLONY_BIOMASS_RECLAIM_INTERVAL and
+                   cursor < len(pending)):
+                record["timer"] -= COLONY_BIOMASS_RECLAIM_INTERVAL
+                tx, ty = pending[cursor]
+                cursor += 1
+                key = f"{tx},{ty}"
+                active[key] = self.grid.get_biomass_at(tx, ty)
+            record["cursor"] = cursor
+
+            for key, amount in list(active.items()):
+                try:
+                    tx_text, ty_text = key.split(",", 1)
+                    tx, ty = int(tx_text), int(ty_text)
+                except (AttributeError, ValueError):
+                    active.pop(key, None)
+                    continue
+                new_amount = max(0.0, float(amount) - dt / COLONY_BIOMASS_RECLAIM_FADE_SECONDS)
+                self.grid.set_biomass(tx, ty, new_amount)
+                if new_amount <= 0.001:
+                    active.pop(key, None)
+                else:
+                    active[key] = new_amount
+            if cursor >= len(pending) and not active:
+                finished.append(record)
+        for record in finished:
+            self._reclaiming.remove(record)
 
     def get_biters_in_range(self, x: float, y: float, radius: float) -> list:
-        """Кусаки в радиусе (для турелей)."""
-        r_sq = radius * radius
-        result = []
-        for biter in self.biters:
-            if not biter.alive:
-                continue
-            if distance_sq(x, y, biter.x, biter.y) <= r_sq:
-                result.append(biter)
-        return result
-
-    def render(self, surface, camera):
-        """Отрисовка кусак и гнёзд."""
-        # Гнёзда
-        for nest in self.nests:
-            nest.render(surface, camera)
-
-        # Кусаки (с лимитом рендера)
-        rendered = 0
-        for biter in self.biters:
-            if rendered >= self.max_biters_rendered:
-                break
-            if camera.is_visible(biter.x, biter.y, margin=30):
-                biter.render(surface, camera)
-                rendered += 1
+        radius_sq = radius * radius
+        return [parasite for parasite in self.biters
+                if parasite.alive and distance_sq(x, y, parasite.x, parasite.y) <= radius_sq]
 
     def get_all_enemies(self) -> list:
-        """Все живые враги (для турелей и коллизий)."""
-        enemies = [b for b in self.biters if b.alive]
-        enemies.extend(n for n in self.nests if n.alive)
+        enemies = [parasite for parasite in self.biters if parasite.alive]
+        enemies.extend(colony for colony in self.nests if colony.alive)
         return enemies
 
-    def to_dict(self) -> dict:
+    def render(self, surface, camera):
+        for colony in self.nests:
+            colony.render(surface, camera)
+        rendered = 0
+        for parasite in self.biters:
+            if rendered >= self.max_biters_rendered:
+                break
+            if parasite.alive and camera.is_visible(parasite.x, parasite.y, margin=35):
+                parasite.render(surface, camera)
+                rendered += 1
+
+    @staticmethod
+    def _serialize_reclaim(record: dict) -> dict:
         return {
-            'nests': [n.to_dict() for n in self.nests],
-            'biters': len(self.biters),  # Не сохраняем всех (пересозадутся)
-            'siege': self.siege_mode,
+            "pending": [[tx, ty] for tx, ty in record.get("pending", [])],
+            "cursor": int(record.get("cursor", 0)),
+            "active": {str(key): round(float(value), 4)
+                       for key, value in record.get("active", {}).items()},
+            "timer": round(float(record.get("timer", 0.0)), 4),
+        }
+
+    def to_dict(self) -> dict:
+        colonies = [colony.to_dict() for colony in self.nests]
+        return {
+            # Both keys make old saves and callers load transparently.
+            "colonies": colonies,
+            "nests": colonies,
+            "biters": len(self.biters),
+            "siege": self.siege_mode,
+            "reclaiming": [self._serialize_reclaim(record)
+                            for record in self._reclaiming],
         }
 
     def load_from_dict(self, data: dict):
+        self.grid.clear_parasite_structures()
         self.nests.clear()
-        for nd in data.get('nests', []):
-            nest = BiterNest(nd['tx'], nd['ty'])
-            nest.health = nd.get('health', 500)
-            nest.alive = nd.get('alive', True)
-            nest.pollution_absorbed = nd.get('absorbed', 0)
-            self.nests.append(nest)
-        self.siege_mode = data.get('siege', False)
+        self.biters.clear()
+        self._reclaiming.clear()
+        colonies = data.get("colonies", data.get("nests", [])) if isinstance(data, dict) else []
+        self.create_colonies_from_data(colonies)
+        self.siege_mode = bool(data.get("siege", False)) if isinstance(data, dict) else False
+        for raw in data.get("reclaiming", []) if isinstance(data, dict) else []:
+            if not isinstance(raw, dict):
+                continue
+            pending = [
+                (int(cell[0]), int(cell[1])) for cell in raw.get("pending", [])
+                if isinstance(cell, (list, tuple)) and len(cell) == 2
+            ]
+            active = {}
+            for key, amount in raw.get("active", {}).items():
+                if isinstance(key, str):
+                    active[key] = max(0.0, float(amount))
+            self._reclaiming.append({
+                "pending": pending,
+                "cursor": max(0, min(len(pending), int(raw.get("cursor", 0)))),
+                "active": active,
+                "timer": max(0.0, float(raw.get("timer", 0.0))),
+            })
 
 
-# Нужен импорт для _update_ai_targets
-from config import CHUNK_SIZE
+# Historical imports continue to work while all visible terminology uses the
+# distinct "мицелиды / колонии" design.
+Biter = Parasite
+BiterNest = ParasiteColony
+BiterManager = ParasiteManager

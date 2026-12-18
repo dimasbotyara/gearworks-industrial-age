@@ -1,7 +1,7 @@
 """
 world/pollution.py — Глобальная система загрязнения.
 Координирует диффузию между чанками, поглощение деревьями,
-взаимодействие с гнёздами кусак, эволюцию.
+взаимодействие с колониями мицелидов, эволюцию.
 """
 from config import (
     EVOLUTION_TIME_FACTOR, EVOLUTION_POLLUTION_FACTOR,
@@ -89,19 +89,20 @@ class PollutionSystem:
                     rate * self._update_interval
                 )
 
-    def on_biter_killed(self):
-        """Вызывается при убийстве кусаки — увеличивает эволюцию."""
+    def on_parasite_killed(self):
+        """A mycelid kill increases global defensive adaptation slightly."""
         self.evolution += EVOLUTION_KILL_FACTOR
         self.evolution = clamp(self.evolution, 0.0, 1.0)
 
+    def on_biter_killed(self):
+        """Compatibility alias for old combat callers."""
+        self.on_parasite_killed()
+
     def get_nests_to_spawn(self, nests: list) -> list:
-        """
-        Проверить, какие гнёзда должны спавнить кусак.
-        Возвращает список гнёзд, получивших достаточно загрязнения.
-        """
+        """Legacy helper retained for callers using pollution-gated nests."""
         active_nests = []
         for nest in nests:
-            # Проверяем загрязнение в чанке гнезда
+            # Проверяем загрязнение в клетке колонии
             tx, ty = nest.tx, nest.ty
             pollution = self.grid.get_pollution_at(tx, ty)
             if pollution >= NEST_POLLUTION_THRESHOLD:

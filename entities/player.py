@@ -66,6 +66,9 @@ class Player:
         # Экипировка
         self.weapon = None
         self.armor = None
+        # Temporary work tool shown while RMB mining. It never replaces the
+        # equipped firearm, so releasing RMB restores the previous weapon.
+        self.active_tool = None  # "axe" | "pickaxe" | None
         self.weapon_slot = 0
         self.ammo_type = ItemType.AMMO_NORMAL
 
@@ -437,6 +440,16 @@ class Player:
         self.health = self.max_health
         self.alive = True
 
+    def set_active_tool(self, tool: str | None):
+        """Show a contextual hand tool without changing the equipped weapon."""
+        self.active_tool = tool if tool in ("axe", "pickaxe") else None
+
+    def clear_active_tool(self):
+        self.active_tool = None
+
+    def get_held_item(self):
+        return self.active_tool or self.weapon
+
     def can_shoot(self) -> bool:
         if self.weapon is None:
             return False
@@ -551,7 +564,7 @@ class Player:
         # 3. Оружие — ПОД шляпой: рукоять уходит под поля, виден только
         # ствол, торчащий из-под шляпы. Раньше оружие рисовалось поверх
         # шляпы и «залезало» на неё.
-        if self.weapon:
+        if self.get_held_item():
             self._render_weapon_topdown(surface, isx, isy, r, camera)
 
         # 4. Тело + шляпа (поверх рукояти оружия)
@@ -829,85 +842,107 @@ class Player:
 
         return surf
 
-    def _get_weapon_sprite(self, r: int, camera):
-        """Базовый спрайт оружия (ствол смотрит в +X) + поворот из кэша."""
-        base_key = ('weapon_base', r, self.weapon)
+    def _get_weapon_sprite(self, r: int, camera, held_item=None):
+        """Return a rotated firearm or contextual work-tool sprite."""
+        held_item = held_item or self.get_held_item()
+        base_key = ('held_base', r, held_item)
         base = self._sprite_cache.get(base_key)
         if base is None:
-            base = self._build_weapon_base(r, camera)
+            base = self._build_weapon_base(r, camera, held_item)
             self._sprite_cache[base_key] = base
-        return self._rotated_cached(base, ('weapon', r, self.weapon), self.angle)
+        return self._rotated_cached(base, ('held', r, held_item), self.angle)
 
-    def _build_weapon_base(self, r: int, camera) -> pygame.Surface:
-        """Пистолет/автомат видом сверху: ствол смотрит вправо.
+    def _build_tool_base(self, r: int, tool: str) -> pygame.Surface:
+        """Draw an axe or pickaxe pointing toward +X on a stable canvas."""
+        length = max(8, round(r * 1.85))
+        pad = max(5, round(r * .55))
+        w = length * 2 + pad * 2
+        h = max(round(r * 2.4), 12) + pad * 2
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, cy = w // 2, h // 2
+        handle = (117, 75, 37)
+        handle_light = (170, 112, 58)
+        iron_dark = (54, 59, 65)
+        iron = (137, 147, 151)
+        # Wooden shaft stays under the hat at its base.
+        pygame.draw.line(surf, iron_dark, (cx - 1, cy + 1),
+                         (cx + length, cy + 1), max(2, round(r * .22)))
+        pygame.draw.line(surf, handle, (cx, cy), (cx + length, cy),
+                         max(2, round(r * .16)))
+        pygame.draw.line(surf, handle_light, (cx + 1, cy - 1),
+                         (cx + length - 2, cy - 1), 1)
+        head_x = cx + length
+        if tool == 'axe':
+            blade = [
+                (head_x - max(1, r // 5), cy - max(2, round(r * .66))),
+                (head_x + max(3, round(r * .48)), cy - max(1, round(r * .28))),
+                (head_x + max(2, round(r * .35)), cy + max(1, round(r * .24))),
+                (head_x - max(1, r // 5), cy + max(2, round(r * .45))),
+            ]
+            pygame.draw.polygon(surf, iron_dark, blade)
+            pygame.draw.polygon(surf, iron, blade, 1)
+            pygame.draw.line(surf, (205, 212, 214), blade[0], blade[1], 1)
+        else:
+            head_w = max(5, round(r * .8))
+            head_h = max(2, round(r * .22))
+            pygame.draw.line(surf, iron_dark,
+                             (head_x - head_h, cy - head_w),
+                             (head_x + head_h, cy + head_w),
+                             max(2, round(r * .20)))
+            pygame.draw.line(surf, iron,
+                             (head_x - head_h - 1, cy - head_w),
+                             (head_x + head_h - 1, cy + head_w), 1)
+        return surf
 
-        Центр поверхности совпадает с центром игрока. Поэтому после
-        поворота к курсору ствол не «плавает» вокруг шляпы, а рукоять
-        действительно остаётся под полями и в правой руке.
-        """
-        is_rifle = (self.weapon == ItemType.RIFLE)
+    def _build_weapon_base(self, r: int, camera, held_item=None) -> pygame.Surface:
+        """Build the currently held firearm or manual work tool."""
+        held_item = held_item or self.get_held_item()
+        if held_item in ('axe', 'pickaxe'):
+            return self._build_tool_base(r, held_item)
+
+        is_rifle = (held_item == ItemType.RIFLE)
         barrel_len = max(6, round(r * (2.1 if is_rifle else 1.55)))
         body_w = max(2, round(r * (0.30 if is_rifle else 0.38)))
         grip_len = max(3, round(r * (0.55 if is_rifle else 0.45)))
         pad = 3
-        # Полотно симметрично относительно центра тела: ствол уходит
-        # только в +X, но центр вращения находится в середине полотна.
         w = barrel_len * 2 + pad * 2
         h = body_w + grip_len + pad * 2
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
         cx, cy = w // 2, h // 2
-
         slide = (52, 54, 60)
         slide_hi = (110, 114, 122)
         grip = (96, 64, 34)
         grip_dark = (66, 42, 20)
-
-        # Рукоять (вниз от затвора, под шляпой)
         grip_w = max(2, body_w // 2)
         grip_x0 = cx - grip_w // 2
         pygame.draw.rect(surf, grip_dark,
                          (grip_x0 - 1, cy, grip_w + 2, grip_len + 1))
-        pygame.draw.rect(surf, grip,
-                         (grip_x0, cy, grip_w, grip_len))
-
-        # Ствол/затвор: тёмная подложка + светлая верхняя грань
+        pygame.draw.rect(surf, grip, (grip_x0, cy, grip_w, grip_len))
         pygame.draw.rect(surf, slide,
                          (cx, cy - body_w // 2 - 1, barrel_len, body_w + 2))
         pygame.draw.rect(surf, slide_hi,
                          (cx, cy - body_w // 2, barrel_len, max(1, body_w // 2)))
-        # Мушка на конце ствола
         pygame.draw.rect(surf, slide,
-                         (cx + barrel_len - 2, cy - body_w // 2 - 1,
-                          2, body_w + 2))
-
+                         (cx + barrel_len - 2, cy - body_w // 2 - 1, 2, body_w + 2))
         if is_rifle:
-            # Магазин под стволом + приклад у центра
-            mag_x = cx + round(barrel_len * 0.45)
+            mag_x = cx + round(barrel_len * .45)
             pygame.draw.rect(surf, grip_dark,
                              (mag_x, cy + body_w // 2, 3, grip_len // 2 + 2))
             pygame.draw.rect(surf, grip,
-                             (cx - 4, cy - body_w // 2 - 1,
-                              4, body_w + 2))
-
+                             (cx - 4, cy - body_w // 2 - 1, 4, body_w + 2))
         return surf
 
     def _render_weapon_topdown(self, surface, isx, isy, r, camera):
-        """Оружие под шляпой: спрайт со смещением в правую руку и откатом.
-
-        Порядок отрисовки в render(): оружие рисуется ДО шляпы, поэтому
-        рукоять и основание ствола скрыты под полями, а дуло торчит
-        наружу. Смещение вбок (правая рука) убирает пересечение
-        с центром шляпы.
-        """
-        if not self.weapon:
+        """Render the active tool over a firearm only while mining."""
+        held_item = self.get_held_item()
+        if not held_item:
             return
-        sprite = self._get_weapon_sprite(r, camera)
-        # Правая рука: перпендикуляр вправо от направления взгляда
+        sprite = self._get_weapon_sprite(r, camera, held_item)
         perp_x = -math.sin(self.angle)
         perp_y = math.cos(self.angle)
-        side = r * 0.38
-        # Откат: оружие уходит назад вдоль взгляда при выстреле
-        kick = self._recoil * r * 0.35
+        side = r * .38
+        is_tool = held_item in ('axe', 'pickaxe')
+        kick = 0.0 if is_tool else self._recoil * r * .35
         fwd_x = math.cos(self.angle)
         fwd_y = math.sin(self.angle)
         ox = round(isx + perp_x * side - fwd_x * kick)
@@ -915,26 +950,22 @@ class Player:
         rect = sprite.get_rect(center=(ox, oy))
         surface.blit(sprite, rect)
 
-        # Дульная вспышка: звезда + свечение у дула, пока _muzzle_timer > 0
-        if self._muzzle_timer > 0:
+        if not is_tool and self._muzzle_timer > 0:
             from renderer.primitives import draw_glow
             muzzle_dist = r * 1.7
             mx = round(isx + perp_x * side + fwd_x * (muzzle_dist - kick))
             my = round(isy + perp_y * side + fwd_y * (muzzle_dist - kick))
-            flash_r = max(4, round(r * 0.85))
-            draw_glow(surface, (mx, my), flash_r * 2,
-                      Colors.MUZZLE_FLASH, 0.85)
-            # Лучи звезды (поворот зависит от номера выстрела)
-            rot = self._muzzle_seed * 0.7
+            flash_r = max(4, round(r * .85))
+            draw_glow(surface, (mx, my), flash_r * 2, Colors.MUZZLE_FLASH, .85)
+            rot = self._muzzle_seed * .7
             for i in range(4):
-                a = self.angle + rot + i * (math.pi / 2)
-                ex = round(mx + math.cos(a) * flash_r)
-                ey = round(my + math.sin(a) * flash_r)
-                pygame.draw.line(surface, (255, 230, 130),
-                                 (mx, my), (ex, ey),
-                                 max(1, round(r * 0.12)))
+                angle = self.angle + rot + i * (math.pi / 2)
+                ex = round(mx + math.cos(angle) * flash_r)
+                ey = round(my + math.sin(angle) * flash_r)
+                pygame.draw.line(surface, (255, 230, 130), (mx, my), (ex, ey),
+                                 max(1, round(r * .12)))
             pygame.draw.circle(surface, (255, 250, 220), (mx, my),
-                               max(2, round(r * 0.28)))
+                               max(2, round(r * .28)))
 
 
     def to_dict(self) -> dict:

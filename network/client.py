@@ -11,6 +11,7 @@ import websockets
 from network.protocol import (
     MessageType, encode, decode,
     make_player_update, make_build, make_demolish,
+    make_demolish_start, make_demolish_heartbeat, make_demolish_stop,
     make_shoot, make_chat
 )
 
@@ -126,14 +127,11 @@ class GameClient:
 
     def connect(self, host: str, port: int = 7777):
         """Подключиться к серверу."""
-        # Остановить предыдущее подключение
+        # Gracefully close any old socket before replacing the client thread.
+        # Stopping its event loop under run_until_complete() can strand a
+        # held-RMB worker until the server heartbeat expires.
         self.should_reconnect = False
-        old_loop = self._loop
-        if old_loop:
-            try:
-                old_loop.call_soon_threadsafe(old_loop.stop)
-            except Exception:
-                pass
+        self._schedule_socket_close(self._loop)
         old_thread = self._thread
         if old_thread and old_thread.is_alive() and old_thread is not threading.current_thread():
             old_thread.join(timeout=2)
@@ -161,17 +159,36 @@ class GameClient:
     def disconnect(self):
         self.should_reconnect = False
         self.reconnecting = False
-        self.connected = False
         self.status = "disconnected"
-        loop = self._loop
-        if loop:
-            try:
-                loop.call_soon_threadsafe(loop.stop)
-            except Exception:
-                pass
+        # Close the websocket in its own event loop. Besides avoiding pending
+        # asyncio tasks, this lets the host remove the active demolition
+        # worker immediately rather than waiting for a stale heartbeat.
+        self._schedule_socket_close(self._loop)
         thread = self._thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=3)
+        self.connected = False
+
+    def _schedule_socket_close(self, loop):
+        """Ask a client-loop-owned websocket to close without stopping its loop."""
+        if loop is None or not loop.is_running():
+            return
+
+        async def close_socket():
+            websocket = self._ws
+            if websocket is not None:
+                try:
+                    await websocket.close()
+                except Exception:
+                    logger.debug("Could not close multiplayer socket cleanly.",
+                                 exc_info=True)
+
+        try:
+            asyncio.run_coroutine_threadsafe(close_socket(), loop)
+        except Exception:
+            # The loop may have just ended; its normal finally block clears
+            # the connection state in that case.
+            pass
 
     def _run_client(self):
         self._loop = asyncio.new_event_loop()
@@ -383,7 +400,18 @@ class GameClient:
             self._apply_remote_build(data)
 
         elif msg_type == MessageType.DEMOLISH:
+            # Legacy host packets from older clients remove immediately.
             self._apply_remote_demolish(data)
+
+        elif msg_type == MessageType.DEMOLISH_SYNC:
+            apply_sync = getattr(self.game, 'apply_demolition_sync', None)
+            if callable(apply_sync):
+                apply_sync(data.get('sessions', []))
+
+        elif msg_type == MessageType.DEMOLISH_COMPLETE:
+            apply_complete = getattr(self.game, 'apply_remote_demolition_complete', None)
+            if callable(apply_complete):
+                apply_complete(data)
 
         elif msg_type == MessageType.SHOOT:
             self._apply_remote_shoot(data)
@@ -433,9 +461,24 @@ class GameClient:
             self._send_queue.append(msg)
 
     def send_demolish(self, tx, ty):
+        """Legacy instant-demolish API retained for pre-coop callers."""
         if self.player_id:
             msg = make_demolish(self.player_id, tx, ty)
             self._send_queue.append(msg)
+
+    def send_demolish_start(self, key, kind, tx, ty):
+        if self.player_id:
+            self._send_queue.append(make_demolish_start(
+                self.player_id, key, kind, tx, ty
+            ))
+
+    def send_demolish_heartbeat(self, key):
+        if self.player_id:
+            self._send_queue.append(make_demolish_heartbeat(self.player_id, key))
+
+    def send_demolish_stop(self, key):
+        if self.player_id:
+            self._send_queue.append(make_demolish_stop(self.player_id, key))
 
     def send_shoot(self, x, y, angle, weapon):
         if self.player_id:
@@ -541,7 +584,11 @@ class GameClient:
                 for b in game.grid.all_buildings:
                     if isinstance(b, (SmallPowerPole, BigPowerPole, Substation)):
                         game.power_grid.poles.append(b)
-                game.power_grid.rebuild()
+                rebuild = getattr(game.power_grid, 'rebuild_networks', None)
+                if not callable(rebuild):
+                    rebuild = getattr(game.power_grid, 'rebuild', None)
+                if callable(rebuild):
+                    rebuild()
 
             game.rocket_silo = None
             for b in game.grid.all_buildings:
@@ -555,11 +602,28 @@ class GameClient:
         if 'research' in data and game.research:
             game.research.load_from_dict(data['research'])
 
+        # Terrain generation is deterministic from the seed. Synchronize the
+        # sparse biomass state separately so a joining client sees both live
+        # territory and cells already fading after a colony was destroyed.
+        if 'grid' in data and game.grid:
+            sync_biomass = getattr(game.grid, 'sync_biomass_from_grid_data', None)
+            if callable(sync_biomass):
+                sync_biomass(data['grid'])
+
+        if 'biters' in data and game.biters:
+            game.biters.load_from_dict(data['biters'])
+
     def _apply_biter_sync(self, data):
-        """Синхронизация кусак."""
+        """Synchronize colony development, biomass and global evolution."""
         if self.game.pollution:
             self.game.pollution.evolution = data.get('evolution',
                                                       self.game.pollution.evolution)
+        if self.game.biters and 'colonies' in data:
+            self.game.biters.sync_colonies_from_data(data.get('colonies', []))
+        if self.game.grid and 'biomass' in data:
+            replace_biomass = getattr(self.game.grid, 'replace_biomass_snapshot', None)
+            if callable(replace_biomass):
+                replace_biomass(data.get('biomass', []))
 
     def render_remote_players(self, surface, camera):
         """Отрисовка удалённых игроков."""

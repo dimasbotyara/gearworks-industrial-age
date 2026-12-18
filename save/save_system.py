@@ -23,7 +23,7 @@ class SaveSystem:
         """Сохранить всё состояние мира."""
         try:
             data = {
-                'version': 2,
+                'version': 3,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
                 'player': game.player.to_dict(),
@@ -77,7 +77,7 @@ class SaveSystem:
             from systems.power_grid import PowerGrid
             from systems.fluid_system import FluidSystem
             from systems.combat import CombatSystem
-            from systems.biters import BiterManager
+            from systems.biters import ParasiteManager
             from systems.research import ResearchSystem
             from systems.crafting import CraftingSystem
             from entities.player import Player
@@ -120,7 +120,7 @@ class SaveSystem:
 
             game.fluid_system = FluidSystem(game.grid)
             game.combat = CombatSystem()
-            game.biters = BiterManager(game.grid, game.pollution)
+            game.biters = ParasiteManager(game.grid, game.pollution)
             game.biters.load_from_dict(data.get('biters', {}))
             game.research = ResearchSystem()
             game.research.load_from_dict(data.get('research', {}))

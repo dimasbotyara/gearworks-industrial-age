@@ -57,7 +57,7 @@ class Tile:
         'tx', 'ty', 'tile_type', 'resource_amount', 'resource_max',
         'building', 'pollution', 'color', 'is_water', 'variation',
         'water_timer', '_base_color', '_polluted', 'water_depth',
-        'biome', 'biome_blend',
+        'biome', 'biome_blend', 'biomass',
     )
 
     def __init__(self, tx: int, ty: int, tile_type: int = TileType.GROUND,
@@ -76,6 +76,10 @@ class Tile:
         # 0 — обычная земля, 1 — центр зелёного биома.
         self.biome = BiomeType.NORMAL
         self.biome_blend = 0.0
+        # 0..1 living parasite biomass.  It is intentionally separate from
+        # the base tile type so depleted ore, natural biomes and recovered
+        # land always restore their original palette correctly.
+        self.biomass = 0.0
 
         self.is_water = (tile_type == TileType.WATER)
         self.variation = 0
@@ -103,6 +107,30 @@ class Tile:
             b = int(mid[2] * (1 - t) + deep[2] * t)
 
         return (r, g, b)
+
+    def _apply_biomass_tint(self, color):
+        """Blend living pink biomass over land without changing its type."""
+        strength = max(0.0, min(1.0, getattr(self, 'biomass', 0.0)))
+        if strength <= 0.0 or self.tile_type == TileType.WATER:
+            return color
+        # Keep some original detail visible at full coverage; this reads as
+        # fibrous ground rather than a flat UI overlay.
+        target = Colors.BIOMASS_GROUND
+        blend = 0.28 + strength * 0.54
+        return tuple(_clamp_channel(
+            color[index] * (1.0 - blend) + target[index] * blend
+        ) for index in range(3))
+
+    def set_biomass(self, amount: float) -> bool:
+        """Set biomass strength and refresh the cached terrain colour."""
+        if self.tile_type == TileType.WATER:
+            amount = 0.0
+        value = max(0.0, min(1.0, float(amount)))
+        if abs(value - self.biomass) < 0.001:
+            return False
+        self.biomass = value
+        self.color = self._pick_color()
+        return True
 
     def _pick_color(self):
         base = self._base_color
@@ -143,17 +171,17 @@ class Tile:
             # Переход биома остаётся плавным, но только по оттенку.
             blend = max(0.0, min(1.0, self.biome_blend))
             if blend <= 0.0:
-                return normal
+                return self._apply_biomass_tint(normal)
             green = (
                 max(0, min(255, normal[0] - 8)),
                 max(0, min(255, normal[1] + 30)),
                 max(0, min(255, normal[2] + 8)),
             )
-            return tuple(
+            return self._apply_biomass_tint(tuple(
                 _clamp_channel(normal[index] * (1.0 - blend)
                               + green[index] * blend)
                 for index in range(3)
-            )
+            ))
 
         if self.tile_type == TileType.WATER:
             return self._get_water_color()
@@ -163,11 +191,11 @@ class Tile:
         broad = _smooth_noise(self.tx, self.ty, 12, self.tile_type * 31)
         fine = _smooth_noise(self.tx, self.ty, 4, self.tile_type * 47)
         offset = (broad - 0.5) * 22 + (fine - 0.5) * 10
-        return (
+        return self._apply_biomass_tint((
             _clamp_channel(base[0] + offset),
             _clamp_channel(base[1] + offset * 0.92),
             _clamp_channel(base[2] + offset * 0.82),
-        )
+        ))
 
     def deplete(self, amount: float = 1.0) -> float:
         if self.resource_amount <= 0:
@@ -235,6 +263,7 @@ class Tile:
             'water_depth': round(self.water_depth, 2),
             'biome': self.biome,
             'biome_blend': round(self.biome_blend, 3),
+            'biomass': round(self.biomass, 3),
         }
 
     @classmethod
@@ -249,6 +278,7 @@ class Tile:
         t.water_depth = data.get('water_depth', 0.0)
         t.biome = data.get('biome', BiomeType.NORMAL)
         t.biome_blend = data.get('biome_blend', 0.0)
+        t.biomass = max(0.0, min(1.0, data.get('biomass', 0.0)))
         if t.tile_type == TileType.WATER:
             t.color = t._get_water_color()
         else:

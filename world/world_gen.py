@@ -1,6 +1,6 @@
 """
 world/world_gen.py — Процедурная генерация мира.
-Жилы ресурсов через шум Перлина, вода с глубиной, леса, гнёзда.
+Жилы ресурсов через шум Перлина, вода с глубиной, леса, колонии мицелидов.
 """
 import logging
 import math
@@ -140,8 +140,8 @@ class WorldGenerator:
         progress(0.65, "Planting forests", "Посадка лесов...")
         trees_data = self._generate_forests(grid)
 
-        progress(0.8, "Placing enemy nests", "Размещение гнёзд кусак...")
-        nests_data = self._generate_biter_nests(grid)
+        progress(0.8, "Seeding parasite colonies", "Засев колоний мицелидов...")
+        colonies_data = self._generate_parasite_colonies(grid)
 
         progress(0.9, "Adding starting resources", "Генерация стартовых месторождений...")
         self._generate_start_resources(grid)
@@ -150,11 +150,11 @@ class WorldGenerator:
         log_success(
             logger,
             "World ready in %.2f seconds: spawn=(%d, %d), "
-            "green biome center=(%d, %d) radius=%d, %d trees, %d enemy nests.",
+            "green biome center=(%d, %d) radius=%d, %d trees, %d parasite colonies.",
             time.perf_counter() - started_at,
             self.spawn_x, self.spawn_y,
             self.green_biome_center[0], self.green_biome_center[1],
-            self.green_biome_radius, len(trees_data), len(nests_data),
+            self.green_biome_radius, len(trees_data), len(colonies_data),
         )
 
         return {
@@ -166,7 +166,10 @@ class WorldGenerator:
                 'ty': self.green_biome_center[1],
                 'radius': self.green_biome_radius,
             },
-            'nests': nests_data,
+            # ``nests`` remains for save/mod compatibility; new game code
+            # uses the more descriptive colonies key.
+            'colonies': colonies_data,
+            'nests': colonies_data,
             'trees': trees_data,
         }
 
@@ -576,9 +579,11 @@ class WorldGenerator:
 
         return trees_data
 
-    def _generate_biter_nests(self, grid: Grid) -> list:
-        num_nests = WORLD_GEN['biter_nests']
-        min_dist = WORLD_GEN['biter_nest_min_distance']
+    def _generate_parasite_colonies(self, grid: Grid) -> list:
+        num_nests = WORLD_GEN.get('parasite_colonies', WORLD_GEN['biter_nests'])
+        min_dist = WORLD_GEN.get(
+            'parasite_colony_min_distance', WORLD_GEN['biter_nest_min_distance']
+        )
         nests_data = []
         attempts = 0
 
@@ -624,6 +629,10 @@ class WorldGenerator:
             nests_data.append({'tx': tx, 'ty': ty})
 
         return nests_data
+
+    # Compatibility hook for callers from pre-colony saves/tools.
+    def _generate_biter_nests(self, grid: Grid) -> list:
+        return self._generate_parasite_colonies(grid)
 
     def get_spawn_point(self) -> tuple:
         return (

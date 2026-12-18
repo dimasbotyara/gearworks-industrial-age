@@ -29,6 +29,15 @@ class Grid:
         # Быстрый доступ: (tx, ty) -> Building
         self.buildings_map: dict = {}
 
+        # Physical organic colony cores use a separate index: they block
+        # players and construction without pretending to be player buildings.
+        self.parasite_structures_map: dict = {}
+        self.parasite_structures: list = []
+
+        # Sparse index for the minimap and slow biomass recovery. Never scan
+        # the million-tile world just to find the few infected cells.
+        self.biomass_tiles: set[tuple[int, int]] = set()
+
         # Все здания в мире (список)
         self.all_buildings: list = []
 
@@ -39,12 +48,12 @@ class Grid:
         self.active_chunks: list = []
 
         # Render distance (в чанках от игрока)
-        self.render_distance = settings.get('render_distance', 3)
+        self.render_distance = self.settings.get('render_distance', 3)
 
         # Параметры отображения
-        self.show_grid = settings.get('show_grid', True)
-        self.show_pollution = settings.get('show_pollution', True)
-        self.low_quality = settings.get('low_quality_mode', False)
+        self.show_grid = self.settings.get('show_grid', True)
+        self.show_pollution = self.settings.get('show_pollution', True)
+        self.low_quality = self.settings.get('low_quality_mode', False)
 
         # Соседние чанки для диффузии загрязнения
         self._neighbor_cache: dict = {}
@@ -93,18 +102,24 @@ class Grid:
         return 0 <= tx < WORLD_SIZE_TILES and 0 <= ty < WORLD_SIZE_TILES
 
     def is_passable(self, tx: int, ty: int) -> bool:
-        """Проходима ли клетка для игрока."""
+        """Проходима ли клетка для игрока (здания и ядра колоний solid)."""
         tile = self.get_tile(tx, ty)
         if tile is None:
             return False
-        return tile.is_passable()
+        return (tile.is_passable() and
+                (tx, ty) not in self.parasite_structures_map)
 
     def is_passable_for_biter(self, tx: int, ty: int) -> bool:
-        """Проходима ли клетка для кусак."""
+        """Проходима ли клетка для мицелидов.
+
+        Player buildings are obstacles for pathing and can therefore be
+        attacked instead of silently walked through. Colony cores are left
+        passable to their own spawnlings so they cannot deadlock in a pod.
+        """
         tile = self.get_tile(tx, ty)
         if tile is None:
             return False
-        return tile.is_passable_for_biter()
+        return tile.is_passable_for_biter() and tile.building is None
 
     def set_tile_type(self, tx: int, ty: int, tile_type: int,
                       resource_amount: int = 0):
@@ -116,6 +131,137 @@ class Grid:
         lx = tx - cx * CHUNK_SIZE
         ly = ty - cy * CHUNK_SIZE
         chunk.set_tile_type(lx, ly, tile_type, resource_amount)
+
+    # =========================================================
+    # БИОМАССА И ОРГАНИЧЕСКИЕ СТРУКТУРЫ
+    # =========================================================
+    def set_biomass(self, tx: int, ty: int, amount: float) -> bool:
+        """Set living biomass and invalidate only its owning chunk."""
+        tile = self.get_tile(tx, ty)
+        if tile is None:
+            return False
+        changed = tile.set_biomass(amount)
+        if not changed:
+            return False
+        key = (tx, ty)
+        if tile.biomass > 0.001:
+            self.biomass_tiles.add(key)
+        else:
+            self.biomass_tiles.discard(key)
+        self.get_chunk_at_tile(tx, ty).mark_dirty()
+        return True
+
+    def get_biomass_at(self, tx: int, ty: int) -> float:
+        tile = self.get_tile(tx, ty)
+        return getattr(tile, 'biomass', 0.0) if tile else 0.0
+
+    def iter_biomass_tiles(self):
+        for tx, ty in tuple(self.biomass_tiles):
+            tile = self.get_tile(tx, ty)
+            if tile is not None and getattr(tile, 'biomass', 0.0) > 0.001:
+                yield tx, ty, tile.biomass
+            else:
+                self.biomass_tiles.discard((tx, ty))
+
+    def replace_biomass_snapshot(self, cells) -> int:
+        """Apply an authoritative sparse biomass snapshot.
+
+        Biomass is transient terrain state rather than a colony-radius
+        approximation.  Replacing the sparse index (instead of merely adding
+        cells) removes land that is already reclaiming on the host as well.
+        This keeps joining and long-running multiplayer clients visually and
+        mechanically in step with the authoritative world.
+        """
+        incoming = {}
+        for cell in cells or ():
+            if not isinstance(cell, (list, tuple)) or len(cell) < 3:
+                continue
+            try:
+                tx, ty = int(cell[0]), int(cell[1])
+                amount = max(0.0, min(1.0, float(cell[2])))
+            except (TypeError, ValueError):
+                continue
+            if self.is_valid_tile(tx, ty) and amount > 0.001:
+                incoming[(tx, ty)] = amount
+
+        for tx, ty in tuple(self.biomass_tiles):
+            if (tx, ty) not in incoming:
+                self.set_biomass(tx, ty, 0.0)
+        for (tx, ty), amount in incoming.items():
+            self.set_biomass(tx, ty, amount)
+        return len(incoming)
+
+    def sync_biomass_from_grid_data(self, data: dict) -> bool:
+        """Extract biomass from a serialized grid without replacing terrain.
+
+        A multiplayer world is generated from the host seed, so replacing its
+        whole grid during connection would discard local runtime structures.
+        This helper pulls out only the host-owned biomass cells.  Older world
+        snapshots without a biomass field are deliberately ignored.
+        """
+        if not isinstance(data, dict):
+            return False
+        # New snapshots provide an explicit sparse list even when the host has
+        # no biomass at all. That makes an empty list authoritative rather
+        # than indistinguishable from an old pre-biomass save.
+        if 'biomass' in data:
+            self.replace_biomass_snapshot(data.get('biomass', []))
+            return True
+
+        # Older saves encoded the state only inside changed tile records.
+        cells = []
+        found_biomass_field = False
+        chunks = data.get('chunks', {})
+        if not isinstance(chunks, dict):
+            return False
+        for chunk_data in chunks.values():
+            if not isinstance(chunk_data, dict):
+                continue
+            for tile_data in chunk_data.get('tiles', []):
+                if not isinstance(tile_data, dict) or 'biomass' not in tile_data:
+                    continue
+                found_biomass_field = True
+                cells.append((
+                    tile_data.get('tx'), tile_data.get('ty'),
+                    tile_data.get('biomass', 0.0),
+                ))
+        if not found_biomass_field:
+            return False
+        self.replace_biomass_snapshot(cells)
+        return True
+
+    def register_parasite_structure(self, structure) -> set:
+        """Register physical colony-core tiles as collidable world solids."""
+        self.unregister_parasite_structure(structure)
+        registered = set()
+        for tx, ty in structure.get_structure_tiles():
+            tile = self.get_tile(tx, ty)
+            if tile is None or tile.is_water or tile.building is not None:
+                continue
+            owner = self.parasite_structures_map.get((tx, ty))
+            if owner is not None and owner is not structure:
+                continue
+            self.parasite_structures_map[(tx, ty)] = structure
+            registered.add((tx, ty))
+        structure._registered_tiles = registered
+        if structure not in self.parasite_structures:
+            self.parasite_structures.append(structure)
+        return registered
+
+    def unregister_parasite_structure(self, structure) -> None:
+        for key in tuple(getattr(structure, '_registered_tiles', set())):
+            if self.parasite_structures_map.get(key) is structure:
+                self.parasite_structures_map.pop(key, None)
+        structure._registered_tiles = set()
+        if structure in self.parasite_structures:
+            self.parasite_structures.remove(structure)
+
+    def clear_parasite_structures(self) -> None:
+        self.parasite_structures_map.clear()
+        self.parasite_structures.clear()
+
+    def get_parasite_structure_at(self, tx: int, ty: int):
+        return self.parasite_structures_map.get((tx, ty))
 
     # =========================================================
     # ЗДАНИЯ
@@ -147,6 +293,8 @@ class Grid:
                         return False, "Нельзя строить на воде"
                 if (ttx, tty) in self.buildings_map:
                     return False, "Место занято другим зданием"
+                if (ttx, tty) in self.parasite_structures_map:
+                    return False, "Место занято органическим ядром колонии"
 
         # Специальные условия
         from config import ItemType
@@ -251,7 +399,7 @@ class Grid:
         return tile.pollution if tile else 0.0
 
     def get_most_polluted_chunk(self) -> tuple:
-        """Найти чанк с наибольшим загрязнением (для ИИ кусак)."""
+        """Найти чанк с наибольшим загрязнением (для ИИ мицелидов)."""
         best_chunk = None
         best_val = 0.0
         for key, chunk in self.chunks.items():
@@ -374,11 +522,33 @@ class Grid:
             chunk_dict = chunk.to_dict()
             if chunk_dict.get('tiles'):
                 chunks_data[f"{key[0]},{key[1]}"] = chunk_dict
-        return {'chunks': chunks_data}
+        return {
+            'chunks': chunks_data,
+            # Explicit sparse state lets a multiplayer join distinguish an
+            # empty host territory from an older save with no biomass field.
+            'biomass': [
+                [tx, ty, round(strength, 3)]
+                for tx, ty, strength in self.iter_biomass_tiles()
+            ],
+        }
 
     def load_from_dict(self, data: dict):
         """Загрузить состояние сетки из словаря."""
+        self.chunks.clear()
+        self.buildings_map.clear()
+        self.all_buildings.clear()
+        self.clear_parasite_structures()
+        self.biomass_tiles.clear()
         for key_str, chunk_data in data.get('chunks', {}).items():
             cx, cy = map(int, key_str.split(','))
             chunk = Chunk.from_dict(chunk_data)
             self.chunks[(cx, cy)] = chunk
+            for row in chunk.tiles:
+                for tile in row:
+                    if getattr(tile, 'biomass', 0.0) > 0.001:
+                        self.biomass_tiles.add((tile.tx, tile.ty))
+        # Version-3 grid saves include an explicit sparse list; it is exact
+        # even when all biomass has just reclaimed. Older saves retain the
+        # tile-record fallback populated above.
+        if isinstance(data, dict) and 'biomass' in data:
+            self.replace_biomass_snapshot(data.get('biomass', []))

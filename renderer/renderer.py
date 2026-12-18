@@ -19,7 +19,7 @@ class WorldRenderer:
     4. Здания (верхний слой: стены, турели, фабрики)
     5. Провода ЛЭП
     6. Транспорт
-    7. Кусаки
+    7. Мицелиды и колонии
     8. Игроки (локальный + удалённые)
     9. Снаряды и эффекты
     10. Частицы
@@ -75,7 +75,7 @@ class WorldRenderer:
         if self.game.vehicles:
             self.game.vehicles.render(surface, camera)
 
-        # 7. Кусаки
+        # 7. Мицелиды и колонии
         if self.game.biters:
             drawn = self.entity_renderer.render_biters(surface, camera)
             self.stats['entities_drawn'] += drawn

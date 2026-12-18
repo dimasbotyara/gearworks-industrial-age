@@ -10,12 +10,13 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 
 ## ✨ What's in the game?
 
-- ⛏️ A generated world with resources, water, forests and enemy nests.
+- ⛏️ A generated world with resources, water, forests and mycelid colonies.
 - 🏗️ Buildings, conveyors, inserters, furnaces and assemblers for production.
 - ⚡ Power networks and fluid systems, including boilers, pipes and oil buildings.
 - 🧪 Research, science packs and rocket-related recipes.
-- 🛡️ Enemies, pollution, weapons, defences and vehicles.
+- 🧬 Mycelids: physical organic cores, settlement levels, distinct defenders, and pink biomass that claims terrain cells.
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
+- 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
 
 > 🚧 **Work in progress:** mechanics and balance are still being developed; a
 > complete playthrough has not yet been verified. Multiplayer has a basic lobby
@@ -88,7 +89,7 @@ required. Set `NO_COLOR=1` to disable colors, `FORCE_COLOR=1` to force them, or
 | **I** | Open / close inventory |
 | **E** | Interact with a building or nearby vehicle; otherwise open inventory |
 | **Left click** | Place the selected building; select an inventory item or craft a recipe |
-| **Hold right click** | Mine / demolish; in inventory, right-click equipment to equip it |
+| **Hold right click** | Mine / dismantle: axe for trees, stumps and parasite colony cores, pickaxe for ore and buildings; multiplayer workers combine speed |
 | **R** / **Q** | Rotate the selected building / pick a building under the cursor |
 | **Mouse wheel** | Zoom in the world; scroll the recipe list in inventory |
 | **Space** | Shoot |

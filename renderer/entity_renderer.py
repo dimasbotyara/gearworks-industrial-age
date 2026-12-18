@@ -1,6 +1,6 @@
 """
-renderer/entity_renderer.py — Отрисовка сущностей: игроки, кусаки.
-Оптимизация: culling, лимит рендера, LOD для кусак.
+renderer/entity_renderer.py — Отрисовка сущностей: игроки, мицелиды.
+Оптимизация: culling, лимит рендера, LOD для мицелидов.
 """
 import pygame
 from config import Colors, TILE_SIZE
@@ -28,10 +28,10 @@ class EntityRenderer:
 
     def render_biters(self, surface: pygame.Surface, camera) -> int:
         """
-        Отрисовка кусак с оптимизациями:
+        Отрисовка мицелидов с оптимизациями:
         - Culling: не рисуем за экраном
         - Лимит: не больше max_biters_rendered
-        - LOD: далёкие кусаки рисуются упрощённо
+        - LOD: далёкие мицелиды рисуются упрощённо
         - Сортировка: ближайшие к камере рисуются в приоритете
         """
         if not self.game.biters:
@@ -40,14 +40,14 @@ class EntityRenderer:
         biters = self.game.biters.biters
         nests = self.game.biters.nests
 
-        # Рисуем гнёзда
+        # Рисуем органические колонии
         for nest in nests:
             if not nest.alive:
                 continue
             if camera.is_visible(nest.x, nest.y, margin=50):
                 nest.render(surface, camera)
 
-        # Сортируем кусак по расстоянию до центра камеры (ближние — приоритет)
+        # Сортируем мицелидов по расстоянию до центра камеры (ближние — приоритет)
         cam_x, cam_y = camera.x, camera.y
         visible_biters = []
 

@@ -84,7 +84,14 @@ class HUD:
                       x, y + 20, self.font_small, Colors.STEEL_LIGHT)
 
     def _render_weapon_info(self, surface, x, y, player):
-        """Информация об оружии и патронах."""
+        """Show the item actually held in hands, including manual tools."""
+        active_tool = getattr(player, 'active_tool', None)
+        if active_tool:
+            tool_name = 'Топор' if active_tool == 'axe' else 'Кирка'
+            icon = '🪓' if active_tool == 'axe' else '⛏'
+            draw_text(surface, f"{icon} {tool_name}", x, y,
+                      self.font_small, Colors.ORANGE_GLOW)
+            return
         if player.weapon:
             weapon_name = get_item_name(player.weapon)
             ammo_count = player.inventory.count_item(ItemType.AMMO_NORMAL)
@@ -184,10 +191,10 @@ class HUD:
             draw_text(surface, f"Энергия: {total_prod:.0f}/{total_cons:.0f} kW",
                       x, y + line_h * 2, self.font_small, energy_color)
 
-        # Кусаки
-        num_biters = len(self.game.biters.biters)
-        num_nests = len(self.game.biters.nests)
-        draw_text(surface, f"Кусаки: {num_biters} | Гнёзда: {num_nests}",
+        # Мицелиды и физические колонии
+        num_biters = len(self.game.biters.parasites)
+        num_nests = len(self.game.biters.colonies)
+        draw_text(surface, f"Мицелиды: {num_biters} | Колонии: {num_nests}",
                   x, y + line_h * 3, self.font_small, Colors.UI_TEXT_DIM)
 
         # Время игры

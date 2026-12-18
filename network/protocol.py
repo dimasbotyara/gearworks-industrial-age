@@ -22,13 +22,18 @@ class MessageType:
 
     # Действия
     BUILD = 20              # Постройка здания
-    DEMOLISH = 21           # Снос
+    DEMOLISH = 21           # Legacy immediate-demolition message
     SHOOT = 22              # Выстрел
+    DEMOLISH_START = 23     # Start/join cooperative manual demolition
+    DEMOLISH_HEARTBEAT = 24 # Held RMB heartbeat
+    DEMOLISH_STOP = 25      # Released RMB / target changed
+    DEMOLISH_COMPLETE = 26  # Host-authoritative completed removal
 
     # Мир
     WORLD_SYNC = 30         # Полная синхронизация мира (при подключении)
     CHUNK_UPDATE = 31       # Обновление чанка
-    BITER_SYNC = 32         # Синхронизация кусак
+    BITER_SYNC = 32         # Legacy ID: mycelid/colony synchronization
+    DEMOLISH_SYNC = 33      # Progress/workers for cooperative demolition
 
     # Чат
     CHAT = 40
@@ -86,6 +91,26 @@ def make_demolish(player_id: str, tx: int, ty: int) -> bytes:
         'id': player_id, 'tx': tx, 'ty': ty,
     })
 
+
+
+def make_demolish_start(player_id: str, key: str, kind: str,
+                        tx: int, ty: int) -> bytes:
+    return encode(MessageType.DEMOLISH_START, {
+        'id': player_id, 'key': str(key), 'kind': str(kind),
+        'tx': int(tx), 'ty': int(ty),
+    })
+
+
+def make_demolish_heartbeat(player_id: str, key: str) -> bytes:
+    return encode(MessageType.DEMOLISH_HEARTBEAT, {
+        'id': player_id, 'key': str(key),
+    })
+
+
+def make_demolish_stop(player_id: str, key: str) -> bytes:
+    return encode(MessageType.DEMOLISH_STOP, {
+        'id': player_id, 'key': str(key),
+    })
 
 def make_shoot(player_id: str, x: float, y: float,
                angle: float, weapon: str) -> bytes:
