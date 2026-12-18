@@ -87,10 +87,6 @@ class InputManager:
         self.text_callback = None
         self._skip_text_once = False
 
-        # Горячая панель (1-9)
-        self.hotbar_slots = [None] * 9
-        self.selected_hotbar = -1
-
     def update(self, events: list, camera):
         """
         Обработка всех событий за кадр.
@@ -212,7 +208,6 @@ class InputManager:
         elif SCAN_1 <= sc <= SCAN_9:
             slot = sc - SCAN_1
             self.actions['hotbar'] = slot
-            self.selected_hotbar = slot
 
         # ---- F-клавиши ----
         elif sc == SCAN_F5:
@@ -302,8 +297,3 @@ class InputManager:
     def get_action(self, name: str):
         """Получить значение действия."""
         return self.actions.get(name)
-
-    def setup_hotbar(self, items: list):
-        """Настроить горячую панель."""
-        for i, item in enumerate(items[:9]):
-            self.hotbar_slots[i] = item

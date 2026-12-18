@@ -92,18 +92,21 @@ class GunTurret(TurretBase):
         self.damage = 10
         self.ammo_buffer = 0
         self.ammo_max = 50
+        self.ammo_type = None
 
         self._muzzle_flash = 0.0
 
     def accept_input(self, item_type: str) -> bool:
-        if item_type == ItemType.AMMO_NORMAL and self.ammo_buffer < self.ammo_max:
-            self.ammo_buffer += 10  # Пачка патронов
-            return True
-        if item_type == ItemType.AMMO_AP and self.ammo_buffer < self.ammo_max:
-            self.ammo_buffer += 10
-            self.damage = 15  # Усиленные
-            return True
-        return False
+        if item_type not in (ItemType.AMMO_NORMAL, ItemType.AMMO_AP):
+            return False
+        if self.ammo_buffer >= self.ammo_max:
+            return False
+        if self.ammo_buffer and self.ammo_type != item_type:
+            return False
+        self.ammo_type = item_type
+        self.ammo_buffer += min(10, self.ammo_max - self.ammo_buffer)
+        self.damage = 15 if item_type == ItemType.AMMO_AP else 10
+        return True
 
     def update(self, dt, grid=None, power_grid=None):
         super().update(dt, grid, power_grid)
@@ -151,7 +154,12 @@ class GunTurret(TurretBase):
             return None
 
         self.fire_timer = self.fire_cooldown
+        shot_damage = self.damage
         self.ammo_buffer -= 1
+        if self.ammo_buffer <= 0:
+            self.ammo_buffer = 0
+            self.ammo_type = None
+            self.damage = 10
         self._muzzle_flash = 0.1
 
         cx, cy = self.get_center_world()
@@ -162,7 +170,7 @@ class GunTurret(TurretBase):
         return {
             'x': bx, 'y': by,
             'angle': self.turret_angle,
-            'damage': self.damage,
+            'damage': shot_damage,
             'speed': 700,
             'owner': 'turret',
         }
@@ -210,12 +218,20 @@ class GunTurret(TurretBase):
     def to_dict(self):
         d = super().to_dict()
         d['ammo'] = self.ammo_buffer
+        d['ammo_type'] = self.ammo_type
+        d['damage'] = self.damage
         d['turret_angle'] = round(self.turret_angle, 3)
         return d
 
     def load_from_dict(self, data):
         super().load_from_dict(data)
         self.ammo_buffer = data.get('ammo', 0)
+        self.damage = data.get('damage', self.damage)
+        self.ammo_type = data.get('ammo_type')
+        if self.ammo_buffer and self.ammo_type is None:
+            self.ammo_type = (
+                ItemType.AMMO_AP if self.damage > 10 else ItemType.AMMO_NORMAL
+            )
         self.turret_angle = data.get('turret_angle', 0.0)
 
 

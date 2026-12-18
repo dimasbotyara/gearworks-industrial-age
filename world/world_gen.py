@@ -121,16 +121,28 @@ class WorldGenerator:
         self._generate_resource_veins(grid, TileType.COAL,
                                        WORLD_GEN['coal_clusters'],
                                        scale=0.08, threshold=0.62)
+        self._generate_linear_ore_veins(
+            grid, TileType.COAL,
+            max(1, WORLD_GEN['coal_clusters'] // 10),
+        )
 
         progress(0.4, "Generating iron deposits", "Генерация жил железа...")
         self._generate_resource_veins(grid, TileType.IRON,
                                        WORLD_GEN['iron_clusters'],
                                        scale=0.07, threshold=0.60)
+        self._generate_linear_ore_veins(
+            grid, TileType.IRON,
+            max(1, WORLD_GEN['iron_clusters'] // 10),
+        )
 
         progress(0.5, "Generating copper deposits", "Генерация жил меди...")
         self._generate_resource_veins(grid, TileType.COPPER,
                                        WORLD_GEN['copper_clusters'],
                                        scale=0.09, threshold=0.63)
+        self._generate_linear_ore_veins(
+            grid, TileType.COPPER,
+            max(1, WORLD_GEN['copper_clusters'] // 10),
+        )
 
         progress(0.6, "Generating oil fields", "Генерация нефти...")
         self._generate_resource(grid, TileType.OIL,
@@ -382,6 +394,103 @@ class WorldGenerator:
                     int(amount * edge_factor * (0.65 + richness * 0.7)),
                 )
                 grid.set_tile_type(tx, ty, tile_type, tile_amount)
+                placed += 1
+        return placed
+
+    def _generate_linear_ore_veins(self, grid: Grid, tile_type: int,
+                                   num_veins: int) -> int:
+        """Add a small number of narrow, gently bending ore seams.
+
+        Compact patches remain the dominant deposit shape.  This alternate
+        profile is deliberately restricted to solid ores: oil fields always
+        use the rounded-patch generator.
+        """
+        if tile_type not in (TileType.COAL, TileType.IRON, TileType.COPPER):
+            return 0
+
+        amount_min = WORLD_GEN['resource_min_amount']
+        amount_max = WORLD_GEN['resource_max_amount']
+        placed = 0
+        attempts = 0
+        while placed < num_veins and attempts < num_veins * 20:
+            attempts += 1
+            length = self.rng.randint(16, 30)
+            half_length = length / 2.0
+            half_width = self.rng.uniform(1.35, 2.25)
+            bend = self.rng.uniform(-1.1, 1.1)
+            angle = self.rng.uniform(0.0, math.tau)
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            extent = math.ceil(half_length + half_width + abs(bend) + 3)
+            margin = max(20, extent + 3)
+            if margin >= WORLD_SIZE_TILES // 2:
+                return placed
+            cx = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            cy = self.rng.randint(margin, WORLD_SIZE_TILES - margin)
+            if self._is_near_spawn(cx, cy):
+                continue
+
+            amount = self.rng.randint(amount_min, amount_max)
+            phase = (self.seed * 0.0011 + cx * 0.17 + cy * 0.09
+                     + tile_type * 0.83) % math.tau
+            noise_x = tile_type * 197.3 + cx * 0.41
+            noise_y = tile_type * 113.9 + cy * 0.37
+            count = 0
+
+            for ty in range(cy - extent, cy + extent + 1):
+                for tx in range(cx - extent, cx + extent + 1):
+                    if not grid.is_valid_tile(tx, ty):
+                        continue
+                    tile = grid.get_tile(tx, ty)
+                    if (tile is None or tile.is_water or
+                            tile.biome == BiomeType.GREEN or
+                            tile.tile_type not in (TileType.GROUND, tile_type)):
+                        continue
+
+                    dx, dy = tx + 0.5 - cx, ty + 0.5 - cy
+                    along = dx * cos_a + dy * sin_a
+                    across = -dx * sin_a + dy * cos_a
+                    if abs(along) > half_length + half_width + 1:
+                        continue
+
+                    wiggle = (
+                        bend * math.sin((along / max(1.0, half_length)) * math.pi)
+                        + 0.30 * math.sin(along * 0.47 + phase)
+                    )
+                    across -= wiggle
+                    cap_distance = max(0.0, abs(along) - half_length)
+                    edge_distance = math.hypot(cap_distance, across)
+                    noise = self.noise.octave_noise(
+                        (tx + noise_x) * 0.14,
+                        (ty + noise_y) * 0.14,
+                        octaves=2, persistence=0.55,
+                    )
+                    noise = max(0.0, min(1.0, (noise + 1.0) * 0.5))
+                    edge_wobble = (
+                        0.12 * math.sin(along * 0.7 + phase)
+                        + (noise - 0.5) * 0.38
+                    )
+                    boundary = half_width * (1.0 + edge_wobble)
+                    if edge_distance > boundary:
+                        continue
+
+                    richness_noise = self.noise.octave_noise(
+                        tx * 0.13 + noise_x,
+                        ty * 0.13 + noise_y,
+                        octaves=2, persistence=0.5,
+                    )
+                    richness = max(
+                        0.0, min(1.0, (richness_noise + 1.0) * 0.5)
+                    )
+                    edge_factor = max(
+                        0.0, 1.0 - (edge_distance / max(0.1, boundary)) ** 1.4
+                    )
+                    tile_amount = max(
+                        100, int(amount * edge_factor * (0.65 + richness * 0.7))
+                    )
+                    grid.set_tile_type(tx, ty, tile_type, tile_amount)
+                    count += 1
+
+            if count > 0:
                 placed += 1
         return placed
 

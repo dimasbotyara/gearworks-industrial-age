@@ -3,9 +3,10 @@ ui/hud.py — HUD: панель здоровья, энергия, инвента
 индикатор исследования, обратный отсчёт ракеты.
 """
 import pygame
-from config import Colors, ItemType, TILE_SIZE, DEFAULT_HOTBAR_ITEMS
+from config import Colors, ItemType, TILE_SIZE
 from utils import draw_text, create_font, draw_progress_bar
 from entities.items import get_item_name, get_item_icon, ITEM_ICON_COLORS
+from renderer.lucide_icons import get_lucide_icon
 from utils import scale_ui
 
 
@@ -15,11 +16,6 @@ class HUD:
     def __init__(self, game):
         self.game = game
         self.refresh_fonts()
-
-        # Default assignments are copied to each player and saved with the world.
-        self.hotbar_items = list(DEFAULT_HOTBAR_ITEMS)
-        self.hotbar_slot_size = 40
-        self.selected_hotbar = -1
 
         self.hotbar_slot_size = scale_ui(40)
 
@@ -78,21 +74,29 @@ class HUD:
                       x, y + 20, self.font_small, Colors.STEEL_LIGHT)
 
     def _render_weapon_info(self, surface, x, y, player):
-        """Show the item actually held in hands, including manual tools."""
-        active_tool = getattr(player, 'active_tool', None)
-        if active_tool:
-            tool_name = 'Топор' if active_tool == 'axe' else 'Кирка'
-            icon = '🪓' if active_tool == 'axe' else '⛏'
-            draw_text(surface, f"{icon} {tool_name}", x, y,
+        """Show a tool or firearm only while it is actually in the player's hand."""
+        held = player.get_held_item()
+        if held in ('axe', 'pickaxe'):
+            icon = get_lucide_icon(held, 16, Colors.ORANGE_GLOW)
+            if icon is not None:
+                surface.blit(icon, (x, y))
+            label = 'Топор' if held == 'axe' else 'Кирка'
+            draw_text(surface, label, x + 20, y + 1,
                       self.font_small, Colors.ORANGE_GLOW)
             return
-        if player.weapon:
-            weapon_name = get_item_name(player.weapon)
+        if held in (ItemType.PISTOL, ItemType.RIFLE):
+            weapon_name = get_item_name(held)
             ammo_count = player.inventory.count_item(ItemType.AMMO_NORMAL)
-            draw_text(surface, f"⚔ {weapon_name}", x, y,
+            icon = get_lucide_icon(
+                'sword' if held == ItemType.PISTOL else 'swords',
+                16, Colors.YELLOW_WARN,
+            )
+            if icon is not None:
+                surface.blit(icon, (x, y))
+            draw_text(surface, weapon_name, x + 20, y + 1,
                       self.font_small, Colors.YELLOW_WARN)
-            draw_text(surface, f"Патроны: {ammo_count}", x, y + 16,
-                      self.font_small, Colors.UI_TEXT_DIM)
+            draw_text(surface, f"Патроны: {ammo_count}", x,
+                      y + 18, self.font_small, Colors.UI_TEXT_DIM)
 
     def _hotbar_layout(self, sw, sh, player=None):
         slot_size = min(self.hotbar_slot_size, max(18, (sw - 24 - 8 * 4) // 9))
@@ -116,25 +120,8 @@ class HUD:
                 return True
         return False
 
-    @staticmethod
-    def _available_count(player, item_type):
-        if item_type is None:
-            return 0
-        count = player.inventory.count_item(item_type)
-        if item_type == ItemType.AXE and getattr(player, 'axe', None):
-            count += 1
-        elif item_type == ItemType.PICKAXE and getattr(player, 'pickaxe', None):
-            count += 1
-        elif item_type in (ItemType.PISTOL, ItemType.RIFLE) and getattr(
-                player, 'weapon', None) == item_type:
-            count += 1
-        elif item_type in (ItemType.ARMOR_LIGHT, ItemType.ARMOR_HEAVY) and getattr(
-                player, 'armor', None) == item_type:
-            count += 1
-        return count
-
     def _render_hotbar(self, surface, sw, sh, player):
-        """Draw all nine editable quickbar slots and their keyboard labels."""
+        """Draw the first nine real inventory stacks as the quickbar."""
         rects, slot_size, gap, total_w, start_x, y = self._hotbar_layout(
             sw, sh, player
         )
@@ -143,23 +130,20 @@ class HUD:
         pygame.draw.rect(surface, (*Colors.UI_BG, 220), panel_rect)
         pygame.draw.rect(surface, Colors.UI_BORDER, panel_rect, 1)
 
-        items = getattr(player, 'hotbar_items', self.hotbar_items)
-        if not isinstance(items, list):
-            items = self.hotbar_items
-        items = (items + [None] * 9)[:9]
         selected_slot = getattr(player, 'selected_hotbar_slot', -1)
-        inp = self.game.input
-
-        for index, (item_type, slot_rect) in enumerate(zip(items, rects)):
-            is_selected = (selected_slot == index or
-                           (item_type is not None and inp.build_item == item_type))
+        for index, slot_rect in enumerate(rects):
+            stack = (player.inventory.slots[index]
+                     if index < player.inventory.size else None)
+            item_type = (stack.item_type if stack and not stack.is_empty()
+                         else None)
+            count = stack.count if item_type else 0
+            is_selected = selected_slot == index
             bg = Colors.UI_BUTTON_HOVER if is_selected else Colors.UI_SLOT_EMPTY
             pygame.draw.rect(surface, bg, slot_rect, border_radius=3)
             if item_type:
-                count = self._available_count(player, item_type)
-                icon = get_item_icon(item_type, max(12, slot_size - 8)).copy()
-                if count <= 0:
-                    icon.set_alpha(76)
+                icon = get_item_icon(
+                    item_type, max(12, slot_size - 8)
+                ).copy()
                 surface.blit(icon, (slot_rect.centerx - icon.get_width() // 2,
                                     slot_rect.centery - icon.get_height() // 2))
                 if count > 1:
@@ -173,7 +157,7 @@ class HUD:
                       Colors.UI_TEXT_DIM)
 
         draw_text(surface,
-                  "1–9: выбрать предмет | ЛКМ: использовать | R: поворот | ПКМ: добыча / снос",
+                  "1–9: выбрать / снять выбор | ЛКМ: использовать | R: поворот | ПКМ: добыча / снос",
                   sw // 2, y - 16, self.font_small, Colors.UI_TEXT_DIM,
                   anchor='center')
 
@@ -286,8 +270,12 @@ class HUD:
             btn_rect = pygame.Rect(bx, by, btn_w, btn_h)
             pygame.draw.rect(surface, Colors.RED_WARN, btn_rect)
             pygame.draw.rect(surface, Colors.YELLOW_WARN, btn_rect, 3)
-            draw_text(surface, "🚀 ЗАПУСТИТЬ РАКЕТУ",
-                      sw // 2, by + btn_h // 2,
+            launch_icon = get_lucide_icon('factory', 22, Colors.UI_TEXT)
+            if launch_icon is not None:
+                surface.blit(launch_icon, (btn_rect.x + 12,
+                                           btn_rect.centery - 11))
+            draw_text(surface, "ЗАПУСТИТЬ РАКЕТУ",
+                      sw // 2 + 12, by + btn_h // 2,
                       self.font, Colors.UI_TEXT, anchor="center")
 
             # Клик по кнопке

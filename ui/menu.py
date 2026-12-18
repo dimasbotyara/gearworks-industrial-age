@@ -12,20 +12,35 @@ import math
 import pygame
 from config import Colors
 from utils import draw_text, create_font, scale_ui
+from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
 
 
 logger = logging.getLogger("gearworks.ui.menu")
 
+BUTTON_ICONS = {
+    'start': 'factory', 'multiplayer': 'route', 'settings': 'settings',
+    'load': 'package-open', 'quit': 'package-x',
+    'toggle_lang': 'map', 'toggle_lowq': 'zap',
+    'nickname': 'briefcase-business', 'back': 'arrow-left-right',
+    'en': 'circle-check', 'ru': 'circle-check',
+    'host': 'building-2', 'join': 'mouse-pointer-2',
+    'edit_port': 'toolbox', 'start_host': 'zap',
+    'edit_address': 'compass', 'connect': 'circle-check',
+    'scan_lan': 'search', 'continue': 'circle-check',
+    'main_menu': 'map',
+}
+
 
 class Button:
     """Кнопка UI (скруглённая, gruvbox)."""
 
-    def __init__(self, text, action=None, font=None):
+    def __init__(self, text, action=None, font=None, icon=None):
         self.rect = pygame.Rect(0, 0, 0, 0)
         self.text = text
         self.font = font
         self.action = action
+        self.icon = icon or BUTTON_ICONS.get(action)
         self.hovered = False
         self.pressed = False
 
@@ -70,8 +85,19 @@ class Button:
 
         text_color = Colors.UI_HIGHLIGHT if (self.hovered or self.pressed) else Colors.UI_TEXT
         ty = r.centery + (scale_ui(1) if self.pressed else 0)
-        draw_text(surface, self.text,
-                  r.centerx, ty,
+        icon_size = max(14, min(scale_ui(22), r.h - scale_ui(12)))
+        icon = (get_lucide_icon(
+            self.icon, icon_size,
+            Colors.UI_HIGHLIGHT if (self.hovered or self.pressed)
+            else Colors.UI_TEXT_DIM,
+        ) if self.icon else None)
+        text_x = r.centerx
+        if icon is not None:
+            surface.blit(icon, (r.x + scale_ui(18),
+                                r.centery - icon_size // 2 +
+                                (scale_ui(1) if self.pressed else 0)))
+            text_x += icon_size // 2 + scale_ui(6)
+        draw_text(surface, self.text, text_x, ty,
                   self.font, text_color, anchor="center")
 
 
@@ -873,7 +899,15 @@ class MainMenu:
                                  Colors.UI_HIGHLIGHT if hovered else Colors.UI_BORDER_DIM,
                                  rect, width=1, border_radius=scale_ui(6))
                 label = f"{host.get('name', 'Host')}  {host.get('ip')}:{host.get('port')}  ({host.get('players', 0)})"
-                draw_text(surface, label, rect.centerx, rect.centery,
+                icon = get_lucide_icon(
+                    'circle-check' if hovered else 'circle-dot',
+                    scale_ui(16), Colors.UI_HIGHLIGHT if hovered
+                    else Colors.UI_TEXT_DIM,
+                )
+                if icon is not None:
+                    surface.blit(icon, (rect.x + scale_ui(8),
+                                        rect.centery - icon.get_height() // 2))
+                draw_text(surface, label, rect.centerx + scale_ui(7), rect.centery,
                           self.font_small, Colors.UI_TEXT, anchor="center")
             status_y = host_rects[-1][0].bottom + scale_ui(20)
         elif self._lan_scanner:

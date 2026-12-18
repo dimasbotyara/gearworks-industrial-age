@@ -210,14 +210,18 @@ class InventoryUITests(unittest.TestCase):
         self.assertEqual(game.player.weapon, ItemType.PISTOL)
         self.assertEqual(game.player.inventory.count_item(ItemType.RIFLE), 2)
 
-    def test_assembler_visible_row_selects_same_recipe(self):
+    def test_assembler_visible_settings_row_selects_same_recipe(self):
         game = self.make_game()
         ui = BuildingUI(game)
         building = Assembler()
         ui.open(building)
+        ui.view = 'settings'
         ui.recipe_scroll = 12
+        layout = ui._layout()
         expected = ui._assembler_recipes()[12]
-        ui._handle_click(game.screen.get_width() // 2 - 140, 165)
+        _, rows, _ = ui._recipe_layout(layout)
+        self.assertEqual(rows[0][0], expected)
+        ui._handle_click(*rows[0][1].center)
         self.assertEqual(building.selected_recipe, expected)
         ui.render(game.screen)
 

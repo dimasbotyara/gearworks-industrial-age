@@ -7,7 +7,7 @@ import pygame
 from config import (
     Colors, TILE_SIZE, PLAYER_SPEED, PLAYER_HEALTH,
     PLAYER_INVENTORY_SIZE, PLAYER_MINING_SPEED, PLAYER_MINING_RANGE,
-    ItemType, Direction, STARTING_ITEMS, DEFAULT_HOTBAR_ITEMS, TileType
+    ItemType, Direction, STARTING_ITEMS, TileType
 )
 from entities.inventory import Inventory, ItemStack
 from utils import normalize, clamp, world_to_tile, distance
@@ -71,11 +71,10 @@ class Player:
         self.pickaxe = ItemType.PICKAXE
         # Tool temporarily shown while working; it never changes equipment.
         self.active_tool = None  # "axe" | "pickaxe" | None
+        self.temporary_weapon_timer = 0.0
         self.selected_item = None
-        self.selected_hotbar_slot = 2
-        self.hotbar_items = list(DEFAULT_HOTBAR_ITEMS)
+        self.selected_hotbar_slot = -1
         self.cursor_stack = ItemStack()
-        self.weapon_slot = 0
         self.ammo_type = ItemType.AMMO_NORMAL
 
         # Ник
@@ -144,12 +143,18 @@ class Player:
         if self.inventory.has_item(ItemType.PISTOL):
             self.weapon = ItemType.PISTOL
             self.inventory.remove_item(ItemType.PISTOL, 1)
-        self.selected_item = self.weapon
+        # Firearms are equipped, but stay holstered until the player fires.
+        self.selected_item = None
 
     def update(self, dt: float, keys_pressed: dict, mouse_world_pos: tuple,
                grid=None):
         if not self.alive:
             return
+
+        if self.temporary_weapon_timer > 0:
+            self.temporary_weapon_timer = max(
+                0.0, self.temporary_weapon_timer - max(0.0, dt)
+            )
 
         if self.in_vehicle:
             self.x = self.in_vehicle.x
@@ -231,6 +236,8 @@ class Player:
             ft.update(dt)
             if not ft.alive:
                 self.floating_texts.remove(ft)
+
+        self.sync_hotbar_selection()
 
     def _check_collision(self, new_x: float, new_y: float, grid) -> tuple:
         """Коллизия с тайлами И деревьями."""
@@ -475,17 +482,37 @@ class Player:
         }
         if slot not in allowed or item_type not in allowed[slot]:
             return False
-        previous = getattr(self, slot)
         setattr(self, slot, item_type)
-        if slot == 'weapon' and self.selected_item in (previous, item_type):
-            self.selected_item = item_type
-        elif slot in ('axe', 'pickaxe'):
-            selected_type = ItemType.AXE if slot == 'axe' else ItemType.PICKAXE
-            if self.selected_item == selected_type and item_type is None:
-                self.selected_item = self.weapon
+        if slot in ('axe', 'pickaxe'):
             if self.active_tool == slot and item_type is None:
                 self.clear_active_tool()
+        # The selected item is always derived from a physical inventory slot;
+        # changing equipment must not silently select an off-grid item.
+        self.sync_hotbar_selection()
         return True
+
+    def sync_hotbar_selection(self):
+        """Keep selection tied to the contents of its real inventory slot."""
+        try:
+            index = int(self.selected_hotbar_slot)
+        except (TypeError, ValueError):
+            index = -1
+        if not 0 <= index < min(9, self.inventory.size):
+            self.selected_hotbar_slot = -1
+            self.selected_item = None
+            return None
+        stack = self.inventory.slots[index]
+        self.selected_item = None if stack.is_empty() else stack.item_type
+        return self.selected_item
+
+    def hold_temporary_weapon(self, duration: float = 3.0):
+        """Draw the equipped firearm briefly after a successful space-shot."""
+        if self.weapon in (ItemType.PISTOL, ItemType.RIFLE):
+            self.clear_active_tool()
+            self.temporary_weapon_timer = max(0.0, float(duration))
+
+    def clear_temporary_weapon(self):
+        self.temporary_weapon_timer = 0.0
 
     def set_active_tool(self, tool: str | None):
         """Show an equipped work tool without changing the firearm selection."""
@@ -496,6 +523,9 @@ class Player:
 
     def get_held_item(self):
         """Return the actual item drawn in hand, if it is still available."""
+        if (self.temporary_weapon_timer > 0 and
+                self.weapon in (ItemType.PISTOL, ItemType.RIFLE)):
+            return self.weapon
         if self.active_tool and self.has_tool(self.active_tool):
             return self.active_tool
         # ``None`` is an intentional empty-hand quickbar selection, not a
@@ -540,6 +570,7 @@ class Player:
         else:
             return None
         self.inventory.remove_item(ammo, 1)
+        self.sync_hotbar_selection()
         self.shoot_timer = cooldown
         # Отдача + вспышка для анимации выстрела
         self._recoil = 1.0
@@ -572,7 +603,6 @@ class Player:
         if weapon_type not in weapons:
             return False
         if self.weapon == weapon_type:
-            self.selected_item = weapon_type
             return True
         if not self.inventory.has_item(weapon_type):
             return False
@@ -589,7 +619,7 @@ class Player:
         if previous:
             self.inventory.add_item(previous, 1)
         self.weapon = weapon_type
-        self.selected_item = weapon_type
+        self.sync_hotbar_selection()
         return True
 
     def select_building(self, item_type: str):
@@ -1120,7 +1150,6 @@ class Player:
             'pickaxe': self.pickaxe,
             'selected_item': self.selected_item,
             'selected_hotbar_slot': self.selected_hotbar_slot,
-            'hotbar_items': list(self.hotbar_items),
             'cursor_stack': self.cursor_stack.to_dict(),
             'inventory': self.inventory.to_dict(),
             'alive': self.alive,
@@ -1146,25 +1175,26 @@ class Player:
             value for name, value in vars(ItemType).items()
             if not name.startswith('_') and isinstance(value, str)
         }
-        saved_hotbar = data.get('hotbar_items')
-        if isinstance(saved_hotbar, list):
-            self.hotbar_items = [
-                item if item in valid_item_types else None
-                for item in saved_hotbar[:9]
-            ]
-            self.hotbar_items.extend([None] * (9 - len(self.hotbar_items)))
-        else:
-            self.hotbar_items = list(DEFAULT_HOTBAR_ITEMS)
-        try:
-            hotbar_slot = int(data.get('selected_hotbar_slot', 2))
-        except (TypeError, ValueError):
-            hotbar_slot = 2
-        self.selected_hotbar_slot = hotbar_slot if 0 <= hotbar_slot < 9 else -1
-        self.selected_item = data.get('selected_item', self.weapon)
-        if self.selected_item not in valid_item_types:
-            self.selected_item = self.weapon
         self.cursor_stack = ItemStack.from_dict(data.get('cursor_stack'))
-        if self.selected_item == ItemType.AXE and self.axe is None:
-            self.selected_item = self.weapon
-        if self.selected_item == ItemType.PICKAXE and self.pickaxe is None:
-            self.selected_item = self.weapon
+        # Older saves stored independent quickbar assignments. Discard those
+        # assignments rather than cloning them into the new physical slots.
+        if 'hotbar_items' in data:
+            self.selected_hotbar_slot = -1
+            self.selected_item = None
+        else:
+            try:
+                hotbar_slot = int(data.get('selected_hotbar_slot', -1))
+            except (TypeError, ValueError):
+                hotbar_slot = -1
+            if 0 <= hotbar_slot < min(9, self.inventory.size):
+                self.selected_hotbar_slot = hotbar_slot
+                stack = self.inventory.slots[hotbar_slot]
+                actual_item = None if stack.is_empty() else stack.item_type
+                self.selected_item = (
+                    actual_item if actual_item in valid_item_types else None
+                )
+            else:
+                self.selected_hotbar_slot = -1
+                self.selected_item = None
+        self.temporary_weapon_timer = 0.0
+        self.active_tool = None

@@ -175,6 +175,28 @@ class ToolRequirementTests(unittest.TestCase):
     def tearDownClass(cls):
         pygame.quit()
 
+    def test_space_shot_temporarily_draws_weapon_and_slot_change_clears_it(self):
+        game = make_game()
+        player = game.player
+        self.assertEqual(player.weapon, ItemType.PISTOL)
+        self.assertIsNone(player.get_held_item())
+
+        game.input.actions['shoot'] = True
+        game._handle_playing_input()
+        self.assertAlmostEqual(player.temporary_weapon_timer, 3.0)
+        self.assertEqual(player.get_held_item(), ItemType.PISTOL)
+
+        player.update(2.5, {}, None)
+        self.assertGreater(player.temporary_weapon_timer, 0.0)
+        player.update(0.51, {}, None)
+        self.assertEqual(player.temporary_weapon_timer, 0.0)
+        self.assertIsNone(player.get_held_item())
+
+        player.hold_temporary_weapon(3.0)
+        self.assertTrue(game._handle_hotbar(0))
+        self.assertEqual(player.temporary_weapon_timer, 0.0)
+        self.assertEqual(player.selected_hotbar_slot, 0)
+
     def test_missing_axe_disables_tree_and_parasite_structure_work(self):
         game = make_game()
         game.player.axe = None
@@ -215,31 +237,37 @@ class ToolRequirementTests(unittest.TestCase):
         self.assertIsNone(game._demolish_target)
         self.assertIs(game.grid.get_building_at(22, 20), wall)
 
-    def test_all_nine_hotbar_slots_select_items_and_buildings(self):
+    def test_all_nine_hotbar_slots_select_real_inventory_stacks(self):
         game = make_game()
-        game.player.hotbar_items[0] = ItemType.AXE
-        self.assertTrue(game._handle_hotbar(0))
-        self.assertEqual(game.player.selected_hotbar_slot, 0)
-        self.assertEqual(game.player.get_held_item(), 'axe')
+        game.player.inventory.clear()
+        items = [
+            ItemType.WOOD, ItemType.WALL, ItemType.STONE,
+            ItemType.CONVEYOR, ItemType.COAL, ItemType.DRILL_BURNER,
+            ItemType.IRON_PLATE, ItemType.FURNACE_STONE, ItemType.AMMO_NORMAL,
+        ]
+        for slot, item_type in zip(game.player.inventory.slots, items):
+            slot.add(item_type, 2)
 
-        game.player.inventory.add_item(ItemType.RIFLE, 1)
-        game.player.hotbar_items[3] = ItemType.RIFLE
-        self.assertTrue(game._handle_hotbar(3))
-        self.assertEqual(game.player.weapon, ItemType.RIFLE)
-        self.assertEqual(game.player.get_held_item(), ItemType.RIFLE)
+        for index, item_type in enumerate(items):
+            self.assertTrue(game._handle_hotbar(index))
+            self.assertEqual(game.player.selected_hotbar_slot, index)
+            self.assertEqual(game.player.selected_item, item_type)
+            if item_type == ItemType.WALL:
+                self.assertEqual(game.input.build_item, ItemType.WALL)
+            # Repeating the same key clears both selection and build mode.
+            self.assertFalse(game._handle_hotbar(index))
+            self.assertEqual(game.player.selected_hotbar_slot, -1)
+            self.assertIsNone(game.player.selected_item)
+            self.assertIsNone(game.input.build_item)
 
-        game.player.inventory.add_item(ItemType.WALL, 2)
-        game.player.hotbar_items[8] = ItemType.WALL
-        self.assertTrue(game._handle_hotbar(8))
-        self.assertEqual(game.input.build_item, ItemType.WALL)
-        self.assertEqual(game.player.selected_item, ItemType.WALL)
-
-        # Choosing an empty assignment must genuinely leave the engineer
-        # empty-handed instead of silently falling back to the equipped pistol.
-        game.player.hotbar_items[4] = None
-        self.assertFalse(game._handle_hotbar(4))
+        # Selecting an empty physical slot remains an empty-hand selection.
+        game.player.inventory.slots[8].clear()
+        self.assertFalse(game._handle_hotbar(8))
+        self.assertEqual(game.player.selected_hotbar_slot, 8)
         self.assertIsNone(game.player.selected_item)
         self.assertIsNone(game.player.get_held_item())
+        self.assertFalse(game._handle_hotbar(8))
+        self.assertEqual(game.player.selected_hotbar_slot, -1)
 
 
 class DemolishTests(unittest.TestCase):

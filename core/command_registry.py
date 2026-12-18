@@ -876,6 +876,7 @@ def _cmd_destroy(ctx: ConsoleContext, args: list):
         return
     removed = game.grid.remove_building(building.tx, building.ty)
     if removed:
+        game._drop_building_contents(removed)
         game._remove_building_from_systems(removed)
         game._invalidate_neighbors(building.tx, building.ty)
     ctx.out("console_destroyed", "success")
