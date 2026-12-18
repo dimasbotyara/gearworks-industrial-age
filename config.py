@@ -285,6 +285,8 @@ class ItemType:
     RIFLE = "rifle"
     ARMOR_LIGHT = "armor_light"
     ARMOR_HEAVY = "armor_heavy"
+    AXE = "axe"
+    PICKAXE = "pickaxe"
 
 
 # ============================================================
@@ -1304,6 +1306,21 @@ STARTING_ITEMS = {
     ItemType.PISTOL: 1,
     ItemType.AMMO_NORMAL: 20,
 }
+
+# Every number key selects an item from this nine-slot, editable quickbar.
+# Tools and the starting pistol are equipment; the remaining entries consume
+# real inventory stacks when used.
+DEFAULT_HOTBAR_ITEMS = [
+    ItemType.AXE,
+    ItemType.PICKAXE,
+    ItemType.PISTOL,
+    ItemType.RIFLE,
+    ItemType.CONVEYOR,
+    ItemType.INSERTER,
+    ItemType.DRILL_BURNER,
+    ItemType.FURNACE_STONE,
+    ItemType.PIPE,
+]
 
 # ============================================================
 # ГЕНЕРАЦИЯ МИРА

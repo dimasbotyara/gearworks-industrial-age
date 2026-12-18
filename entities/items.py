@@ -89,6 +89,8 @@ ITEM_NAMES = {
     ItemType.RIFLE: "Автомат",
     ItemType.ARMOR_LIGHT: "Лёгкая броня",
     ItemType.ARMOR_HEAVY: "Тяжёлая броня",
+    ItemType.AXE: "Топор",
+    ItemType.PICKAXE: "Кирка",
 }
 
 # Цвета иконок предметов (для маленьких квадратных иконок в инвентаре)
@@ -168,6 +170,8 @@ ITEM_ICON_COLORS = {
     ItemType.RIFLE: (60, 60, 65),
     ItemType.ARMOR_LIGHT: Colors.STEEL,
     ItemType.ARMOR_HEAVY: Colors.STEEL_DARK,
+    ItemType.AXE: (184, 145, 81),
+    ItemType.PICKAXE: (156, 173, 180),
 }
 
 # Кэш иконок (рендерятся один раз)
@@ -185,6 +189,15 @@ def get_item_icon(item_type: str, size: int = 24) -> pygame.Surface:
 
     surf = pygame.Surface((size, size), pygame.SRCALPHA)
     color = ITEM_ICON_COLORS.get(item_type, (150, 150, 150))
+
+    # Equipment, machines, and interface-facing items use the bundled Lucide
+    # line art. Other resources keep their hand-drawn game-specific icons.
+    from renderer.lucide_icons import get_lucide_item_icon
+    lucide = get_lucide_item_icon(item_type, size, color)
+    if lucide is not None:
+        _icon_cache[key] = lucide
+        return lucide
+
     half = size // 2
     qr = size // 4
 

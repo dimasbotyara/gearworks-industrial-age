@@ -213,39 +213,40 @@ class ParasiteColonyTests(unittest.TestCase):
         self.assertTrue(surviving_sporeling.alive)
         self.assertEqual(surviving_sporeling.health, 9)
 
-    def test_orphan_decay_uses_small_fixed_randomized_damage_ticks(self):
+    def test_orphan_decay_pulses_twice_per_second_for_five_plus_minus_two(self):
         scout = Parasite(0, 0, 'sporeling')
         guardian = Parasite(0, 0, 'guardian')
         for parasite in (scout, guardian):
             parasite.orphaned = True
             parasite.orphan_elapsed = 5.0
 
-        game_tick = 1.0 / FPS_TARGET
-        with patch('systems.biters.random.uniform', side_effect=(1.9, 2.1)):
-            scout._update_orphan_status(game_tick)
-            guardian._update_orphan_status(game_tick)
-
-        self.assertAlmostEqual(scout.max_health - scout.health, 1.9)
-        self.assertAlmostEqual(guardian.max_health - guardian.health, 2.1)
-        self.assertLess(guardian.max_health - guardian.health, 3.0,
-                        'damage must not scale with a creature\'s max health')
+        # No damage between half-second pulses, independent of update cadence.
+        scout._update_orphan_status(0.49)
+        guardian._update_orphan_status(0.49)
+        self.assertEqual(scout.health, scout.max_health)
+        self.assertEqual(guardian.health, guardian.max_health)
+        with patch('systems.biters.random.uniform', side_effect=(3.0, 7.0)):
+            scout._update_orphan_status(0.01)
+            guardian._update_orphan_status(0.01)
+        self.assertAlmostEqual(scout.max_health - scout.health, 3.0)
+        self.assertAlmostEqual(guardian.max_health - guardian.health, 7.0)
 
         hitch = Parasite(0, 0, 'guardian')
         hitch.orphaned = True
         hitch.orphan_elapsed = 5.0
-        with patch('systems.biters.random.uniform', side_effect=(1.8, 2.0, 2.2)):
-            hitch._update_orphan_status(3 * game_tick)
-        self.assertAlmostEqual(hitch.max_health - hitch.health, 6.0,
-                               'elapsed ticks during a frame hitch still apply individually')
+        with patch('systems.biters.random.uniform', side_effect=(3.0, 5.0, 7.0)):
+            hitch._update_orphan_status(1.5)
+        self.assertAlmostEqual(hitch.max_health - hitch.health, 15.0,
+                               'elapsed pulses during a frame hitch still apply individually')
 
-        # Equal fixed ticks let the heavier species outlast the small scouts,
+        # Equal fixed pulses let the heavier species outlast the small scouts,
         # rather than every orphan dying after the same percentage drain.
-        tick = 0
+        pulse = 0
         while scout.alive:
-            tick += 1
-            with patch('systems.biters.random.uniform', return_value=2.0):
-                scout._update_orphan_status(game_tick)
-        self.assertTrue(tick > 0)
+            pulse += 1
+            with patch('systems.biters.random.uniform', return_value=5.0):
+                scout._update_orphan_status(0.5)
+        self.assertTrue(pulse > 0)
         self.assertTrue(guardian.alive)
         self.assertGreater(guardian.health, 0)
 
@@ -326,9 +327,11 @@ class ParasiteColonyTests(unittest.TestCase):
         parasite.target = target
         parasite.target_x, parasite.target_y = target.x, target.y
         health_before_decay = parasite.health
-        parasite.update(1.0 / FPS_TARGET, grid)
+        with patch('systems.biters.random.uniform', return_value=5.0):
+            parasite.update(0.5, grid)
         self.assertEqual(hits, [], 'an orphan must not attack after the transition')
-        self.assertLess(parasite.health, health_before_decay)
+        self.assertLess(parasite.health, health_before_decay,
+                        'orphan damage arrives on a half-second pulse')
 
     def test_stuck_chaser_uses_a_path_around_a_long_water_barrier(self):
         grid = Grid(dict(DEFAULT_SETTINGS))

@@ -3,7 +3,7 @@ ui/hud.py — HUD: панель здоровья, энергия, инвента
 индикатор исследования, обратный отсчёт ракеты.
 """
 import pygame
-from config import Colors, ItemType, TILE_SIZE
+from config import Colors, ItemType, TILE_SIZE, DEFAULT_HOTBAR_ITEMS
 from utils import draw_text, create_font, draw_progress_bar
 from entities.items import get_item_name, get_item_icon, ITEM_ICON_COLORS
 from utils import scale_ui
@@ -16,14 +16,8 @@ class HUD:
         self.game = game
         self.refresh_fonts()
 
-        # Панель быстрого доступа
-        self.hotbar_items = [
-            ItemType.CONVEYOR, ItemType.INSERTER,
-            ItemType.DRILL_BURNER, ItemType.FURNACE_STONE,
-            ItemType.PIPE, ItemType.POWER_POLE_SMALL,
-            ItemType.WALL, ItemType.TURRET_GUN,
-            ItemType.STORAGE,
-        ]
+        # Default assignments are copied to each player and saved with the world.
+        self.hotbar_items = list(DEFAULT_HOTBAR_ITEMS)
         self.hotbar_slot_size = 40
         self.selected_hotbar = -1
 
@@ -100,59 +94,88 @@ class HUD:
             draw_text(surface, f"Патроны: {ammo_count}", x, y + 16,
                       self.font_small, Colors.UI_TEXT_DIM)
 
-    def _render_hotbar(self, surface, sw, sh, player):
-        """Панель быстрого доступа (1-9)."""
-        slot_size = self.hotbar_slot_size
+    def _hotbar_layout(self, sw, sh, player=None):
+        slot_size = min(self.hotbar_slot_size, max(18, (sw - 24 - 8 * 4) // 9))
         gap = scale_ui(4)
-        num_slots = len(self.hotbar_items)
-        total_w = num_slots * (slot_size + gap) - gap
+        total_w = 9 * slot_size + 8 * gap
         start_x = (sw - total_w) // 2
         y = sh - slot_size - 10
+        rects = [pygame.Rect(start_x + i * (slot_size + gap), y,
+                             slot_size, slot_size) for i in range(9)]
+        return rects, slot_size, gap, total_w, start_x, y
 
-        # Фон панели
-        panel_rect = pygame.Rect(start_x - 6, y - 6,
-                                 total_w + 12, slot_size + 12)
-        pygame.draw.rect(surface, (*Colors.UI_BG, 200), panel_rect)
+    def handle_input(self, inp):
+        """Select a quickbar item when clicked; return whether UI consumed it."""
+        if not inp.mouse_left_pressed:
+            return False
+        sw, sh = self.game.screen.get_size()
+        rects, *_ = self._hotbar_layout(sw, sh, self.game.player)
+        for index, rect in enumerate(rects):
+            if rect.collidepoint(inp.mouse_screen):
+                self.game._handle_hotbar(index)
+                return True
+        return False
+
+    @staticmethod
+    def _available_count(player, item_type):
+        if item_type is None:
+            return 0
+        count = player.inventory.count_item(item_type)
+        if item_type == ItemType.AXE and getattr(player, 'axe', None):
+            count += 1
+        elif item_type == ItemType.PICKAXE and getattr(player, 'pickaxe', None):
+            count += 1
+        elif item_type in (ItemType.PISTOL, ItemType.RIFLE) and getattr(
+                player, 'weapon', None) == item_type:
+            count += 1
+        elif item_type in (ItemType.ARMOR_LIGHT, ItemType.ARMOR_HEAVY) and getattr(
+                player, 'armor', None) == item_type:
+            count += 1
+        return count
+
+    def _render_hotbar(self, surface, sw, sh, player):
+        """Draw all nine editable quickbar slots and their keyboard labels."""
+        rects, slot_size, gap, total_w, start_x, y = self._hotbar_layout(
+            sw, sh, player
+        )
+        panel_rect = pygame.Rect(start_x - 6, y - 6, total_w + 12,
+                                 slot_size + 12)
+        pygame.draw.rect(surface, (*Colors.UI_BG, 220), panel_rect)
         pygame.draw.rect(surface, Colors.UI_BORDER, panel_rect, 1)
 
+        items = getattr(player, 'hotbar_items', self.hotbar_items)
+        if not isinstance(items, list):
+            items = self.hotbar_items
+        items = (items + [None] * 9)[:9]
+        selected_slot = getattr(player, 'selected_hotbar_slot', -1)
         inp = self.game.input
 
-        for i, item_type in enumerate(self.hotbar_items):
-            sx = start_x + i * (slot_size + gap)
-            slot_rect = pygame.Rect(sx, y, slot_size, slot_size)
+        for index, (item_type, slot_rect) in enumerate(zip(items, rects)):
+            is_selected = (selected_slot == index or
+                           (item_type is not None and inp.build_item == item_type))
+            bg = Colors.UI_BUTTON_HOVER if is_selected else Colors.UI_SLOT_EMPTY
+            pygame.draw.rect(surface, bg, slot_rect, border_radius=3)
+            if item_type:
+                count = self._available_count(player, item_type)
+                icon = get_item_icon(item_type, max(12, slot_size - 8)).copy()
+                if count <= 0:
+                    icon.set_alpha(76)
+                surface.blit(icon, (slot_rect.centerx - icon.get_width() // 2,
+                                    slot_rect.centery - icon.get_height() // 2))
+                if count > 1:
+                    draw_text(surface, str(count), slot_rect.right - 2,
+                              slot_rect.bottom - 2, self.font_small,
+                              Colors.UI_TEXT, anchor='bottomright')
+            border = Colors.UI_HIGHLIGHT if is_selected else Colors.UI_BORDER
+            pygame.draw.rect(surface, border, slot_rect, 1, border_radius=3)
+            draw_text(surface, str(index + 1), slot_rect.x + 2,
+                      slot_rect.y + 1, self.font_small,
+                      Colors.UI_TEXT_DIM)
 
-            # Фон слота
-            is_selected = (inp.build_item == item_type)
-            bg_color = Colors.UI_HIGHLIGHT if is_selected else Colors.UI_SLOT_EMPTY
-            pygame.draw.rect(surface, bg_color, slot_rect)
-
-            # Иконка
-            count = player.inventory.count_item(item_type)
-            if count > 0:
-                icon = get_item_icon(item_type, slot_size - 8)
-                surface.blit(icon, (sx + 4, y + 4))
-                # Количество
-                draw_text(surface, str(count),
-                          sx + slot_size - 3, y + slot_size - 3,
-                          self.font_small, Colors.UI_TEXT, anchor="bottomright")
-            else:
-                # Затемнённая иконка
-                icon_color = ITEM_ICON_COLORS.get(item_type, (80, 80, 80))
-                dim_color = (icon_color[0] // 3, icon_color[1] // 3, icon_color[2] // 3)
-                pygame.draw.rect(surface, dim_color,
-                                 (sx + 6, y + 6, slot_size - 12, slot_size - 12))
-
-            # Рамка
-            border_color = Colors.UI_HIGHLIGHT if is_selected else Colors.UI_BORDER
-            pygame.draw.rect(surface, border_color, slot_rect, 1)
-
-            # Номер клавиши
-            draw_text(surface, str(i + 4),  # 4-9 для зданий
-                      sx + 2, y + 2, self.font_small, Colors.UI_TEXT_DIM)
-
-        # Подсказка
-        draw_text(surface, "4-9: выбор здания | R: поворот | ЛКМ: поставить | ПКМ: снести",
-                  sw // 2, y - 16, self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        draw_text(surface,
+                  "1–9: выбрать предмет | ЛКМ: использовать | R: поворот | ПКМ: добыча / снос",
+                  sw // 2, y - 16, self.font_small, Colors.UI_TEXT_DIM,
+                  anchor='center')
 
     def _render_info_panel(self, surface, sw):
         """Мини-информация: эволюция, загрязнение, энергия."""

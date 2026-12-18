@@ -16,7 +16,7 @@ import uuid
 import pygame
 
 from config import (
-    Colors, TILE_SIZE, WORLD_SIZE_TILES, FPS_TARGET,
+    Colors, TILE_SIZE, WORLD_SIZE_TILES,
     PARASITE_STATS, PARASITE_MAX_PER_COLONY,
     COLONY_LEVELS, COLONY_GROWTH_BASE, COLONY_GROWTH_FROM_POLLUTION,
     COLONY_TERRITORY_GROW_INTERVAL,
@@ -46,9 +46,9 @@ _LEGACY_SPECIES = {
 _ORPHAN_TRANSITION_SECONDS = 5.0
 _ORPHAN_GRAY = (124, 128, 130)
 _ORPHAN_FINAL_SPEED = 0.27
-_ORPHAN_SELF_DAMAGE_PER_TICK = 2.0
-_ORPHAN_SELF_DAMAGE_VARIATION = 0.2
-_ORPHAN_SELF_DAMAGE_TICK_SECONDS = 1.0 / FPS_TARGET
+_ORPHAN_SELF_DAMAGE_PER_TICK = 5.0
+_ORPHAN_SELF_DAMAGE_VARIATION = 2.0
+_ORPHAN_SELF_DAMAGE_TICK_SECONDS = 0.5
 _OUTSIDE_BIOMASS_SPEED_MULTIPLIER = 0.90
 _LARVA_HATCH_SECONDS = {
     "sporeling": 3.0,
@@ -162,9 +162,9 @@ class Parasite:
     def _update_orphan_status(self, dt: float) -> float:
         """Return the orphan speed multiplier and update its fade/decay.
 
-        Orphan damage is applied in fixed 60 Hz simulation ticks, not as a
-        percentage of max health. Elapsed-time tick accounting preserves the
-        same decay rate through variable frame times and hitches.
+        Once fully orphaned, units take one fixed randomized damage pulse
+        every half-second, independent of frame rate and maximum health.
+        Elapsed-time pulse accounting preserves damage through hitches.
         """
         if not self.orphaned:
             self.color = self.base_color

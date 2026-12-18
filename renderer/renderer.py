@@ -62,6 +62,10 @@ class WorldRenderer:
         if self.game.tree_manager:
             self.game.tree_manager.render(surface, camera)
 
+        # 3.5 Stacks dropped from the inventory or by Z key.
+        if getattr(self.game, 'dropped_items', None):
+            self.game.dropped_items.render(surface, camera)
+
         # 4. Верхние здания (стены, фабрики, турели — объёмные)
         drawn = self.building_renderer.render_upper_layer(surface, camera)
         self.stats['buildings_drawn'] = drawn

@@ -20,6 +20,7 @@ SCAN_E = pygame.KSCAN_E           # 8
 SCAN_I = pygame.KSCAN_I           # 12
 SCAN_R = pygame.KSCAN_R           # 21
 SCAN_Q = pygame.KSCAN_Q           # 20
+SCAN_Z = pygame.KSCAN_Z           # 29
 SCAN_1 = pygame.KSCAN_1           # 30
 SCAN_2 = pygame.KSCAN_2           # 31
 SCAN_3 = pygame.KSCAN_3           # 32
@@ -192,6 +193,8 @@ class InputManager:
             self.actions['enter'] = True
         elif sc == SCAN_I:
             self.actions['inventory'] = True
+        elif sc == SCAN_Z:
+            self.actions['drop_item'] = True
         elif sc == SCAN_R:
             self.actions['rotate'] = True
             self.build_rotation = Direction.rotate_cw(self.build_rotation)
