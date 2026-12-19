@@ -17,6 +17,8 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - 🧬 Mycelids: physical organic cores, settlement levels, distinct defenders, and pink biomass that claims terrain cells.
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
 - ⚙️ A tabbed settings screen: graphics quality and particle presets, display and audio options, interface scale, silent auto-saving, per-tab reset — and fully rebindable controls shown with key caps.
+- 🎞️ A menu-background picker: 22 animated industrial scenes, random rotation that never repeats a scene before all the others (with a selectable set, one fixed scene, or a plain black background) and a switch interval from 2 to 60 seconds.
+- ⏱️ A world-generation screen with a live timer (one decimal, e.g. `11.5 s`), the progress bar and the list of finished generation stages.
 - 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
 - 🖥️ An in-game console overlay (`~` or F10) with 70+ commands in Russian and English (with aliases like `disconnect=leave=quit=q`). Many commands work without cheats (settings, UI, saves), while cheats are enabled by the dedicated `cheats`/`читы` command — showing a 5-second banner above the inventory for every player, a persistent pause-menu indicator, and binding to a specific world/save.
 
@@ -35,6 +37,8 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 | ![Settings screen](docs/screenshots/settings.png) | ![Assembler recipe selection](docs/screenshots/assembler.png) |
 | **Crafting queue** | **Language selection** |
 | ![Crafting queue in progress](docs/screenshots/crafting-queue.png) | ![Language selection screen](docs/screenshots/language-select.png) |
+| **Menu backgrounds** | **World generation** |
+| ![Menu background picker with scene previews](docs/screenshots/menu-background-picker.png) | ![World generation screen with a timer](docs/screenshots/loading.png) |
 
 These are captures from the game in Russian. The factory layout in the first
 image was arranged for illustration; it is not a claim that the displayed
@@ -134,10 +138,12 @@ python tools/capture_screenshots.py
 
 This uses the actual game renderer with a dummy video and audio driver, without
 opening a window or reading/writing your user settings or saves. It generates a
-seeded world and a staged layout and renders seven scenes at 1280×720: `menu`,
-`settings`, `language-select`, `gameplay`, `inventory`, `crafting-queue` and `assembler`. Existing
-files with those names in `docs/screenshots/` are **overwritten**. World scenes
-may take a little time to generate. To choose scenes, language, seed or a
+seeded world and a staged layout and renders nine scenes at 1280×720: `menu`,
+`menu-background-picker`, `settings`, `language-select`, `loading`, `gameplay`,
+`inventory`, `crafting-queue` and `assembler`. Existing files with those names
+in `docs/screenshots/` are **overwritten**. World scenes may take a little time
+to generate; the `loading` scene is a staged stand-in with a fixed progress and
+timer, rendered by the real loading screen. To choose scenes, language, seed or a
 separate output folder:
 
 ```bash

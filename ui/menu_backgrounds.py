@@ -8,11 +8,13 @@ ui/menu_backgrounds.py — Анимированные фоны главного 
 
 Ротация — в функциях ниже: первый фон выбирается случайно, а дальше
 сцены перемешиваются в «мешок» цикла, поэтому сначала показываются те,
-которых в текущем цикле ещё не было.
-В интерфейсе никаких подписей, настроек и горячих клавиш для фонов нет.
+которых в текущем цикле ещё не было. Какие сцены участвуют в ротации,
+как часто она переключается и включена ли она вообще, задаётся
+настройками (Настройки → Графика → «Фоны меню»).
 """
 import math
 import random
+from typing import NamedTuple
 
 import pygame
 
@@ -20,16 +22,22 @@ from config import Colors
 from utils import scale_ui
 
 
-# Сколько секунд показывается один фон, прежде чем начнётся
-# плавный переход к следующему.
-SWITCH_INTERVAL = 7.0
-
 # Длительность кроссфейда между фонами.
 FADE_DURATION = 1.6
 
 # Один цикл ротации — это все сцены по одному разу: они перемешиваются
 # в «мешок» и показываются подряд, так что новый фон всегда приходит
 # раньше уже виденного, а повторов подряд не бывает даже на стыке циклов.
+
+# Интервал смены фона в секундах: значение по умолчанию (его можно менять
+# в настройках), допустимые границы и шаги кнопки «−/+».
+DEFAULT_INTERVAL = 7.0
+# Историческое имя интервала по умолчанию.
+SWITCH_INTERVAL = DEFAULT_INTERVAL
+MIN_INTERVAL = 2.0
+MAX_INTERVAL = 60.0
+INTERVAL_STEPS = (2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0,
+                  15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0)
 
 
 # ============================================================
@@ -93,28 +101,131 @@ def smoothstep(t):
 # ============================================================
 # ВЫБОР СЛЕДУЮЩЕГО
 # ============================================================
-def _roll_index(size, rng):
-    """Случайный индекс 0..size-1 (по умолчанию — глобальный random)."""
+def _valid_scene(index, count):
+    """Индекс сцены, приведённый к диапазону 0..count-1 (None → 0)."""
+    try:
+        return int(index) % int(count)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0
+
+
+def _scene_pool(scenes, count):
+    """Список допустимых сцен: ``scenes`` или все сцены по умолчанию."""
+    if scenes is None:
+        return list(range(count))
+    pool = []
+    for index in scenes:
+        if index is None or isinstance(index, bool):
+            continue
+        try:
+            value = int(index)
+        except (TypeError, ValueError):
+            continue
+        if value not in pool:
+            value %= count
+            if value not in pool:
+                pool.append(value)
+    return pool
+
+
+def normalize_interval(value, default=DEFAULT_INTERVAL):
+    """Интервал смены фона в допустимых пределах (по умолчанию — 7 с)."""
+    try:
+        interval = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if interval != interval:  # NaN
+        return float(default)
+    return max(MIN_INTERVAL, min(MAX_INTERVAL, interval))
+
+
+def step_interval(value, direction):
+    """Следующий/предыдущий шаг интервала (кнопки «−» и «+»)."""
+    current = normalize_interval(value)
+    steps = INTERVAL_STEPS
+    if direction > 0:
+        for step in steps:
+            if step > current + 1e-6:
+                return float(step)
+        return float(steps[-1])
+    for step in reversed(steps):
+        if step < current - 1e-6:
+            return float(step)
+    return float(steps[0])
+
+
+def scenes_from_setting(value):
+    """Набор сцен из настроек: None — все, список — только перечисленные.
+
+    Пустой список — осознанный выбор «ничего не показывать» (чёрный фон),
+    поэтому он остаётся пустым, а не превращается обратно в «все сцены».
+    """
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(sorted(_scene_pool(value, BACKGROUND_COUNT)))
+    return tuple(range(BACKGROUND_COUNT))
+
+
+class BackgroundOptions(NamedTuple):
+    """Настройки фонов главного меню в нормализованном виде."""
+
+    mode: str            # "random" | "single"
+    scene: int           # сцена для режима "single"
+    scenes: tuple        # допустимые сцены для рандома (пусто = чёрный фон)
+    interval: float      # секунды между сменами в рандоме
+
+    @property
+    def random(self):
+        return self.mode == "random"
+
+    @property
+    def blank(self):
+        """Рандом включён, но ни одна сцена не выбрана — чёрный фон."""
+        return self.mode == "random" and not self.scenes
+
+
+def read_background_options(settings):
+    """Прочитать настройки фонов из словаря игры (с нормализацией)."""
+    settings = settings or {}
+    mode = settings.get("menu_bg_mode", "random")
+    if mode not in ("random", "single"):
+        mode = "random"
+    return BackgroundOptions(
+        mode=mode,
+        scene=_valid_scene(settings.get("menu_bg_scene", 0), BACKGROUND_COUNT),
+        scenes=scenes_from_setting(settings.get("menu_bg_scenes")),
+        interval=normalize_interval(settings.get("menu_bg_interval")),
+    )
+
+
+def _roll_index(pool, rng):
+    """Случайный элемент ``pool`` (по умолчанию — глобальный random)."""
     roll = rng.random() if rng is not None else random.random()
-    index = int(roll * size)
-    return size - 1 if index >= size else max(0, index)
+    index = int(roll * len(pool))
+    return pool[len(pool) - 1 if index >= len(pool) else max(0, index)]
 
 
-def pick_starting_background(rng=None, count=None):
+def pick_starting_background(rng=None, count=None, scenes=None):
     """Случайная стартовая сцена: первым может оказаться любой фон."""
     total_count = count if count is not None else BACKGROUND_COUNT
     if total_count <= 1:
         return 0
-    return _roll_index(total_count, rng)
+    pool = _scene_pool(scenes, total_count)
+    if not pool:
+        return 0
+    return _roll_index(pool, rng)
 
 
-def build_background_cycle(current=None, recent=(), rng=None, count=None):
+def build_background_cycle(current=None, recent=(), rng=None, count=None,
+                           scenes=None):
     """Перемешать полный цикл сцен («мешок»).
 
-    Возвращается список всех сцен в случайном порядке: за цикл каждая
-    сцена показывается ровно один раз, поэтому новые фоны всегда идут
-    раньше уже виденных, а один и тот же фон не повторяется, пока не
-    пройдут все остальные.
+    Возвращается список сцен в случайном порядке: за цикл каждая сцена
+    показывается ровно один раз, поэтому новые фоны всегда идут раньше
+    уже виденных, а один и тот же фон не повторяется, пока не пройдут все
+    остальные.
+
+    ``scenes`` ограничивает набор сцен (например, выбранными в настройках);
+    пустой набор — это чёрный фон, для него возвращается пустой список.
 
     В начале списка не оказываются ``current`` и сцены из ``recent``
     (то, что было на экране перед этим), так что новый цикл не начинается
@@ -125,9 +236,9 @@ def build_background_cycle(current=None, recent=(), rng=None, count=None):
     или None для глобального random.
     """
     total_count = count if count is not None else BACKGROUND_COUNT
-    if total_count <= 1:
-        return []
-    deck = list(range(total_count))
+    deck = _scene_pool(scenes, total_count)
+    if len(deck) <= 1:
+        return deck
     if rng is not None:
         rng.shuffle(deck)
     else:
@@ -135,18 +246,19 @@ def build_background_cycle(current=None, recent=(), rng=None, count=None):
 
     blocked = set()
     if current is not None:
-        blocked.add(int(current) % total_count)
+        blocked.add(_valid_scene(current, total_count))
     for index in (recent or ()):
-        if index is None:
+        if index is None or isinstance(index, bool):
             continue
-        index = int(index)
-        if 0 <= index < total_count:
-            blocked.add(index)
+        try:
+            blocked.add(int(index) % total_count)
+        except (TypeError, ValueError):
+            continue
     # Уводим только что показанные сцены из начала цикла.
-    for position in range(min(len(blocked), total_count - 1)):
+    for position in range(min(len(blocked), len(deck) - 1)):
         if deck[position] not in blocked:
             continue
-        for other in range(position + 1, total_count):
+        for other in range(position + 1, len(deck)):
             if deck[other] not in blocked:
                 deck[position], deck[other] = deck[other], deck[position]
                 break
@@ -1796,6 +1908,32 @@ BACKGROUND_DRAWERS = (
 )
 
 BACKGROUND_COUNT = len(BACKGROUND_DRAWERS)
+
+# Ключи переводов с названиями сцен — для выбора фонов в настройках.
+BACKGROUND_NAMES = (
+    "bg_scene_gears",
+    "bg_scene_conveyors",
+    "bg_scene_stacks",
+    "bg_scene_power_grid",
+    "bg_scene_furnace",
+    "bg_scene_steam",
+    "bg_scene_night",
+    "bg_scene_biomass",
+    "bg_scene_pumpjacks",
+    "bg_scene_ashfall",
+    "bg_scene_train",
+    "bg_scene_drill_field",
+    "bg_scene_wind_farm",
+    "bg_scene_lab",
+    "bg_scene_rocket_pad",
+    "bg_scene_rain_refinery",
+    "bg_scene_blueprint",
+    "bg_scene_hive",
+    "bg_scene_smelter_pour",
+    "bg_scene_radar",
+    "bg_scene_solar_dawn",
+    "bg_scene_clockwork",
+)
 
 
 def draw_background(surface, index, t, sw=None, sh=None):

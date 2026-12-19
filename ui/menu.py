@@ -21,10 +21,10 @@ from core.translations import t, set_language
 from paths import resource_path
 from ui.menu_backgrounds import (
     FADE_DURATION,
-    SWITCH_INTERVAL,
     build_background_cycle,
     draw_background,
     pick_starting_background,
+    read_background_options,
     smoothstep,
 )
 from ui.settings_screen import SettingsScreen
@@ -232,13 +232,22 @@ class MainMenu:
         # Автоматическая ротация фоновых сцен. Стартовая сцена выбирается
         # случайно, а дальше идёт «мешок» цикла: все сцены по одному разу
         # в случайном порядке, поэтому новые показываются раньше виденных.
+        # Режим, набор сцен и интервал берутся из настроек (Графика →
+        # «Фоны меню») и перечитываются на лету в _sync_background_options.
         self._bg_timer = 0.0
         self._bg_switch_timer = 0.0
         self._bg_rng = random.Random()
-        self._bg_current = pick_starting_background(self._bg_rng)
+        self._bg_options = read_background_options(game.settings)
+        if self._bg_options.mode == 'single':
+            self._bg_current = self._bg_options.scene
+        else:
+            self._bg_current = pick_starting_background(
+                self._bg_rng, scenes=self._bg_options.scenes,
+            )
         self._bg_previous = None
         self._bg_deck = build_background_cycle(
             self._bg_current, rng=self._bg_rng,
+            scenes=self._bg_options.scenes,
         )
         self._bg_from = None
         self._bg_transition_elapsed = 0.0
@@ -580,43 +589,93 @@ class MainMenu:
                 logger.warning("Could not save settings from the menu.",
                                exc_info=True)
 
+    def _switch_background_to(self, index):
+        """Плавно перевести фон на ``index`` (с кроссфейдом из текущего)."""
+        if index == self._bg_current:
+            return
+        self._bg_previous = self._bg_current
+        self._bg_from = self._bg_current
+        self._bg_current = index
+        self._bg_transition_elapsed = 0.0
+
     def _start_next_background(self):
         """Выбрать следующую сцену; переключение доступно только таймеру."""
+        allowed = self._bg_options.scenes
+        if not allowed or self._bg_options.mode != 'random':
+            return
         if not self._bg_deck:
             # Цикл закончился: перемешиваем новый, не начиная его со сцены,
             # которая только что была на экране.
             self._bg_deck = build_background_cycle(
                 self._bg_current, recent=(self._bg_previous,),
-                rng=self._bg_rng,
+                rng=self._bg_rng, scenes=allowed,
             )
         if not self._bg_deck:
             return
         next_index = self._bg_deck.pop(0)
-        self._bg_previous = self._bg_current
-        self._bg_from = self._bg_current
-        self._bg_current = next_index
-        self._bg_transition_elapsed = 0.0
+        self._switch_background_to(next_index)
+
+    def _sync_background_options(self):
+        """Перечитать настройки фонов и мягко применить изменения."""
+        options = read_background_options(self.game.settings)
+        if options == self._bg_options:
+            return
+        self._bg_options = options
+        self._bg_switch_timer = 0.0
+        if options.mode == 'single':
+            # Один выбранный фон: ротация выключена.
+            self._bg_deck = []
+            self._switch_background_to(options.scene)
+            return
+        if not options.scenes:
+            # Ничего не выбрано — чёрный фон, кроссфейд не нужен.
+            self._bg_deck = []
+            self._bg_from = None
+            self._bg_transition_elapsed = 0.0
+            return
+        # Набор сцен для рандома мог измениться: начинаем новый цикл.
+        if self._bg_current not in options.scenes:
+            self._switch_background_to(pick_starting_background(
+                self._bg_rng, scenes=options.scenes,
+            ))
+        self._bg_deck = build_background_cycle(
+            self._bg_current, recent=(self._bg_previous,),
+            rng=self._bg_rng, scenes=options.scenes,
+        )
+
+    def _advance_fade(self, step):
+        """Досчитать кроссфейд между сценами."""
+        if self._bg_from is None:
+            return
+        self._bg_transition_elapsed += step
+        if self._bg_transition_elapsed >= FADE_DURATION:
+            self._bg_from = None
+            self._bg_transition_elapsed = 0.0
 
     def _update_backgrounds(self, dt):
-        """Продвинуть анимацию и переключать сцены ровно раз в 7 секунд."""
+        """Продвинуть анимацию и переключать сцены по интервалу из настроек."""
         dt = max(0.0, float(dt))
+        self._sync_background_options()
         self._bg_timer += dt
+
+        # Одиночный фон и «чёрный» вариант не ротируются — только анимация.
+        if self._bg_options.mode != 'random' or not self._bg_options.scenes:
+            self._advance_fade(dt)
+            return
+
+        interval = self._bg_options.interval
         remaining = dt
 
         # Обрабатываем и большие dt без пропуска периода ротации.
         while remaining > 1e-9:
-            until_switch = max(0.0, SWITCH_INTERVAL - self._bg_switch_timer)
+            until_switch = max(0.0, interval - self._bg_switch_timer)
             step = min(remaining, until_switch)
             self._bg_switch_timer += step
             remaining -= step
 
-            if self._bg_from is not None:
-                self._bg_transition_elapsed += step
-                if self._bg_transition_elapsed >= FADE_DURATION:
-                    self._bg_from = None
-                    self._bg_transition_elapsed = 0.0
+            self._advance_fade(step)
 
-            if self._bg_switch_timer >= SWITCH_INTERVAL - 1e-9:
+            if self._bg_switch_timer >= interval - 1e-9:
                 self._bg_switch_timer = 0.0
                 self._start_next_background()
 
@@ -656,6 +715,10 @@ class MainMenu:
     def _draw_background(self, surface):
         """Нарисовать текущий фон и, если нужно, плавный кроссфейд."""
         sw, sh = surface.get_size()
+        # Рандом включён, но ни одна сцена не выбрана — просто чёрный фон.
+        if self._bg_options.blank:
+            surface.fill((0, 0, 0))
+            return
         if self._bg_from is None:
             draw_background(surface, self._bg_current, self._bg_timer, sw, sh)
             return

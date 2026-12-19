@@ -21,6 +21,8 @@ from core.input_manager import RESERVED_SCANCODES
 from core.translations import t, set_language
 from renderer.keycap_icons import get_keycap, scancode_display_name
 from renderer.lucide_icons import get_lucide_icon
+from ui.menu_background_settings import MenuBackgroundScreen, scene_label
+from ui.menu_backgrounds import BACKGROUND_COUNT, read_background_options
 from utils import create_font, draw_text, scale_ui
 
 
@@ -37,6 +39,7 @@ TAB_RESET_KEYS = {
         "low_quality_mode", "particle_density", "render_distance",
         "max_biters_rendered", "show_grid", "show_pollution",
         "show_power_areas", "show_minimap", "show_fps",
+        "menu_bg_mode", "menu_bg_scene", "menu_bg_scenes", "menu_bg_interval",
     ),
     "audio": (
         "master_volume", "music_volume", "sfx_volume",
@@ -118,6 +121,8 @@ class SettingsScreen:
         self._status = ""              # короткое сообщение в нижней панели
         self._status_timer = 0.0
         self._inp = None
+        # Экран выбора фонов главного меню (Настройки → Графика).
+        self.menu_bg = MenuBackgroundScreen(game, owner=self)
         self.refresh_fonts()
 
     # ================================================================
@@ -130,6 +135,8 @@ class SettingsScreen:
         self.font_tiny = create_font(11)
 
     def update(self, dt: float):
+        if self.menu_bg.active:
+            self.menu_bg.update(dt)
         if self._status_timer > 0:
             self._status_timer = max(0.0, self._status_timer - dt)
             if self._status_timer == 0:
@@ -194,6 +201,11 @@ class SettingsScreen:
             toggle("vsync", "rotate-cw", "settings_vsync")
 
         elif self.tab == "graphics":
+            header("sparkles", "settings_section_menu")
+            rows.append({"kind": "action", "id": "act_menu_bg",
+                         "action": "menu_bg", "icon": "palette",
+                         "label": "settings_menu_bg",
+                         "get": self._menu_bg_summary})
             header("wrench", "settings_section_performance")
             dropdown("dd_quality", "tool-case", "settings_quality",
                      self._match_quality_preset,
@@ -245,6 +257,18 @@ class SettingsScreen:
                              "label": KEYBIND_LABELS.get(action, action)})
 
         return rows
+
+    def _menu_bg_summary(self):
+        """Короткое описание текущих фонов для строки настроек."""
+        options = read_background_options(self.game.settings)
+        if options.mode == "single":
+            return t("menu_bg_summary_single").format(
+                name=scene_label(options.scene))
+        if options.blank:
+            return t("menu_bg_summary_blank")
+        return t("menu_bg_summary_random").format(
+            n=len(options.scenes), total=BACKGROUND_COUNT,
+            interval=options.interval)
 
     # ---- Пресеты качества/частиц ----
     def _match_quality_preset(self):
@@ -717,6 +741,12 @@ class SettingsScreen:
                     f"{scancode_display_name(captured)}")
             return None
 
+        # ---- Экран выбора фонов (оверлей поверх вкладок) ----
+        if self.menu_bg.active:
+            if self.menu_bg.handle_input(inp) == "close":
+                self._mark_dirty()
+            return None
+
         # ---- Модальные окна ----
         if self._modal is not None:
             return self._handle_modal_input(inp, mouse, clicked)
@@ -811,7 +841,10 @@ class SettingsScreen:
                         self._compute_dropdown_layout()
                     break
                 elif kind == "action" and clicked:
-                    self._open_nickname_modal(inp)
+                    if row.get("action") == "menu_bg":
+                        self.menu_bg.open()
+                    else:
+                        self._open_nickname_modal(inp)
                     break
                 elif kind == "keybind" and clicked:
                     self._capture_action = row["action"]
@@ -938,6 +971,7 @@ class SettingsScreen:
             self._render_reset_modal(surface)
         if self._inp is not None and self._inp.capture_armed:
             self._render_capture_modal(surface)
+        self.menu_bg.render(surface)
 
     def _draw_title(self, surface):
         sw = self._sw

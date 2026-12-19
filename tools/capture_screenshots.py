@@ -15,13 +15,25 @@ sys.path.insert(0, str(ROOT))
 import pygame
 
 from config import DEFAULT_SETTINGS, ItemType, TILE_SIZE
-from core.game import BUILDING_CLASSES, Game, GameState
+from core.game import (BUILDING_CLASSES, LOADING_HOLD_TIME, Game,
+                       GameState)
+from core.translations import set_language
 from world.world_gen import WorldGenerator
 from systems.crafting import CraftingSystem
 from ui.menu_backgrounds import FADE_DURATION
 
-SCENES = ('menu', 'settings', 'language-select', 'gameplay', 'inventory', 'crafting-queue', 'assembler')
+SCENES = ('menu', 'menu-background-picker', 'settings', 'language-select',
+          'loading', 'gameplay', 'inventory', 'crafting-queue', 'assembler')
 WORLD_SCENES = {'gameplay', 'inventory', 'crafting-queue', 'assembler'}
+# Сцены, которым нужен таймер генерации (снимок экрана «Генерация мира»).
+LOADING_PREVIEW = {
+    'progress': 0.62,
+    'elapsed': 6.4,
+    'message': 'Генерация нефти...',
+    'stages': ['Инициализация чанков...', 'Настройка биомов...',
+               'Генерация озёр...', 'Расчёт глубины воды...',
+               'Генерация жил угля...', 'Генерация жил железа...'],
+}
 
 
 class MemorySettings:
@@ -36,6 +48,7 @@ def create_game(language):
     screen = pygame.display.set_mode((1280, 720))
     settings = dict(DEFAULT_SETTINGS, language=language, first_launch=False,
                     screen_width=1280, screen_height=720, show_grid=False)
+    set_language(language)
     return Game(screen, pygame.time.Clock(), settings, MemorySettings())
 
 
@@ -56,7 +69,9 @@ def prepare_world(game, seed):
     finally:
         game_module.WorldGenerator = original
 
-    game.update(0.016)  # Finish loading using the real game state transition.
+    # The loading screen holds the finished timer for a moment so the
+    # generation time is readable; step past it to enter the world.
+    game.update(LOADING_HOLD_TIME + 0.1)
     tx = int(game.player.x // TILE_SIZE)
     ty = int(game.player.y // TILE_SIZE)
     # A staged showcase, not a claim that the production line is operational.
@@ -90,6 +105,40 @@ def capture_scene(game, scene, assembler):
         game.state = GameState.MENU
         game.menu.screen = {'menu': 'main', 'settings': 'settings',
                             'language-select': 'language_select'}[scene]
+        # Оверлей фонов мог остаться открытым после соседней сцены.
+        game.menu.settings_screen.menu_bg.close()
+        game.render()
+        return
+
+    if scene == 'menu-background-picker':
+        # Настройки → Графика → «Фоны меню» (оверлей выбора сцен).
+        game.state = GameState.MENU
+        game.menu.screen = 'settings'
+        screen = game.menu.settings_screen
+        screen.tab = 'graphics'
+        screen._layout_key = None
+        screen.menu_bg.open()
+        # Превью обновляются порциями по два за кадр — прогреваем сетку.
+        for _ in range(len(screen.menu_bg._rects.get('tiles', ())) // 2 + 2):
+            screen.menu_bg.update(0.016)
+        game.render()
+        return
+
+    if scene == 'loading':
+        # Экран генерации мира (стенд-ин для снимка: прогресс и таймер
+        # выставлены вручную, рендер — настоящий).
+        # Сбрасываем возможную предыдущую генерацию (prepare_world мог
+        # успеть создать мир для других сцен).
+        game.state = GameState.LOADING
+        game._loading_done = False
+        game._loading_error = None
+        game._loading_final_time = None
+        game._loading_hold = 0.0
+        game._loading_progress = LOADING_PREVIEW['progress']
+        game._loading_elapsed = LOADING_PREVIEW['elapsed']
+        game._loading_stages = list(LOADING_PREVIEW['stages'])
+        game._loading_message = LOADING_PREVIEW['message']
+        game._loading_anim = 1.4
         game.render()
         return
 

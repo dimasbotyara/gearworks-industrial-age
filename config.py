@@ -655,6 +655,15 @@ DEFAULT_SETTINGS = {
     "low_quality_mode": False,
     # Скорость колеса масштабирования камеры (за один щелчок).
     "zoom_speed": 0.1,
+    # ---- Фоны главного меню (Настройки → Графика → «Фоны меню») ----
+    # "random" — случайная ротация, "single" — всегда один выбранный фон.
+    "menu_bg_mode": "random",
+    # Сцена для режима "single".
+    "menu_bg_scene": 0,
+    # Сцены, участвующие в рандоме: None — все, [] — чёрный фон.
+    "menu_bg_scenes": None,
+    # Интервал смены фона в рандоме, секунды.
+    "menu_bg_interval": 7.0,
     # Пусто = дополнить DEFAULT_KEYBINDS при загрузке (см. save/settings.py).
     "keybinds": {},
     "language": "en",
