@@ -366,17 +366,14 @@ def _memory_text(memory_mb: Optional[int]) -> str:
 
 
 def _cores_text(cores: Optional[int]) -> str:
+    """Только ASCII: логи печатаются в консоль Windows с cp1251/cp1252."""
     if not cores:
         return ""
-    if cores % 10 == 1 and cores % 100 != 11:
-        return f"{cores} ядро"
-    if cores % 10 in (2, 3, 4) and not 12 <= cores % 100 <= 14:
-        return f"{cores} ядра"
-    return f"{cores} ядер"
+    return f"{cores} core" if cores == 1 else f"{cores} cores"
 
 
 def format_cpu_line(info: Dict[str, object]) -> str:
-    """``Intel(R) Core(TM)2 Duo ... (2 ядра, 3.0 GB RAM)``."""
+    """``Intel(R) Core(TM)2 Duo ... (2 cores, 3.0 GB RAM)``."""
     line = str(info.get("cpu") or UNKNOWN)
     details = [text for text in (_cores_text(info.get("cores")),
                                  _memory_text(info.get("memory_mb")))
@@ -387,7 +384,12 @@ def format_cpu_line(info: Dict[str, object]) -> str:
 
 
 def format_log_lines(info: Dict[str, object]) -> List[str]:
-    """Строки стартового лога: версия, ОС, процессор, видеокарта, Python."""
+    """Строки стартового лога: версия, ОС, процессор, видеокарта, Python.
+
+    Логи всегда на английском и только ASCII: консоль Windows с кодировкой
+    cp1251/cp1252 иначе падает на кириллице (а кириллица в именах железок
+    встречается). Русские подписи остаются только в игровом интерфейсе.
+    """
     return [
         f"Version: v{info['version']} ({info['title']})",
         f"OS: {info['os']} [{info['arch']}]",

@@ -134,7 +134,7 @@ class SystemReportTests(unittest.TestCase):
         self.assertIn(f"({WINDOW_TITLE})", text)
         self.assertIn("OS: Debian GNU/Linux 12 [x86_64]", text)
         self.assertIn("CPU: Intel(R) Core(TM)2 Duo CPU T9300 @ 2.50GHz", text)
-        self.assertIn("2 ядра", text)
+        self.assertIn("2 cores", text)
         self.assertIn("3.0 GB RAM", text)
         self.assertIn("GPU: NVIDIA GeForce 8400M GS", text)
         self.assertIn("Python: 3.11.2", text)
@@ -144,7 +144,7 @@ class SystemReportTests(unittest.TestCase):
                           memory_mb=None, cores=1)
         lines = system_info.format_log_lines(info)
         self.assertEqual(len(lines), 5)
-        self.assertIn("CPU: unknown (1 ядро)", '\n'.join(lines))
+        self.assertIn("CPU: unknown (1 core)", '\n'.join(lines))
         self.assertIn("GPU: unknown", '\n'.join(lines))
 
     def test_overlay_lines_are_compact(self):
@@ -156,11 +156,18 @@ class SystemReportTests(unittest.TestCase):
         self.assertIn('x2', lines[2])
         self.assertEqual(lines[3], "GPU: NVIDIA GeForce 8400M GS")
 
-    def test_cores_plural_forms(self):
-        cases = {1: '1 ядро', 2: '2 ядра', 4: '4 ядра', 5: '5 ядер',
-                 11: '11 ядер', 12: '12 ядер', 21: '21 ядро', 22: '22 ядра'}
-        for cores, expected in cases.items():
-            self.assertEqual(system_info._cores_text(cores), expected)
+    def test_cores_text_is_ascii(self):
+        self.assertEqual(system_info._cores_text(1), '1 core')
+        for cores in (2, 4, 5, 11, 12, 21, 22):
+            self.assertEqual(system_info._cores_text(cores), f'{cores} cores')
+
+    def test_log_lines_are_pure_ascii(self):
+        """Консоль Windows с cp1251/cp1252 не должна падать на логе."""
+        info = self._info(cpu='Intel(R) Core(TM)2 Duo CPU T9300 @ 2.50GHz',
+                          gpu='NVIDIA GeForce 8400M GS',
+                          os='Debian GNU/Linux 12 (bookworm)')
+        for line in system_info.format_log_lines(info):
+            self.assertTrue(line.isascii(), line)
 
     def test_memory_text_formats(self):
         self.assertEqual(system_info._memory_text(None), '')
