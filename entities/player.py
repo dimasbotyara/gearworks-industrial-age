@@ -7,7 +7,7 @@ import pygame
 from config import (
     Colors, TILE_SIZE, PLAYER_SPEED, PLAYER_HEALTH,
     PLAYER_INVENTORY_SIZE, PLAYER_MINING_SPEED, PLAYER_MINING_RANGE,
-    ItemType, Direction, STARTING_ITEMS, TileType
+    ItemType, Direction, STARTING_ITEMS, TileType, HOTBAR_SLOTS
 )
 from entities.inventory import Inventory, ItemStack
 from utils import normalize, clamp, world_to_tile, distance
@@ -497,7 +497,7 @@ class Player:
             index = int(self.selected_hotbar_slot)
         except (TypeError, ValueError):
             index = -1
-        if not 0 <= index < min(9, self.inventory.size):
+        if not 0 <= index < min(HOTBAR_SLOTS, self.inventory.size):
             self.selected_hotbar_slot = -1
             self.selected_item = None
             return None
@@ -1186,7 +1186,7 @@ class Player:
                 hotbar_slot = int(data.get('selected_hotbar_slot', -1))
             except (TypeError, ValueError):
                 hotbar_slot = -1
-            if 0 <= hotbar_slot < min(9, self.inventory.size):
+            if 0 <= hotbar_slot < min(HOTBAR_SLOTS, self.inventory.size):
                 self.selected_hotbar_slot = hotbar_slot
                 stack = self.inventory.slots[hotbar_slot]
                 actual_item = None if stack.is_empty() else stack.item_type

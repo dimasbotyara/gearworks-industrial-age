@@ -18,6 +18,7 @@ from config import DEFAULT_SETTINGS, ItemType, TILE_SIZE
 from core.game import BUILDING_CLASSES, Game, GameState
 from world.world_gen import WorldGenerator
 from systems.crafting import CraftingSystem
+from ui.menu_backgrounds import FADE_DURATION
 
 SCENES = ('menu', 'settings', 'language-select', 'gameplay', 'inventory', 'crafting-queue', 'assembler')
 WORLD_SCENES = {'gameplay', 'inventory', 'crafting-queue', 'assembler'}
@@ -129,6 +130,13 @@ def main(argv=None):
     game = None
     try:
         game = create_game(args.language)
+        # The menu now starts on a random scene; pin the first one so the
+        # documented screenshots stay reproducible between runs.
+        game.menu._bg_current = 0
+        game.menu._bg_previous = None
+        game.menu._bg_from = None
+        game.menu._bg_deck = []
+        game.menu._bg_transition_elapsed = FADE_DURATION
         # Initialise translations even when capturing a world scene only.
         game.menu.update(0.1)
         assembler = prepare_world(game, args.seed) if WORLD_SCENES.intersection(args.scenes) else None

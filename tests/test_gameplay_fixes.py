@@ -237,13 +237,13 @@ class ToolRequirementTests(unittest.TestCase):
         self.assertIsNone(game._demolish_target)
         self.assertIs(game.grid.get_building_at(22, 20), wall)
 
-    def test_all_nine_hotbar_slots_select_real_inventory_stacks(self):
+    def test_all_eight_hotbar_slots_select_real_inventory_stacks(self):
         game = make_game()
         game.player.inventory.clear()
         items = [
             ItemType.WOOD, ItemType.WALL, ItemType.STONE,
             ItemType.CONVEYOR, ItemType.COAL, ItemType.DRILL_BURNER,
-            ItemType.IRON_PLATE, ItemType.FURNACE_STONE, ItemType.AMMO_NORMAL,
+            ItemType.IRON_PLATE, ItemType.FURNACE_STONE,
         ]
         for slot, item_type in zip(game.player.inventory.slots, items):
             slot.add(item_type, 2)
@@ -261,11 +261,17 @@ class ToolRequirementTests(unittest.TestCase):
             self.assertIsNone(game.input.build_item)
 
         # Selecting an empty physical slot remains an empty-hand selection.
-        game.player.inventory.slots[8].clear()
-        self.assertFalse(game._handle_hotbar(8))
-        self.assertEqual(game.player.selected_hotbar_slot, 8)
+        game.player.inventory.slots[7].clear()
+        self.assertFalse(game._handle_hotbar(7))
+        self.assertEqual(game.player.selected_hotbar_slot, 7)
         self.assertIsNone(game.player.selected_item)
         self.assertIsNone(game.player.get_held_item())
+        self.assertFalse(game._handle_hotbar(7))
+        self.assertEqual(game.player.selected_hotbar_slot, -1)
+
+        # The ninth inventory slot is no longer part of the quickbar.
+        game.player.inventory.slots[8].clear()
+        game.player.inventory.slots[8].add(ItemType.AMMO_NORMAL, 2)
         self.assertFalse(game._handle_hotbar(8))
         self.assertEqual(game.player.selected_hotbar_slot, -1)
 

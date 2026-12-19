@@ -3,7 +3,7 @@ import math
 
 import pygame
 
-from config import Colors, ItemType, RECIPES
+from config import Colors, ItemType, RECIPES, HOTBAR_SLOTS
 from entities.building_inventory import BuildingInventoryAdapter
 from entities.items import get_item_name, get_item_icon
 from renderer.lucide_icons import get_lucide_icon
@@ -536,7 +536,7 @@ class BuildingUI:
                     draw_text(surface, str(stack.count), rect.right - 2,
                               rect.bottom - 1, self.font_tiny,
                               Colors.UI_TEXT, anchor='bottomright')
-            if index < 9:
+            if index < HOTBAR_SLOTS:
                 draw_text(surface, str(index + 1), rect.x + 2, rect.y + 1,
                           self.font_tiny, Colors.UI_TEXT_DIM)
 

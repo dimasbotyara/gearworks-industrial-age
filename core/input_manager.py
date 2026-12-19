@@ -305,7 +305,9 @@ class InputManager:
             # F10 — фиксированная альтернатива консоли («~» переназначаем).
             self.actions['console_toggle'] = True
             return
-        if SCAN_1 <= sc <= SCAN_9:
+        if SCAN_1 <= sc <= SCAN_8:
+            # Клавиша 9 больше не закреплена за хотбаром (в нём восемь
+            # слотов), но остаётся зарезервированной для меню.
             self.actions['hotbar'] = sc - SCAN_1
             return
 

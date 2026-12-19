@@ -3,7 +3,7 @@ ui/hud.py — HUD: панель здоровья, энергия, инвента
 индикатор исследования, обратный отсчёт ракеты.
 """
 import pygame
-from config import Colors, ItemType, TILE_SIZE
+from config import Colors, ItemType, TILE_SIZE, HOTBAR_SLOTS
 from utils import draw_text, create_font, draw_progress_bar
 from entities.items import get_item_name, get_item_icon, ITEM_ICON_COLORS
 from renderer.lucide_icons import get_lucide_icon
@@ -99,13 +99,18 @@ class HUD:
                       y + 18, self.font_small, Colors.UI_TEXT_DIM)
 
     def _hotbar_layout(self, sw, sh, player=None):
-        slot_size = min(self.hotbar_slot_size, max(18, (sw - 24 - 8 * 4) // 9))
         gap = scale_ui(4)
-        total_w = 9 * slot_size + 8 * gap
+        # Слоты всегда помещаются в ширину экрана даже на маленьких окнах.
+        slot_size = min(
+            self.hotbar_slot_size,
+            max(18, (sw - 24 - (HOTBAR_SLOTS - 1) * 4) // HOTBAR_SLOTS),
+        )
+        total_w = HOTBAR_SLOTS * slot_size + (HOTBAR_SLOTS - 1) * gap
         start_x = (sw - total_w) // 2
         y = sh - slot_size - 10
         rects = [pygame.Rect(start_x + i * (slot_size + gap), y,
-                             slot_size, slot_size) for i in range(9)]
+                             slot_size, slot_size)
+                 for i in range(HOTBAR_SLOTS)]
         return rects, slot_size, gap, total_w, start_x, y
 
     def handle_input(self, inp):
@@ -121,7 +126,7 @@ class HUD:
         return False
 
     def _render_hotbar(self, surface, sw, sh, player):
-        """Draw the first nine real inventory stacks as the quickbar."""
+        """Draw the first HOTBAR_SLOTS real inventory stacks as the quickbar."""
         rects, slot_size, gap, total_w, start_x, y = self._hotbar_layout(
             sw, sh, player
         )
@@ -157,7 +162,7 @@ class HUD:
                       Colors.UI_TEXT_DIM)
 
         draw_text(surface,
-                  "1–9: выбрать / снять выбор | ЛКМ: использовать | R: поворот | ПКМ: добыча / снос",
+                  "1–8: выбрать / снять выбор | ЛКМ: использовать | R: поворот | ПКМ: добыча / снос",
                   sw // 2, y - 16, self.font_small, Colors.UI_TEXT_DIM,
                   anchor='center')
 

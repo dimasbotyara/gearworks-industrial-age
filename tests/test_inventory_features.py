@@ -176,19 +176,25 @@ class InventoryFeatureTests(unittest.TestCase):
                 ))
                 ui.render(game.screen, game.player)
 
-    def test_number_keys_emit_all_nine_quickbar_indices(self):
+    def test_number_keys_emit_all_eight_quickbar_indices(self):
         inp = InputManager()
-        for index in range(9):
+        for index in range(8):
             inp.update([pygame.event.Event(
                 pygame.KEYDOWN, scancode=pygame.KSCAN_1 + index,
                 key=pygame.K_1 + index,
             )], None)
             self.assertEqual(inp.get_action('hotbar'), index)
 
+        # The freed "9" key must not report a ninth hotbar slot.
+        inp.update([pygame.event.Event(
+            pygame.KEYDOWN, scancode=pygame.KSCAN_9, key=pygame.K_9,
+        )], None)
+        self.assertIsNone(inp.get_action('hotbar'))
+
     def test_hud_hotbar_click_uses_the_game_selection_handler(self):
         game, _ = self.make_ui((640, 360))
-        game.player.inventory.slots[8].clear()
-        game.player.inventory.slots[8].add(ItemType.WALL, 2)
+        game.player.inventory.slots[7].clear()
+        game.player.inventory.slots[7].add(ItemType.WALL, 2)
 
         def select_slot(index):
             game.player.selected_hotbar_slot = index
@@ -201,18 +207,18 @@ class InventoryFeatureTests(unittest.TestCase):
         game._handle_hotbar = select_slot
         hud = HUD(game)
         rects, *_ = hud._hotbar_layout(640, 360, game.player)
-        game.input.mouse_screen = rects[8].center
+        game.input.mouse_screen = rects[7].center
         game.input.mouse_left_pressed = True
         self.assertTrue(hud.handle_input(game.input))
-        self.assertEqual(game.player.selected_hotbar_slot, 8)
+        self.assertEqual(game.player.selected_hotbar_slot, 7)
         self.assertEqual(game.player.selected_item, ItemType.WALL)
 
     def test_player_save_round_trip_preserves_equipment_cursor_and_real_quickbar(self):
         player = Player(123, 456, 'Save tester')
         player.axe = None
-        player.inventory.slots[8].clear()
-        player.inventory.slots[8].add(ItemType.WOOD, 17)
-        player.selected_hotbar_slot = 8
+        player.inventory.slots[7].clear()
+        player.inventory.slots[7].add(ItemType.WOOD, 17)
+        player.selected_hotbar_slot = 7
         player.sync_hotbar_selection()
         player.cursor_stack = ItemStack(ItemType.WOOD, 17)
         saved = json.loads(json.dumps(player.to_dict()))
@@ -223,9 +229,18 @@ class InventoryFeatureTests(unittest.TestCase):
         self.assertEqual(restored.pickaxe, ItemType.PICKAXE)
         self.assertEqual(restored.cursor_stack.to_dict(),
                          {'type': ItemType.WOOD, 'count': 17})
-        self.assertEqual(restored.inventory.slots[8].item_type, ItemType.WOOD)
-        self.assertEqual(restored.selected_hotbar_slot, 8)
+        self.assertEqual(restored.inventory.slots[7].item_type, ItemType.WOOD)
+        self.assertEqual(restored.selected_hotbar_slot, 7)
         self.assertEqual(restored.selected_item, ItemType.WOOD)
+
+        # Old saves may still point at the former ninth slot: with an
+        # eight-slot quickbar the selection is dropped instead of restored.
+        legacy_slot = json.loads(json.dumps(saved))
+        legacy_slot['selected_hotbar_slot'] = 8
+        clamped = Player(0, 0)
+        clamped.load_from_dict(legacy_slot)
+        self.assertEqual(clamped.selected_hotbar_slot, -1)
+        self.assertIsNone(clamped.selected_item)
 
         # A pre-equipment save is compatible and starts with both work tools.
         legacy = Player(0, 0)
