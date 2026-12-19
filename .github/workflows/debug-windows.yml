@@ -19,18 +19,30 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements-build.txt
-      - name: Run tests and capture output
+      - name: Build
+        shell: bash
+        run: pyinstaller --noconfirm --clean gearworks.spec > build.log 2>&1; tail -c 3000 build.log
+      - name: Run packaged smoke test and capture output
         shell: bash
         run: |
           set +e
-          python -m unittest discover -s tests -v > tests.log 2>&1
+          executable="$GITHUB_WORKSPACE/dist/Gearworks/Gearworks.exe"
+          cd "$RUNNER_TEMP"
+          "$executable" --smoke-test > smoke.out 2> smoke.err
           status=$?
-          echo "exit=$status"
-          tail -c 55000 tests.log > tests-tail.log
           {
-            echo "Windows test run exit code: $status"
+            echo "Smoke test exit code: $status"
+            echo "--- stdout (head) ---"
             echo '```'
-            cat tests-tail.log
+            head -c 8000 smoke.out
+            echo '```'
+            echo "--- stderr (head) ---"
+            echo '```'
+            head -c 30000 smoke.err
+            echo '```'
+            echo "--- stderr (tail) ---"
+            echo '```'
+            tail -c 8000 smoke.err
             echo '```'
           } > comment.md
           exit 0
