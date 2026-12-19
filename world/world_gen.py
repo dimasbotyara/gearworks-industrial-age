@@ -12,7 +12,7 @@ from config import (
 )
 from core.console import log_success
 from world.grid import Grid
-from utils import SimpleNoise
+from utils import NUMPY_VERSION, SimpleNoise, numpy_noise2d
 
 
 logger = logging.getLogger("gearworks.worldgen")
@@ -137,6 +137,11 @@ class WorldGenerator:
             self.seed, WORLD_SIZE_TILES, WORLD_SIZE_TILES,
             WORLD_SIZE_CHUNKS, WORLD_SIZE_CHUNKS,
         )
+        logger.info(
+            "Noise backend: %s.",
+            f"numpy {NUMPY_VERSION}" if NUMPY_VERSION
+            else "pure Python (install numpy for a faster start)",
+        )
 
         def progress(value, log_message, ui_message=None):
             percent = int(value * 100)
@@ -260,9 +265,121 @@ class WorldGenerator:
     # ================================================================
 
     def _generate_water(self, grid: Grid):
-        """Meandering lakes/channels from a domain-warped noise field."""
+        """Meandering lakes/channels from a domain-warped noise field.
+
+        Если доступен numpy, поле воды считается массивами: арифметика
+        повторяет скалярный ``_water_noise`` один в один, поэтому карта
+        получается бит в бит прежней, но строится в разы быстрее.
+        """
         threshold = WORLD_GEN.get('water_threshold', 0.72)
         green_threshold = WORLD_GEN.get('green_biome_water_threshold', 0.50)
+        if self._generate_water_vectorized(grid, threshold, green_threshold):
+            return
+        self._generate_water_scalar(grid, threshold, green_threshold)
+
+    def _generate_water_vectorized(self, grid: Grid, threshold: float,
+                                   green_threshold: float) -> bool:
+        """Посчитать воду массивами numpy. False — numpy недоступен/сбой."""
+        noise2d = numpy_noise2d(self.noise)
+        if noise2d is None:
+            return False
+        try:
+            import numpy as np
+        except Exception:  # pragma: no cover - numpy отсутствует
+            return False
+        try:
+            self._fill_water_bands(grid, np, noise2d, threshold, green_threshold)
+        except Exception:  # pragma: no cover - страховка на экзотике
+            logger.warning(
+                "Vectorised water generation failed, falling back to the "
+                "pure Python path.", exc_info=True,
+            )
+            return False
+        return True
+
+    def _fill_water_bands(self, grid: Grid, np, noise2d, threshold: float,
+                          green_threshold: float):
+        """Полосы строк: меньше временных массивов — дружелюбнее к старым ПК."""
+        size = WORLD_SIZE_TILES
+        band_rows = CHUNK_SIZE * 4
+        columns = np.arange(size, dtype=np.float64)[None, :]
+        spawn_x = self.spawn_x
+        spawn_y = self.spawn_y
+        radius_sq = self.spawn_clear_radius * self.spawn_clear_radius
+
+        # Октавы считаем теми же множителями, что и octave_noise(...).
+        octave_amplitudes = []
+        amplitude = 1.0
+        max_value = 0.0
+        for _ in range(3):
+            octave_amplitudes.append(amplitude)
+            max_value += amplitude
+            amplitude *= 0.52
+
+        for band_y in range(0, size, band_rows):
+            rows = min(band_rows, size - band_y)
+            band = np.arange(band_y, band_y + rows, dtype=np.float64)[:, None]
+            tx = np.broadcast_to(columns, (rows, size))
+            ty = np.broadcast_to(band, (rows, size))
+
+            warp_x = noise2d(tx * 0.013 + 173.0, ty * 0.013 - 91.0)
+            warp_y = noise2d(tx * 0.013 - 247.0, ty * 0.013 + 319.0)
+            wx = tx + warp_x * 8.0
+            wy = ty + warp_y * 8.0
+
+            noise_x = wx * 0.04
+            noise_y = wy * 0.04
+            total = 0.0
+            frequency = 1.0
+            for octave_amplitude in octave_amplitudes:
+                total = total + noise2d(
+                    noise_x * frequency, noise_y * frequency
+                ) * octave_amplitude
+                frequency *= 2.0
+            broad = total / max_value
+            shore_detail = noise2d(wx * 0.105 + 41.0, wy * 0.105 - 73.0)
+            field = ((broad + 1.0) * 0.5) * 0.82 \
+                + ((shore_detail + 1.0) * 0.5) * 0.18
+
+            first_cy = band_y // CHUNK_SIZE
+            last_cy = (band_y + rows) // CHUNK_SIZE
+            blends = np.empty((rows, size), dtype=np.float64)
+            for cy in range(first_cy, last_cy):
+                offset = cy * CHUNK_SIZE - band_y
+                for cx in range(WORLD_SIZE_CHUNKS):
+                    base_x = cx * CHUNK_SIZE
+                    chunk_tiles = grid.get_chunk(cx, cy).tiles
+                    for ly in range(CHUNK_SIZE):
+                        blends[offset + ly, base_x:base_x + CHUNK_SIZE] = [
+                            tile.biome_blend for tile in chunk_tiles[ly]
+                        ]
+            local_threshold = np.where(
+                blends >= 0.25,
+                threshold * (1.0 - blends) + green_threshold * blends,
+                threshold,
+            )
+            dx = tx - spawn_x
+            dy = ty - spawn_y
+            is_dry = (dx * dx + dy * dy) < radius_sq
+            water = (field > local_threshold) & ~is_dry
+
+            for cy in range(first_cy, last_cy):
+                offset = cy * CHUNK_SIZE - band_y
+                water_rows = water[offset:offset + CHUNK_SIZE]
+                for cx in range(WORLD_SIZE_CHUNKS):
+                    base_x = cx * CHUNK_SIZE
+                    block = water_rows[:, base_x:base_x + CHUNK_SIZE]
+                    if not block.any():
+                        continue
+                    chunk = grid.get_chunk(cx, cy)
+                    for ly in range(CHUNK_SIZE):
+                        wet = np.flatnonzero(block[ly])
+                        for lx in wet:
+                            chunk.set_tile_type(int(lx), ly, TileType.WATER, 0)
+
+    def _generate_water_scalar(self, grid: Grid, threshold: float,
+                               green_threshold: float):
+        """Скалярный (эталонный) путь генерации воды."""
         water_noise = self._water_noise
 
         # Зона вокруг спавна остаётся сухой. Если чанк целиком вне её
@@ -678,6 +795,31 @@ class WorldGenerator:
         green_threshold = 0.38
         trees_data = []
 
+        # numpy-путь: шум считается массивами, а перебор идёт только по
+        # позициям, где лес в принципе возможен — но строго в прежнем
+        # порядке, поэтому последовательность вызовов rng не меняется.
+        forest_noise = self._forest_noise_candidates(
+            grid, scale, min(normal_threshold, green_threshold)
+        )
+        if forest_noise is not None:
+            tx_values, ty_values, noise_values = forest_noise
+            for tx, ty, n in zip(tx_values, ty_values, noise_values):
+                if self._is_near_spawn(tx, ty):
+                    continue
+
+                tile = grid.get_tile(tx, ty)
+                if tile is None or tile.tile_type != TileType.GROUND:
+                    continue
+
+                green_strength = tile.biome_blend
+                threshold = (
+                    green_threshold if green_strength >= 0.25
+                    else normal_threshold
+                )
+                if n > threshold:
+                    self._append_tree(trees_data, tx, ty, green_strength)
+            return trees_data
+
         for cx in range(WORLD_SIZE_CHUNKS):
             for cy in range(WORLD_SIZE_CHUNKS):
                 for ly in range(0, CHUNK_SIZE, 3):
@@ -704,39 +846,102 @@ class WorldGenerator:
                         )
 
                         if n > threshold:
-                            # В оазисе лес заметно плотнее, но не сплошной:
-                            # между кронами остаются поля настоящей травы.
-                            skip_chance = (
-                                0.10 if green_strength >= 0.55
-                                else 0.24 if green_strength >= 0.25
-                                else 0.4
-                            )
-                            if self.rng.random() < skip_chance:
-                                continue
-                            offset_x = self.rng.uniform(4, 28)
-                            offset_y = self.rng.uniform(4, 28)
-                            wx = tx * 32 + offset_x
-                            wy = ty * 32 + offset_y
-                            radius = self.rng.randint(
-                                12 if green_strength >= 0.55 else 11,
-                                19 if green_strength >= 0.55 else 18,
-                            )
-                            green_var = (
-                                self.rng.randint(0, 30)
-                                if green_strength >= 0.25
-                                else self.rng.randint(-26, 26)
-                            )
-                            trees_data.append({
-                                'wx': wx, 'wy': wy,
-                                'radius': radius, 'green_var': green_var,
-                                # A small, deterministic portion of the
-                                # generated forest starts as a real stump.
-                                'initial_stump': (
-                                    self.rng.random() < TREE_WORLD_STUMP_CHANCE
-                                ),
-                            })
+                            self._append_tree(trees_data, tx, ty,
+                                              green_strength)
 
         return trees_data
+
+    def _append_tree(self, trees_data: list, tx: int, ty: int,
+                     green_strength: float):
+        """Разместить дерево в лесу (тот же порядок вызовов rng)."""
+        # В оазисе лес заметно плотнее, но не сплошной:
+        # между кронами остаются поля настоящей травы.
+        skip_chance = (
+            0.10 if green_strength >= 0.55
+            else 0.24 if green_strength >= 0.25
+            else 0.4
+        )
+        if self.rng.random() < skip_chance:
+            return
+        offset_x = self.rng.uniform(4, 28)
+        offset_y = self.rng.uniform(4, 28)
+        wx = tx * 32 + offset_x
+        wy = ty * 32 + offset_y
+        radius = self.rng.randint(
+            12 if green_strength >= 0.55 else 11,
+            19 if green_strength >= 0.55 else 18,
+        )
+        green_var = (
+            self.rng.randint(0, 30)
+            if green_strength >= 0.25
+            else self.rng.randint(-26, 26)
+        )
+        trees_data.append({
+            'wx': wx, 'wy': wy,
+            'radius': radius, 'green_var': green_var,
+            # A small, deterministic portion of the
+            # generated forest starts as a real stump.
+            'initial_stump': (
+                self.rng.random() < TREE_WORLD_STUMP_CHANCE
+            ),
+        })
+
+    def _forest_noise_candidates(self, grid: Grid, scale: float,
+                                 min_threshold: float):
+        """Векторизованный шум леса: массивы (tx, ty, n) по сетке посадки.
+
+        Возвращает ``None``, если numpy недоступен: тогда работает прежний
+        скалярный цикл. Позиции перечислены ровно в порядке обхода
+        ``cx -> cy -> ly -> lx``, чтобы порядок вызовов rng сохранился.
+        """
+        noise2d = numpy_noise2d(self.noise)
+        if noise2d is None:
+            return None
+        try:
+            import numpy as np
+        except Exception:  # pragma: no cover - numpy отсутствует
+            return None
+        try:
+            chunk_ids = np.arange(WORLD_SIZE_CHUNKS, dtype=np.int64)
+            local_ids = np.arange(0, CHUNK_SIZE, 3, dtype=np.int64)
+            tx = (chunk_ids[:, None, None, None] * CHUNK_SIZE
+                  + local_ids[None, None, None, :]).astype(np.float64)
+            ty = (chunk_ids[None, :, None, None] * CHUNK_SIZE
+                  + local_ids[None, None, :, None]).astype(np.float64)
+            shape = (WORLD_SIZE_CHUNKS, WORLD_SIZE_CHUNKS,
+                     local_ids.size, local_ids.size)
+            grid_x = np.broadcast_to(tx, shape)
+            grid_y = np.broadcast_to(ty, shape)
+
+            total = 0.0
+            amplitude = 1.0
+            frequency = 1.0
+            max_value = 0.0
+            for _ in range(2):
+                total = total + noise2d(
+                    (grid_x * scale + 100) * frequency,
+                    (grid_y * scale + 100) * frequency,
+                ) * amplitude
+                max_value += amplitude
+                amplitude *= 0.6
+                frequency *= 2.0
+            noise = (total / max_value + 1) / 2
+
+            candidates = np.flatnonzero((noise > min_threshold).ravel())
+            tx_values = grid_x.ravel()[candidates]
+            ty_values = grid_y.ravel()[candidates]
+            noise_values = noise.ravel()[candidates]
+            return (
+                tx_values.astype(np.int64).tolist(),
+                ty_values.astype(np.int64).tolist(),
+                noise_values.tolist(),
+            )
+        except Exception:  # pragma: no cover - страховка на экзотике
+            logger.warning(
+                "Vectorised forest noise failed, falling back to the pure "
+                "Python path.", exc_info=True,
+            )
+            return None
 
     def _generate_parasite_colonies(self, grid: Grid) -> list:
         num_nests = WORLD_GEN.get('parasite_colonies', WORLD_GEN['biter_nests'])

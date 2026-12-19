@@ -9,6 +9,14 @@ import os
 from config import TILE_SIZE, CHUNK_SIZE
 from paths import resource_path
 
+try:  # Необязательное ускорение: без numpy игра работает как раньше.
+    import numpy as _np
+except Exception:  # pragma: no cover - окружение без numpy
+    _np = None
+
+NUMPY_AVAILABLE = _np is not None
+NUMPY_VERSION = _np.__version__ if _np is not None else None
+
 logger = logging.getLogger("gearworks.fonts")
 
 FONT_DIR = resource_path("assets/fonts")
@@ -237,6 +245,62 @@ class SimpleNoise:
             amplitude *= persistence
             frequency *= lacunarity
         return total / max_val
+
+
+# ============================================================
+# ВЕКТОРИЗОВАННЫЙ ШУМ (numpy, необязательно)
+# ============================================================
+_NP_SIGN_X = None
+_NP_SIGN_Y = None
+
+
+def numpy_noise2d(noise):
+    """Векторизованная копия ``SimpleNoise.noise2d`` над массивами numpy.
+
+    Возвращает функцию ``f(x, y)``, которая принимает массивы float64 и
+    считает ровно ту же арифметику в том же порядке, что и скалярный
+    ``noise2d``: значения совпадают бит в бит, поэтому сгенерированный мир
+    не меняется. Если numpy не установлен, возвращается ``None`` и
+    generator использует обычный скалярный путь.
+    """
+    global _NP_SIGN_X, _NP_SIGN_Y
+    if _np is None:
+        return None
+    if _NP_SIGN_X is None:
+        _NP_SIGN_X = _np.array(_GRAD_SIGN_X, dtype=_np.float64)
+        _NP_SIGN_Y = _np.array(_GRAD_SIGN_Y, dtype=_np.float64)
+    perm = _np.array(noise.perm, dtype=_np.int64)
+    sign_x = _NP_SIGN_X
+    sign_y = _NP_SIGN_Y
+    floor = _np.floor
+
+    def noise2d(x, y):
+        grid_x = floor(x)
+        grid_y = floor(y)
+        cell_x = grid_x.astype(_np.int64)
+        cell_y = grid_y.astype(_np.int64)
+        xs = x - grid_x
+        ys = y - grid_y
+        u = xs * xs * xs * (xs * (xs * 6 - 15) + 10)
+        v = ys * ys * ys * (ys * (ys * 6 - 15) + 10)
+        ix = cell_x & 255
+        a = perm[ix] + (cell_y & 255)
+        b = perm[ix + 1] + (cell_y & 255)
+        x_next = xs - 1.0
+        y_next = ys - 1.0
+        h = perm[a] & 3
+        g00 = sign_x[h] * xs + sign_y[h] * ys
+        h = perm[b] & 3
+        g10 = sign_x[h] * x_next + sign_y[h] * ys
+        h = perm[a + 1] & 3
+        g01 = sign_x[h] * xs + sign_y[h] * y_next
+        h = perm[b + 1] & 3
+        g11 = sign_x[h] * x_next + sign_y[h] * y_next
+        top = g00 + (g10 - g00) * u
+        bottom = g01 + (g11 - g01) * u
+        return top + (bottom - top) * v
+
+    return noise2d
 
 
 # ============================================================

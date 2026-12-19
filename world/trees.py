@@ -768,19 +768,28 @@ class TreeManager:
         self._roots: set = set()
 
     def create_trees_from_data(self, trees_data: list):
-        """Create trees from generated or legacy world data."""
+        """Create trees from generated or legacy world data.
+
+        Свежесозданные деревья заведомо уникальны, поэтому регистрируем их
+        без проверки ``tree in self.trees``: на 13 тысячах деревьев эта
+        проверка давала квадратичный рост и заметную задержку загрузки.
+        """
         for td in trees_data:
             tree = Tree(
                 td['wx'], td['wy'], td['radius'],
                 td.get('green_var', 0),
                 initial_stump=td.get('initial_stump', False),
             )
-            self.add_tree(tree)
+            self._register_tree(tree)
 
     def add_tree(self, tree: Tree):
         """Add a tree to the manager and grid indexes."""
         if tree in self.trees:
             return
+        self._register_tree(tree)
+
+    def _register_tree(self, tree: Tree):
+        """Fast path: append the tree to every index without deduplication."""
         self.trees.append(tree)
         cx = int(tree.wx // (16 * TILE_SIZE))
         cy = int(tree.wy // (16 * TILE_SIZE))

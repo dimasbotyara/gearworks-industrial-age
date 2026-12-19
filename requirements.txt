@@ -2,3 +2,5 @@ pygame-ce>=2.5,<3
 websockets>=12,<16
 msgpack>=1,<2
 platformdirs>=4,<5
+# Рекомендуется: ускоряет генерацию мира в разы, без него есть fallback.
+numpy>=1.24,<3

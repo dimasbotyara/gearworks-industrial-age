@@ -17,8 +17,10 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from config import (
-    RESEARCH_TREE, PLAYER_SPEED, TILE_SIZE, WINDOW_TITLE, ItemType,
+    GAME_VERSION, RESEARCH_TREE, PLAYER_SPEED, TILE_SIZE, WINDOW_TITLE,
+    ItemType,
 )
+from core.system_info import collect_system_info
 from core.translations import t
 
 
@@ -249,7 +251,16 @@ def _cmd_history(ctx: ConsoleContext, args: list):
 
 
 def _cmd_version(ctx: ConsoleContext, args: list):
-    ctx.out("console_version", "info", title=WINDOW_TITLE)
+    ctx.out("console_version", "info", title=WINDOW_TITLE,
+            version=GAME_VERSION)
+
+
+def _cmd_sysinfo(ctx: ConsoleContext, args: list):
+    info = collect_system_info()
+    ctx.out("console_system", "info",
+            os=info.get("os") or "unknown",
+            cpu=info.get("cpu") or "unknown",
+            gpu=info.get("gpu") or "unknown")
 
 
 def _cmd_roll(ctx: ConsoleContext, args: list):
@@ -1267,6 +1278,8 @@ def build_commands() -> tuple:
                 "history", "console_help_history", _cmd_history, CAT_GENERAL),
         Command(("version", "ver", "версия"),
                 "version", "console_help_version", _cmd_version, CAT_GENERAL),
+        Command(("sysinfo", "system", "система"),
+                "sysinfo", "console_help_sysinfo", _cmd_sysinfo, CAT_GENERAL),
         Command(("roll", "кубик", "dice", "бросок"),
                 "roll [sides]", "console_help_roll", _cmd_roll, CAT_GENERAL),
         Command(("flip", "coin", "монетка", "орёл"),

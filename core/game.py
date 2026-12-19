@@ -10,8 +10,10 @@ import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
     BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
-    PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS, HOTBAR_SLOTS
+    PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS, HOTBAR_SLOTS,
+    GAME_VERSION_LABEL
 )
+from core.system_info import collect_system_info, format_overlay_lines
 from core.camera import Camera
 from core.input_manager import InputManager
 from core.sound_manager import SoundManager
@@ -2369,6 +2371,11 @@ class Game:
             draw_text(self.screen, text, left + scale_ui(18), y,
                       self.font_small, color)
 
+        # ---- Версия в левом нижнем углу панели ----
+        draw_text(self.screen, GAME_VERSION_LABEL, left,
+                  panel.bottom - pad - scale_ui(6), self.font_small,
+                  Colors.UI_TEXT_DIM, anchor="bottomleft")
+
         # ---- Нижняя подсказка ----
         hint = t("load_entering") if done else t("load_waiting")
         draw_text(self.screen, hint, panel.centerx,
@@ -2431,17 +2438,19 @@ class Game:
             self._loading_backdrop = backdrop
         self.screen.blit(self._loading_backdrop, (0, 0))
 
+    def _debug_system_lines(self):
+        """Строки «версия / ОС / CPU / GPU» для F3 (считаются один раз)."""
+        lines = getattr(self, "_debug_system_cache", None)
+        if lines is None:
+            lines = format_overlay_lines(collect_system_info())
+            self._debug_system_cache = lines
+        return lines
+
     def _render_debug(self):
         """Дебаг-информация (F3)."""
         fps = self.clock.get_fps()
         x, y = 10, 10
         line_h = 16
-
-        # Фон для читаемости
-        debug_h = 250
-        debug_surf = pygame.Surface((260, debug_h), pygame.SRCALPHA)
-        debug_surf.fill((0, 0, 0, 160))
-        self.screen.blit(debug_surf, (x - 5, y - 5))
 
         infos = [
             f"FPS: {fps:.0f}",
@@ -2466,14 +2475,24 @@ class Game:
         if self.network_server:
             infos.append(f"Server players: {self.network_server.get_player_count()}")
 
+        # Системная информация (версия, ОС, CPU, GPU) и статистика рендера.
+        infos.append("")
+        infos.extend(self._debug_system_lines())
+        if self._world_renderer:
+            render_stats = self.world_renderer.get_stats_text()
+            if render_stats:
+                infos.append("")
+                infos.extend(render_stats)
+
+        # Панель по фактическому размеру текста: строк стало больше, и
+        # фиксированная высота обрезала бы системную информацию.
+        text_w = max((self.font_tiny.size(line)[0] for line in infos),
+                     default=180)
+        debug_h = len(infos) * line_h + 12
+        debug_surf = pygame.Surface((text_w + 20, debug_h), pygame.SRCALPHA)
+        debug_surf.fill((0, 0, 0, 160))
+        self.screen.blit(debug_surf, (x - 5, y - 5))
+
         for i, info in enumerate(infos):
             draw_text(self.screen, info, x, y + i * line_h,
                       self.font_tiny, Colors.UI_TEXT)
-
-        # Статистика рендера
-        if self._world_renderer:
-            render_stats = self.world_renderer.get_stats_text()
-            offset = len(infos)
-            for j, line in enumerate(render_stats):
-                draw_text(self.screen, line, x, y + (offset + j) * line_h,
-                          self.font_tiny, Colors.UI_TEXT)

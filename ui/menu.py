@@ -14,7 +14,7 @@ import logging
 import math
 import random
 import pygame
-from config import Colors
+from config import Colors, GAME_VERSION_LABEL
 from utils import draw_text, create_font, scale_ui
 from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
@@ -767,7 +767,7 @@ class MainMenu:
                       self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
     def _draw_version(self, surface):
-        draw_text(surface, "v0.2 — Python + Pygame CE",
+        draw_text(surface, f"{GAME_VERSION_LABEL} — Python + Pygame CE",
                   self._sw // 2, self._sh - scale_ui(42),
                   self.font_tiny, Colors.UI_TEXT_DIM, anchor="center")
 

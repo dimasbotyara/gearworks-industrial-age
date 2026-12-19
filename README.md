@@ -21,6 +21,8 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - ⏱️ A world-generation screen with a live timer (one decimal, e.g. `11.5 s`), the progress bar and the list of finished generation stages.
 - 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
 - 🖥️ An in-game console overlay (`~` or F10) with 70+ commands in Russian and English (with aliases like `disconnect=leave=quit=q`). Many commands work without cheats (settings, UI, saves), while cheats are enabled by the dedicated `cheats`/`читы` command — showing a 5-second banner above the inventory for every player, a persistent pause-menu indicator, and binding to a specific world/save.
+- ⚡ Faster world generation: water and forest noise are evaluated with numpy arrays, tile colours are computed on first use and trees are registered in bulk. The map stays bit-for-bit identical — only the time changes.
+- 🖥️ Startup diagnostics: the log prints the game version, the OS and distribution (`/etc/os-release` on Linux), the CPU model, core count, memory size and GPU. The same data plus the version is in the **F3** overlay; the version also appears on the loading screen, in the menu and in the `version` and `sysinfo` console commands.
 
 > 🚧 **Work in progress:** mechanics and balance are still being developed; a
 > complete playthrough has not yet been verified. Multiplayer has a basic lobby
@@ -81,10 +83,15 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
+`requirements.txt` includes `numpy`, which makes world generation several times
+faster. Without numpy the game still runs — it just generates the world slower
+(the generated map is identical).
+
 On first launch, select a language, then choose **Singleplayer**. The game starts
 in fullscreen by default; use **F11** to toggle it. Terminal logs are in English
 and use ANSI colors when attached to a terminal; no extra logging dependency is
-required. Set `NO_COLOR=1` to disable colors, `FORCE_COLOR=1` to force them, or
+required. The first log lines report the game version, the OS, the CPU and the
+GPU, which makes hardware-specific bug reports much easier. Set `NO_COLOR=1` to disable colors, `FORCE_COLOR=1` to force them, or
 `GEARWORKS_LOG_LEVEL=DEBUG` for extra diagnostics.
 
 ## 🕹️ Controls
