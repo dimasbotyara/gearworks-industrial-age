@@ -7,7 +7,7 @@ from config import (
     CHUNK_SIZE, TILE_SIZE, CHUNK_PIXEL_SIZE, TileType, Colors,
     POLLUTION_DIFFUSION_RATE, POLLUTION_DECAY_RATE
 )
-from world.tile import Tile
+from world.tile import TILE_BASE_COLORS, Tile
 from utils import clamp
 
 
@@ -77,7 +77,6 @@ class Chunk:
         tile.resource_amount = resource_amount
         tile.resource_max = resource_amount
         tile.is_water = (tile_type == TileType.WATER)
-        from world.tile import TILE_BASE_COLORS
         tile._base_color = TILE_BASE_COLORS.get(tile_type, Colors.GROUND)
         tile.color = tile._pick_color()
         self.mark_dirty()

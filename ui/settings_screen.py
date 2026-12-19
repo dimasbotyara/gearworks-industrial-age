@@ -13,8 +13,8 @@ keycaps) и модальные окна (смена ника, сброс нас�
 import pygame
 
 from config import (
-    Colors, DEFAULT_KEYBINDS, DEFAULT_SETTINGS, KEYBIND_ORDER,
-    PARTICLE_PRESETS, QUALITY_PRESETS, ui_scale_multiplier,
+    Colors, DEFAULT_KEYBINDS, DEFAULT_SETTINGS, GAME_VERSION_LABEL,
+    KEYBIND_ORDER, PARTICLE_PRESETS, QUALITY_PRESETS, ui_scale_multiplier,
 )
 from core import translations as _translations
 from core.input_manager import RESERVED_SCANCODES
@@ -1363,7 +1363,7 @@ class SettingsScreen:
                   anchor="midleft")
 
     def _draw_version(self, surface):
-        draw_text(surface, "v0.2 — Python + Pygame CE",
+        draw_text(surface, f"{GAME_VERSION_LABEL} — Python + Pygame CE",
                   self._sw // 2, self._sh - scale_ui(34),
                   self.font_tiny, Colors.UI_TEXT_DIM, anchor="center")
 

@@ -55,7 +55,7 @@ TILE_BASE_COLORS = {
 class Tile:
     __slots__ = (
         'tx', 'ty', 'tile_type', 'resource_amount', 'resource_max',
-        'building', 'pollution', 'color', 'is_water', 'variation',
+        'building', 'pollution', '_color', 'is_water', 'variation',
         'water_timer', '_base_color', '_polluted', 'water_depth',
         'biome', 'biome_blend', 'biomass',
     )
@@ -84,7 +84,24 @@ class Tile:
         self.is_water = (tile_type == TileType.WATER)
         self.variation = 0
         self._base_color = TILE_BASE_COLORS.get(tile_type, Colors.GROUND)
-        self.color = self._pick_color()
+        # Цвет считается лениво: при генерации мира создаётся больше
+        # миллиона тайлов, и почти все они до первого показа остаются
+        # нетронутыми. Цвет материализуется при первом чтении (рендер
+        # чанка, сохранение цвета после осушения и т.п.).
+        self._color = None
+
+    @property
+    def color(self):
+        """Цвет тайла; считается при первом обращении и кэшируется."""
+        value = self._color
+        if value is None:
+            value = self._pick_color()
+            self._color = value
+        return value
+
+    @color.setter
+    def color(self, value):
+        self._color = value
 
     def _get_water_color(self):
         """Вода — читаемый градиент глубины: бирюзовое мелководье ->

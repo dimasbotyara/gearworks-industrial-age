@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 import pygame
 
-from config import DEFAULT_SETTINGS, ItemType
+from config import DEFAULT_SETTINGS, GAME_VERSION, ItemType
+from core.system_info import collect_system_info
 from core.game import Game
 from core.translations import set_language, t
 from entities.player import Player
@@ -327,6 +328,32 @@ class ConsoleScrollTests(unittest.TestCase):
         self.assertLess(console.scroll, up,
                         'PageDown must move back towards newer lines')
         console.close()
+
+
+class ConsoleSystemCommandTests(unittest.TestCase):
+    """Команды ``version`` и ``sysinfo`` показывают версию и железо."""
+
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        pygame.display.set_mode((800, 600))
+
+    @classmethod
+    def tearDownClass(cls):
+        pygame.quit()
+
+    def test_version_command_reports_game_version(self):
+        game = make_game()
+        output = run(game, 'version')
+        self.assertIn(GAME_VERSION, output)
+
+    def test_sysinfo_command_reports_cpu_gpu_and_os(self):
+        game = make_game()
+        output = run(game, 'sysinfo')
+        info = collect_system_info()
+        self.assertIn('CPU:', output)
+        self.assertIn('GPU:', output)
+        self.assertIn(str(info['os']), output)
 
 
 if __name__ == '__main__':

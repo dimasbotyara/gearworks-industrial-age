@@ -9,8 +9,9 @@ import sys
 
 import pygame
 
-from config import FPS_TARGET, WINDOW_TITLE
+from config import FPS_TARGET, GAME_VERSION, WINDOW_TITLE
 from core.console import configure_logging, get_logger, log_success
+from core.system_info import collect_system_info, format_log_lines
 from save.settings import SettingsManager
 
 
@@ -21,10 +22,16 @@ def main() -> int:
     """Start the game and shut it down cleanly, including on Ctrl+C."""
     configure_logging()
     logger.info("============================================================")
-    logger.info("Starting %s", WINDOW_TITLE)
+    logger.info("Starting %s v%s", WINDOW_TITLE, GAME_VERSION)
+    # Версия, ОС, процессор и видеокарта — первым делом в логе: по этой
+    # информации проще всего понять, на чём запущена игра.
+    system_info = collect_system_info()
+    for line in format_log_lines(system_info):
+        logger.info(line)
     logger.info(
-        "Runtime: Python %s | Pygame %s | %s",
-        platform.python_version(), pygame.version.ver, platform.platform(),
+        "Runtime: Python %s | Pygame %s | SDL %s",
+        platform.python_version(), pygame.version.ver,
+        ".".join(str(part) for part in pygame.get_sdl_version()),
     )
 
     settings_manager = None
@@ -213,6 +220,8 @@ if __name__ == "__main__":
         pygame.font.init()
         for path in FONT_PATHS.values():
             pygame.font.Font(path, 12)
-        print("Smoke test passed")
+        print(f"Smoke test passed: {WINDOW_TITLE} v{GAME_VERSION}")
+        for line in format_log_lines(collect_system_info()):
+            print(f"  {line}")
     else:
         sys.exit(main())
