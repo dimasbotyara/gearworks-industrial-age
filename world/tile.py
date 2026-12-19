@@ -139,46 +139,64 @@ class Tile:
             # Сохраняем старую «пиксельную» фактуру земли: мелкий хеш,
             # пятна среднего размера и крупные вариации. Биом меняет только
             # палитру поверх этой фактуры, а не сглаживает сам грунт.
-            h = ((self.tx * 374761393 + self.ty * 668265263)
+            tx = self.tx
+            ty = self.ty
+            h = ((tx * 374761393 + ty * 668265263)
                  ^ 0x5DEECE66D) & 0xFFFFFFFF
-            r1 = ((h >> 0) & 0xFF) / 255.0
+            r1 = (h & 0xFF) / 255.0
             r2 = ((h >> 8) & 0xFF) / 255.0
             r3 = ((h >> 16) & 0xFF) / 255.0
 
-            bx = self.tx // 5
-            by = self.ty // 5
-            h2 = ((bx * 797003437 + by * 912364861)
+            h2 = (((tx // 5) * 797003437 + (ty // 5) * 912364861)
                   ^ 0xABCDEF01) & 0xFFFFFFFF
-            r4 = ((h2 >> 0) & 0xFF) / 255.0
+            r4 = (h2 & 0xFF) / 255.0
 
-            zx = self.tx // 17
-            zy = self.ty // 13
-            h3 = ((zx * 1299709 + zy * 1500450271)
+            h3 = (((tx // 17) * 1299709 + (ty // 13) * 1500450271)
                   ^ 0x13375EED) & 0xFFFFFFFF
-            r5 = ((h3 >> 0) & 0xFF) / 255.0
+            r5 = (h3 & 0xFF) / 255.0
 
             offset = int(
                 (r1 - 0.5) * 8 + (r2 - 0.5) * 4
                 + (r4 - 0.5) * 12 + (r5 - 0.5) * 8
             )
             hue = int((r5 - 0.5) * 6 + (r3 - 0.5) * 3)
-            normal = (
-                max(0, min(255, base[0] + offset + hue)),
-                max(0, min(255, base[1] + offset)),
-                max(0, min(255, base[2] + offset - hue)),
-            )
+            # Те же зажимы, что max(0, min(255, ...)), но без вызовов
+            # builtins: цвет земли считается для каждого тайла миллион раз.
+            red = base[0] + offset + hue
+            green_channel = base[1] + offset
+            blue = base[2] + offset - hue
+            if red < 0:
+                red = 0
+            elif red > 255:
+                red = 255
+            if green_channel < 0:
+                green_channel = 0
+            elif green_channel > 255:
+                green_channel = 255
+            if blue < 0:
+                blue = 0
+            elif blue > 255:
+                blue = 255
+            normal = (red, green_channel, blue)
 
             # Переход биома остаётся плавным, но только по оттенку.
-            blend = max(0.0, min(1.0, self.biome_blend))
+            blend = self.biome_blend
             if blend <= 0.0:
+                if self.biomass <= 0.0:
+                    # Обычная земля без биома и биомассы: тинт не нужен,
+                    # результат совпадает с вызовом _apply_biomass_tint.
+                    return normal
                 return self._apply_biomass_tint(normal)
+            if blend > 1.0:
+                blend = 1.0
+            color_normal = normal
             green = (
-                max(0, min(255, normal[0] - 8)),
-                max(0, min(255, normal[1] + 30)),
-                max(0, min(255, normal[2] + 8)),
+                max(0, min(255, color_normal[0] - 8)),
+                max(0, min(255, color_normal[1] + 30)),
+                max(0, min(255, color_normal[2] + 8)),
             )
             return self._apply_biomass_tint(tuple(
-                _clamp_channel(normal[index] * (1.0 - blend)
+                _clamp_channel(color_normal[index] * (1.0 - blend)
                               + green[index] * blend)
                 for index in range(3)
             ))

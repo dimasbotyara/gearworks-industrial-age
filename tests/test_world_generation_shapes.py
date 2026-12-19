@@ -8,9 +8,11 @@ import unittest
 from collections import defaultdict
 from unittest.mock import patch
 
-from config import DEFAULT_SETTINGS, TileType
+from config import DEFAULT_SETTINGS, BiomeType, CHUNK_SIZE, TileType, \
+    WORLD_SIZE_CHUNKS
 from systems.biters import ParasiteColony
 from world.grid import Grid
+from utils import SimpleNoise
 from world.world_gen import WorldGenerator
 
 
@@ -159,6 +161,90 @@ class WorldGenerationShapeTests(unittest.TestCase):
             self.assertEqual(sample, same_seed._water_noise(83, 111))
             self.assertNotEqual(sample, other_seed._water_noise(83, 111))
             self.assertGreater(component_count(water), 3)
+
+
+def _reference_noise2d(perm, x, y):
+    """Прямолинейная эталонная реализация шума (без оптимизаций)."""
+    def fade(value):
+        return value * value * value * (value * (value * 6 - 15) + 10)
+
+    def grad(hash_value, gx, gy):
+        direction = hash_value & 3
+        if direction == 0:
+            return gx + gy
+        if direction == 1:
+            return -gx + gy
+        if direction == 2:
+            return gx - gy
+        return -gx - gy
+
+    def mix(a, b, t):
+        return a + (b - a) * t
+
+    grid_x = int(math.floor(x)) & 255
+    grid_y = int(math.floor(y)) & 255
+    x -= math.floor(x)
+    y -= math.floor(y)
+    u = fade(x)
+    v = fade(y)
+    a = perm[grid_x] + grid_y
+    b = perm[grid_x + 1] + grid_y
+    return mix(
+        mix(grad(perm[a], x, y), grad(perm[b], x - 1, y), u),
+        mix(grad(perm[a + 1], x, y - 1), grad(perm[b + 1], x - 1, y - 1), u),
+        v,
+    )
+
+
+class GenerationSpeedupRegressionTests(unittest.TestCase):
+    """Быстрые пути генерации обязаны совпадать с прежней математикой."""
+
+    def test_optimised_noise_matches_the_reference_bit_for_bit(self):
+        noise = SimpleNoise(seed=987)
+        checks = 0
+        for step in range(-60, 61):
+            for scale in (0.013, 0.04, 0.105, 0.15, 1.0):
+                x = step * 7.13 * scale + 173.0
+                y = step * 5.71 * scale - 91.0
+                self.assertEqual(
+                    noise.noise2d(x, y),
+                    _reference_noise2d(noise.perm, x, y),
+                    f'noise mismatch at scaled sample {step}/{scale}',
+                )
+                checks += 1
+        self.assertGreater(checks, 500)
+
+    def test_apply_biomes_leaves_land_outside_the_oasis_untouched(self):
+        generator = WorldGenerator(seed=321)
+        grid = Grid(dict(DEFAULT_SETTINGS))
+        generator._init_chunks(grid)
+        center_x, center_y = generator.green_biome_center
+        far_chunk = grid.get_chunk(0, 0)
+        if (abs(far_chunk.cx * CHUNK_SIZE - center_x) < 200 and
+                abs(far_chunk.cy * CHUNK_SIZE - center_y) < 200):
+            far_chunk = grid.get_chunk(WORLD_SIZE_CHUNKS - 1,
+                                       WORLD_SIZE_CHUNKS - 1)
+        before = [[tile.color for tile in row] for row in far_chunk.tiles]
+        generator._apply_biomes(grid)
+        after = [[tile.color for tile in row] for row in far_chunk.tiles]
+        self.assertEqual(before, after,
+                         'far-away ground must keep its initial palette')
+        for row in far_chunk.tiles:
+            for tile in row:
+                self.assertEqual(tile.biome_blend, 0.0)
+                self.assertEqual(tile.biome, BiomeType.NORMAL)
+
+    def test_spawn_clear_radius_ignores_water_and_ores(self):
+        generator = WorldGenerator(seed=5)
+        self.assertTrue(generator._is_near_spawn(generator.spawn_x,
+                                                 generator.spawn_y))
+        limit = generator.spawn_clear_radius
+        self.assertTrue(generator._is_near_spawn(generator.spawn_x + limit - 1,
+                                                 generator.spawn_y))
+        self.assertFalse(generator._is_near_spawn(generator.spawn_x + limit,
+                                                  generator.spawn_y))
+        self.assertFalse(generator._is_near_spawn(generator.spawn_x,
+                                                  generator.spawn_y - limit))
 
 
 if __name__ == '__main__':

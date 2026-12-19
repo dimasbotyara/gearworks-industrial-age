@@ -154,9 +154,21 @@ def bezier_quadratic(p0, p1, p2, segments=10):
 # ============================================================
 # ПРОСТОЙ ШУМ ПЕРЛИНА (для генерации мира без внешних зависимостей)
 # ============================================================
+# Знаки градиентов для четырёх «направлений» хеша. Умножение на ±1.0 и
+# сложение дают ровно те же значения, что и прежние ветки x + y / -x + y / ...
+_GRAD_SIGN_X = (1.0, -1.0, 1.0, -1.0)
+_GRAD_SIGN_Y = (1.0, 1.0, -1.0, -1.0)
+
+
 class SimpleNoise:
     """Простая реализация шума для генерации мира.
-    Используется как fallback, если модуль noise не установлен."""
+    Используется как fallback, если модуль noise не установлен.
+
+    Значения детерминированы зерном: горячий путь (``noise2d``,
+    ``octave_noise``) написан без промежуточных вызовов, но повторяет ту же
+    арифметику в том же порядке, поэтому карта мира для данного seed
+    остаётся бит в бит прежней — просто строится заметно быстрее.
+    """
 
     def __init__(self, seed=None):
         if seed is not None:
@@ -181,30 +193,46 @@ class SimpleNoise:
 
     def noise2d(self, x, y):
         """Возвращает значение шума в диапазоне примерно [-1, 1]."""
-        X = int(math.floor(x)) & 255
-        Y = int(math.floor(y)) & 255
-        x -= math.floor(x)
-        y -= math.floor(y)
-        u = self._fade(x)
-        v = self._fade(y)
-        A = self.perm[X] + Y
-        B = self.perm[X + 1] + Y
-        return lerp(
-            lerp(self._grad(self.perm[A], x, y),
-                 self._grad(self.perm[B], x - 1, y), u),
-            lerp(self._grad(self.perm[A + 1], x, y - 1),
-                 self._grad(self.perm[B + 1], x - 1, y - 1), u),
-            v
-        )
+        perm = self.perm
+        floor = math.floor
+        grid_x = floor(x)
+        grid_y = floor(y)
+        # math.floor уже возвращает int, поэтому int() не нужен.
+        X = grid_x & 255
+        Y = grid_y & 255
+        x -= grid_x
+        y -= grid_y
+        # _fade() и _grad() встроены: на миллионах вызовов именно накладные
+        # расходы на вызовы функций, а не сама арифметика, съедали время.
+        u = x * x * x * (x * (x * 6 - 15) + 10)
+        v = y * y * y * (y * (y * 6 - 15) + 10)
+        A = perm[X] + Y
+        B = perm[X + 1] + Y
+        x_next = x - 1.0
+        y_next = y - 1.0
+        sign_x = _GRAD_SIGN_X
+        sign_y = _GRAD_SIGN_Y
+        h = perm[A] & 3
+        g00 = sign_x[h] * x + sign_y[h] * y
+        h = perm[B] & 3
+        g10 = sign_x[h] * x_next + sign_y[h] * y
+        h = perm[A + 1] & 3
+        g01 = sign_x[h] * x + sign_y[h] * y_next
+        h = perm[B + 1] & 3
+        g11 = sign_x[h] * x_next + sign_y[h] * y_next
+        top = g00 + (g10 - g00) * u
+        bottom = g01 + (g11 - g01) * u
+        return top + (bottom - top) * v
 
     def octave_noise(self, x, y, octaves=4, persistence=0.5, lacunarity=2.0):
         """Шум с октавами для более натуральных форм."""
+        noise2d = self.noise2d
         total = 0.0
         amplitude = 1.0
         frequency = 1.0
         max_val = 0.0
         for _ in range(octaves):
-            total += self.noise2d(x * frequency, y * frequency) * amplitude
+            total += noise2d(x * frequency, y * frequency) * amplitude
             max_val += amplitude
             amplitude *= persistence
             frequency *= lacunarity

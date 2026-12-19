@@ -71,16 +71,55 @@ class WorldGenerator:
         return value * value * (3.0 - 2.0 * value)
 
     def _apply_biomes(self, grid: Grid):
-        """Назначить биомам плавную маску до генерации воды и ресурсов."""
+        """Назначить биомам плавную маску до генерации воды и ресурсов.
+
+        Зелёный оазис маленький, поэтому маску считаем только для чанков,
+        которые вообще попадают в его зону влияния. Для остальных тайлов
+        смесь равна нулю — это их значение по умолчанию, поэтому цвет земли,
+        посчитанный при создании тайла, уже правильный: пересчитывать его
+        миллион раз незачем.
+        """
+        center_x, center_y = self.green_biome_center
+        radius = self.green_biome_radius
+        fade = max(10.0, radius * 0.28)
+        # effective_radius <= radius * 1.10, дальше значение обрезается в 0.
+        max_reach = radius * 1.10 + fade
+        max_reach_sq = max_reach * max_reach
+
         for cx in range(WORLD_SIZE_CHUNKS):
             for cy in range(WORLD_SIZE_CHUNKS):
                 chunk = grid.get_chunk(cx, cy)
+                chunk_x0 = cx * CHUNK_SIZE
+                chunk_y0 = cy * CHUNK_SIZE
+                chunk_x1 = chunk_x0 + CHUNK_SIZE - 1
+                chunk_y1 = chunk_y0 + CHUNK_SIZE - 1
+                gap_x = 0
+                if center_x < chunk_x0:
+                    gap_x = chunk_x0 - center_x
+                elif center_x > chunk_x1:
+                    gap_x = center_x - chunk_x1
+                gap_y = 0
+                if center_y < chunk_y0:
+                    gap_y = chunk_y0 - center_y
+                elif center_y > chunk_y1:
+                    gap_y = center_y - chunk_y1
+                if gap_x * gap_x + gap_y * gap_y > max_reach_sq:
+                    continue
+
+                strength = self._green_biome_strength
                 for ly in range(CHUNK_SIZE):
+                    row = chunk.tiles[ly]
+                    ty = chunk_y0 + ly
                     for lx in range(CHUNK_SIZE):
-                        tx = cx * CHUNK_SIZE + lx
-                        ty = cy * CHUNK_SIZE + ly
-                        tile = chunk.tiles[ly][lx]
-                        blend = self._green_biome_strength(tx, ty)
+                        tx = chunk_x0 + lx
+                        tile = row[lx]
+                        dx = tx - center_x
+                        dy = ty - center_y
+                        if dx * dx + dy * dy > max_reach_sq:
+                            tile.biome_blend = 0.0
+                            tile.biome = BiomeType.NORMAL
+                            continue
+                        blend = strength(tx, ty)
                         tile.biome_blend = blend
                         tile.biome = (
                             BiomeType.GREEN if blend >= 0.55
@@ -193,7 +232,10 @@ class WorldGenerator:
     def _is_near_spawn(self, tx: int, ty: int) -> bool:
         dx = tx - self.spawn_x
         dy = ty - self.spawn_y
-        return math.sqrt(dx * dx + dy * dy) < self.spawn_clear_radius
+        radius = self.spawn_clear_radius
+        # Сравниваем квадраты расстояний: для целых координат и целого
+        # радиуса результат тот же, а math.sqrt на миллионе тайлов не нужен.
+        return dx * dx + dy * dy < radius * radius
 
     def _water_noise(self, tx: int, ty: int) -> float:
         """Domain-warped water field with finer, broken shore detail."""
@@ -220,30 +262,50 @@ class WorldGenerator:
     def _generate_water(self, grid: Grid):
         """Meandering lakes/channels from a domain-warped noise field."""
         threshold = WORLD_GEN.get('water_threshold', 0.72)
+        green_threshold = WORLD_GEN.get('green_biome_water_threshold', 0.50)
+        water_noise = self._water_noise
+
+        # Зона вокруг спавна остаётся сухой. Если чанк целиком вне её
+        # квадрата, проверять каждый тайл не нужно.
+        spawn_x = self.spawn_x
+        spawn_y = self.spawn_y
+        radius = self.spawn_clear_radius
+        clear_x0 = spawn_x - radius
+        clear_x1 = spawn_x + radius
+        clear_y0 = spawn_y - radius
+        clear_y1 = spawn_y + radius
+        is_near_spawn = self._is_near_spawn
 
         for cx in range(WORLD_SIZE_CHUNKS):
             for cy in range(WORLD_SIZE_CHUNKS):
                 chunk = grid.get_chunk(cx, cy)
+                chunk_x0 = cx * CHUNK_SIZE
+                chunk_y0 = cy * CHUNK_SIZE
+                chunk_x1 = chunk_x0 + CHUNK_SIZE - 1
+                chunk_y1 = chunk_y0 + CHUNK_SIZE - 1
+                chunk_overlaps_spawn = not (
+                    chunk_x1 < clear_x0 or chunk_x0 > clear_x1
+                    or chunk_y1 < clear_y0 or chunk_y0 > clear_y1
+                )
                 for ly in range(CHUNK_SIZE):
+                    row = chunk.tiles[ly]
+                    ty = chunk_y0 + ly
                     for lx in range(CHUNK_SIZE):
-                        tx = cx * CHUNK_SIZE + lx
-                        ty = cy * CHUNK_SIZE + ly
+                        tx = chunk_x0 + lx
 
-                        if self._is_near_spawn(tx, ty):
+                        if chunk_overlaps_spawn and is_near_spawn(tx, ty):
                             continue
 
-                        n = self._water_noise(tx, ty)
-                        tile = chunk.tiles[ly][lx]
+                        n = water_noise(tx, ty)
+                        tile = row[lx]
                         local_threshold = threshold
                         if tile.biome_blend >= 0.25:
                             # В зелёном оазисе больше ручьёв и озёр,
                             # но сама зона остаётся маленькой.
-                            green_threshold = WORLD_GEN.get(
-                                'green_biome_water_threshold', 0.50
-                            )
+                            blend = tile.biome_blend
                             local_threshold = (
-                                threshold * (1.0 - tile.biome_blend)
-                                + green_threshold * tile.biome_blend
+                                threshold * (1.0 - blend)
+                                + green_threshold * blend
                             )
 
                         if n > local_threshold:

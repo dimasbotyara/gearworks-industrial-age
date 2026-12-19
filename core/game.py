@@ -8,7 +8,7 @@ import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
     BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
-    PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS
+    PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS, HOTBAR_SLOTS
 )
 from core.camera import Camera
 from core.input_manager import InputManager
@@ -658,7 +658,7 @@ class Game:
         if not self.player:
             return False
         index = getattr(self.player, 'selected_hotbar_slot', -1)
-        if not 0 <= index < min(9, self.player.inventory.size):
+        if not 0 <= index < min(HOTBAR_SLOTS, self.player.inventory.size):
             return False
         slot = self.player.inventory.slots[index]
         if slot.is_empty():
@@ -760,7 +760,7 @@ class Game:
             pass
 
         # Пипетка Q selects a building only when it occupies a physical
-        # quickbar slot, keeping all item selection tied to the first nine.
+        # quickbar slot, keeping all item selection tied to the first eight.
         if inp.is_action('pipette'):
             tx, ty = inp.mouse_tile
             building = self.grid.get_building_at(tx, ty)
@@ -768,7 +768,7 @@ class Game:
                 slot = self.player.inventory.get_first_slot_with(
                     building.item_type
                 )
-                if 0 <= slot < 9:
+                if 0 <= slot < HOTBAR_SLOTS:
                     self.player.selected_hotbar_slot = -1
                     self._handle_hotbar(slot)
 
@@ -885,8 +885,8 @@ class Game:
                     )
 
     def _handle_hotbar(self, slot: int):
-        """Select or deselect one of the first nine physical inventory slots."""
-        if not 0 <= slot < 9 or not self.player:
+        """Select or deselect one of the first eight physical inventory slots."""
+        if not 0 <= slot < HOTBAR_SLOTS or not self.player:
             return False
 
         player = self.player

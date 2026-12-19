@@ -420,6 +420,11 @@ BITER_STATS = PARASITE_STATS
 PLAYER_SPEED = 150
 PLAYER_HEALTH = 200
 PLAYER_INVENTORY_SIZE = 40
+
+# Сколько первых слотов инвентаря показаны в панели быстрого доступа и
+# привязаны к клавишам 1–8. Девятой клавиши в хотбаре больше нет.
+HOTBAR_SLOTS = 8
+
 PLAYER_MINING_SPEED = 0.5
 PLAYER_MINING_RANGE = 2
 

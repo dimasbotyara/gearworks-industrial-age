@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pygame
 
-from config import Colors, ItemType
+from config import Colors, ItemType, HOTBAR_SLOTS
 from entities.inventory import ItemStack
 from entities.items import get_item_name, get_item_icon
 from renderer.lucide_icons import get_lucide_icon
@@ -22,7 +22,7 @@ TEXT = {
         'no_queue': 'Очередь пуста', 'cancel': 'Отменить',
         'blocked': 'Нет места для результата',
         'cancel_failed': 'Нет места для возврата ингредиентов',
-        'hint': 'ЛКМ: взять / положить • ПКМ: половина • 1–9: выбрать / снять выбор • Z: выбросить • I / Esc: закрыть',
+        'hint': 'ЛКМ: взять / положить • ПКМ: половина • 1–8: выбрать / снять выбор • Z: выбросить • I / Esc: закрыть',
         'scroll': 'Колесо: прокрутка', 'no_recipes': 'Нет доступных рецептов',
         'equip_failed': 'Нет места для прежней экипировки',
         'trash': 'Удалить', 'drop': 'Выбросить',
@@ -38,7 +38,7 @@ TEXT = {
         'no_queue': 'Queue is empty', 'cancel': 'Cancel',
         'blocked': 'No room for the result',
         'cancel_failed': 'No room to return ingredients',
-        'hint': 'Left click: move • Right click: half • 1–9: select / deselect • Z: drop • I / Esc: close',
+        'hint': 'Left click: move • Right click: half • 1–8: select / deselect • Z: drop • I / Esc: close',
         'scroll': 'Mouse wheel: scroll', 'no_recipes': 'No craftable recipes',
         'equip_failed': 'No room for previous equipment',
         'trash': 'Delete', 'drop': 'Drop',
@@ -437,7 +437,7 @@ class InventoryUI:
                     draw_text(surface, str(stack.count), rect.right - 2,
                               rect.bottom - 2, self.font_tiny,
                               Colors.UI_TEXT, anchor='bottomright')
-            if i < 9:
+            if i < HOTBAR_SLOTS:
                 draw_text(surface, str(i + 1), rect.x + 2, rect.y + 1,
                           self.font_tiny, Colors.UI_TEXT_DIM)
 

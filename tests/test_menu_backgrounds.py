@@ -38,9 +38,11 @@ class MenuBackgroundTests(unittest.TestCase):
     def tearDownClass(cls):
         pygame.quit()
 
-    def test_ten_animated_scenes_are_registered_and_drawable(self):
-        self.assertEqual(BACKGROUND_COUNT, 10)
-        self.assertEqual(len(BACKGROUND_DRAWERS), 10)
+    def test_all_animated_scenes_are_registered_and_drawable(self):
+        self.assertEqual(BACKGROUND_COUNT, len(BACKGROUND_DRAWERS))
+        # Ротация меню должна оставаться заметно разнообразной.
+        self.assertGreaterEqual(BACKGROUND_COUNT, 20)
+        self.assertEqual(len(set(BACKGROUND_DRAWERS)), BACKGROUND_COUNT)
         for index in range(BACKGROUND_COUNT):
             with self.subTest(background=index):
                 surface = pygame.Surface((320, 180))
