@@ -1576,6 +1576,10 @@ class Game:
     def _update_loading(self, dt):
         """Тикать таймер генерации и перейти в игру, когда мир готов."""
         self._loading_anim += max(0.0, float(dt))
+        # Фон загрузки — та же живая сцена, что и в главном меню.
+        menu = getattr(self, "menu", None)
+        if menu is not None and hasattr(menu, "advance_background"):
+            menu.advance_background(dt)
         self._loading_elapsed = self._loading_duration()
 
         if not self._loading_done:
@@ -2412,9 +2416,42 @@ class Game:
         rect = rotated.get_rect(center=(x + size // 2, y + size // 2))
         self.screen.blit(rotated, rect.topleft)
 
-    def _draw_loading_backdrop(self, sw, sh):
-        """Фон экрана генерации: тёмный градиент и «чертёжная» сетка."""
+    def _loading_background_scene(self):
+        """Сцена фона главного меню для экрана генерации (или None)."""
+        menu = getattr(self, "menu", None)
+        if menu is None or not hasattr(menu, "current_background"):
+            return None
+        return menu.current_background()
+
+    def _loading_overlay(self, sw, sh):
+        """Кэш «чертёжной» сетки и затемнения поверх фона загрузки."""
         size = (sw, sh)
+        if getattr(self, "_loading_overlay_size", None) != size:
+            overlay = pygame.Surface(size, pygame.SRCALPHA)
+            step = max(28, scale_ui(40))
+            line_color = (14, 12, 10, 105)
+            for gx in range(0, sw, step):
+                pygame.draw.line(overlay, line_color, (gx, 0), (gx, sh))
+            for gy in range(0, sh, step):
+                pygame.draw.line(overlay, line_color, (0, gy), (sw, gy))
+            shade = pygame.Surface(size, pygame.SRCALPHA)
+            shade.fill((0, 0, 0, 135))
+            overlay.blit(shade, (0, 0))
+            self._loading_overlay_surface = overlay
+            self._loading_overlay_size = size
+        return self._loading_overlay_surface
+
+    def _draw_loading_backdrop(self, sw, sh):
+        """Фон экрана генерации: сцена меню (или градиент) и сетка."""
+        size = (sw, sh)
+        scene = self._loading_background_scene()
+        if scene is not None:
+            from ui.menu_backgrounds import draw_background
+            index, scene_time = scene
+            draw_background(self.screen, index, scene_time, sw, sh)
+            self.screen.blit(self._loading_overlay(sw, sh), (0, 0))
+            return
+
         if getattr(self, "_loading_bg_size", None) != size:
             self._loading_bg_size = size
             backdrop = pygame.Surface(size)

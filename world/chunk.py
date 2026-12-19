@@ -2,6 +2,7 @@
 world/chunk.py — Чанк: блок из CHUNK_SIZE x CHUNK_SIZE тайлов.
 Основная единица загрузки/выгрузки и обработки мира.
 """
+import random
 import pygame
 from config import (
     CHUNK_SIZE, TILE_SIZE, CHUNK_PIXEL_SIZE, TileType, Colors,
@@ -23,6 +24,12 @@ def _pollution_key(pollution: float) -> int:
     return min(180, int(pollution * 0.3)) >> 2
 
 
+# Виды деталей земли в «плане» чанка (см. _ground_detail_plan).
+_DETAIL_STONE = 0
+_DETAIL_CRACK = 1
+_DETAIL_GRASS = 2
+
+
 class Chunk:
     """
     Чанк мира. Содержит CHUNK_SIZE*CHUNK_SIZE тайлов.
@@ -35,17 +42,18 @@ class Chunk:
         self.world_x = cx * CHUNK_PIXEL_SIZE
         self.world_y = cy * CHUNK_PIXEL_SIZE
 
-        self.tiles = [
-            [Tile(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y)
-             for x in range(CHUNK_SIZE)]
-            for y in range(CHUNK_SIZE)
-        ]
+        # Пакетная сборка сетки: миллион тайлов создаётся заметно быстрее,
+        # чем через вызов Tile(...) на каждую клетку.
+        self.tiles = Tile.build_grid(cx * CHUNK_SIZE, cy * CHUNK_SIZE,
+                                     CHUNK_SIZE)
 
         self._surface = None
         self._dirty = True
         # Ключи загрязнения, с которыми построена поверхность (None — тинт
         # не рисуется и перестраивать чанк из-за загрязнения не нужно).
         self._pollution_snapshot = None
+        # План деталей земли на каждый тайл: считается лениво и один раз.
+        self._detail_plans = [None] * (CHUNK_SIZE * CHUNK_SIZE)
         # Кэш масштабированных поверхностей: {(w, h): Surface}.
         # Без него каждый кадр все видимые чанки заново масштабировались
         # (pygame.transform.scale 512x512), что и давало лаги на макс. зуме.
@@ -432,52 +440,79 @@ class Chunk:
             pygame.draw.circle(surf, dark, (cx, cy), 3)
             pygame.draw.circle(surf, Colors.COLONY_FLESH_LIGHT, (cx - 1, cy - 1), 1)
 
-    def _draw_ground_details(self, lx: int, ly: int, tile, px: int, py: int):
-        """Детали земли — камушки, трещинки, трава."""
-        import random
-        ts = TILE_SIZE
-        surf = self._surface
+    def _ground_detail_plan(self, lx: int, ly: int):
+        """Детерминированный «план» деталей земли без рисования.
 
+        Поток Random остаётся ровно тем же, что и раньше (те же seed и порядок
+        вызовов), поэтому рисунок не меняется ни на пиксель. Считаем план
+        один раз на тайл: каждый кадр чанк может перестраиваться (загрязнение,
+        постройка), и повторный запуск Mersenne Twister на 256 тайлов стоил
+        дороже всей остальной отрисовки чанка.
+        """
+        ts = TILE_SIZE
         rng = random.Random(lx * 37 + ly * 91 + self.cx * 7 + self.cy * 13)
+        plan = []
 
         # Камушки (редкие маленькие точки)
         if rng.random() < 0.15:
-            sx = px + rng.randint(4, ts - 5)
-            sy = py + rng.randint(4, ts - 5)
-            stone_shade = rng.randint(-8, 8)
-            stone_color = (
-                max(0, min(255, tile.color[0] + stone_shade + 15)),
-                max(0, min(255, tile.color[1] + stone_shade + 12)),
-                max(0, min(255, tile.color[2] + stone_shade + 10)),
-            )
-            pygame.draw.circle(surf, stone_color, (sx, sy), rng.randint(1, 2))
+            plan.append((_DETAIL_STONE,
+                         rng.randint(4, ts - 5), rng.randint(4, ts - 5),
+                         rng.randint(-8, 8), rng.randint(1, 2)))
 
         # Трещинки (очень редкие)
         if rng.random() < 0.08:
-            sx = px + rng.randint(6, ts - 7)
-            sy = py + rng.randint(6, ts - 7)
-            ex = sx + rng.randint(-6, 6)
-            ey = sy + rng.randint(-6, 6)
-            crack_color = (
-                max(0, tile.color[0] - 12),
-                max(0, tile.color[1] - 12),
-                max(0, tile.color[2] - 10),
-            )
-            pygame.draw.line(surf, crack_color, (sx, sy), (ex, ey), 1)
+            sx = rng.randint(6, ts - 7)
+            sy = rng.randint(6, ts - 7)
+            plan.append((_DETAIL_CRACK, sx, sy,
+                         rng.randint(-6, 6), rng.randint(-6, 6)))
 
-        # Пучки травы (зеленоватые точки)
+        # Пучки травы (зеленоватые точки) — первый стебелёк и второй рядом
         if rng.random() < 0.12:
-            gx = px + rng.randint(3, ts - 4)
-            gy = py + rng.randint(3, ts - 4)
-            grass_color = (
-                max(0, min(255, tile.color[0] - 5)),
-                max(0, min(255, tile.color[1] + 15)),
-                max(0, min(255, tile.color[2] - 10)),
-            )
-            pygame.draw.circle(surf, grass_color, (gx, gy), 1)
-            # Второй стебелёк рядом
-            pygame.draw.circle(surf, grass_color,
-                              (gx + rng.randint(-2, 2), gy + rng.randint(-2, 2)), 1)
+            plan.append((_DETAIL_GRASS,
+                         rng.randint(3, ts - 4), rng.randint(3, ts - 4),
+                         rng.randint(-2, 2), rng.randint(-2, 2)))
+
+        return tuple(plan)
+
+    def _draw_ground_details(self, lx: int, ly: int, tile, px: int, py: int):
+        """Детали земли — камушки, трещинки, трава."""
+        ts = TILE_SIZE
+        surf = self._surface
+        index = ly * CHUNK_SIZE + lx
+        plans = self._detail_plans
+        plan = plans[index]
+        if plan is None:
+            plan = self._ground_detail_plan(lx, ly)
+            plans[index] = plan
+
+        color = tile.color
+        for op in plan:
+            kind = op[0]
+            if kind == _DETAIL_STONE:
+                _, sx, sy, shade, radius = op
+                pygame.draw.circle(
+                    surf,
+                    (max(0, min(255, color[0] + shade + 15)),
+                     max(0, min(255, color[1] + shade + 12)),
+                     max(0, min(255, color[2] + shade + 10))),
+                    (px + sx, py + sy), radius)
+            elif kind == _DETAIL_CRACK:
+                _, sx, sy, dx, dy = op
+                pygame.draw.line(
+                    surf,
+                    (max(0, color[0] - 12), max(0, color[1] - 12),
+                     max(0, color[2] - 10)),
+                    (px + sx, py + sy), (px + sx + dx, py + sy + dy), 1)
+            else:
+                _, gx, gy, dx, dy = op
+                grass_color = (
+                    max(0, min(255, color[0] - 5)),
+                    max(0, min(255, color[1] + 15)),
+                    max(0, min(255, color[2] - 10)),
+                )
+                pygame.draw.circle(surf, grass_color, (px + gx, py + gy), 1)
+                pygame.draw.circle(surf, grass_color,
+                                   (px + gx + dx, py + gy + dy), 1)
 
         # Зелёный биом — настоящая трава, а не просто другой фон.
         # Положение каждой травинки детерминировано координатами тайла,

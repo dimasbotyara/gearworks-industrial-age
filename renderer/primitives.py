@@ -151,6 +151,30 @@ def draw_beveled_rect(surface: pygame.Surface, rect: pygame.Rect,
                       color: Tuple[int, int, int], bevel_size: int = 2,
                       raised: bool = True):
     """Прямоугольник с 3D-фаской (как в Factorio)."""
+    if rect.width <= 0 or rect.height <= 0 or len(color) != 3:
+        _draw_beveled_rect_raw(surface, rect, color, bevel_size, raised)
+        return
+
+    # Фаски одинакового размера и цвета рисуются десятки раз за кадр
+    # (каждое здание — на каждом кадре). Готовый спрайт живёт в кэше.
+    width, height = rect.width, rect.height
+    key = ('bevel', width, height, tuple(color), bevel_size, raised)
+
+    def make():
+        # Кадр на пиксель больше: полигоны фаски заходят в правый/нижний
+        # край прямоугольника (rect.right, rect.bottom), как и раньше.
+        sprite = pygame.Surface((width + 1, height + 1), pygame.SRCALPHA)
+        _draw_beveled_rect_raw(sprite, pygame.Rect(0, 0, width, height),
+                               color, bevel_size, raised)
+        return sprite
+
+    surface.blit(_cache_sprite(key, make), rect.topleft)
+
+
+def _draw_beveled_rect_raw(surface: pygame.Surface, rect: pygame.Rect,
+                           color: Tuple[int, int, int], bevel_size: int = 2,
+                           raised: bool = True):
+    """Прямая отрисовка фаски (используется кэшем и прозрачными цветами)."""
     pygame.draw.rect(surface, color, rect)
 
     # Светлые грани (верх, лево)
@@ -205,6 +229,26 @@ def draw_metal_plate(surface: pygame.Surface, rect: pygame.Rect,
                      color: Tuple[int, int, int] = Colors.STEEL,
                      rivets: bool = True):
     """Металлическая пластина с заклёпками."""
+    if rect.width <= 0 or rect.height <= 0 or len(color) != 3:
+        _draw_metal_plate_raw(surface, rect, color, rivets)
+        return
+
+    width, height = rect.width, rect.height
+    key = ('metal_plate', width, height, tuple(color), rivets)
+
+    def make():
+        sprite = pygame.Surface((width, height), pygame.SRCALPHA)
+        _draw_metal_plate_raw(sprite, pygame.Rect(0, 0, width, height),
+                              color, rivets)
+        return sprite
+
+    surface.blit(_cache_sprite(key, make), rect.topleft)
+
+
+def _draw_metal_plate_raw(surface: pygame.Surface, rect: pygame.Rect,
+                          color: Tuple[int, int, int] = Colors.STEEL,
+                          rivets: bool = True):
+    """Прямая отрисовка пластины (используется кэшем)."""
     # Градиент металла
     light = tuple(min(255, c + 30) for c in color)
     dark = tuple(max(0, c - 30) for c in color)
@@ -230,10 +274,43 @@ def draw_metal_plate(surface: pygame.Surface, rect: pygame.Rect,
             pygame.draw.circle(surface, color, (cx, cy), rivet_r, 1)
 
 
+# Кэш шестерён: у стоящих без дела цехов вращение равно нулю, у работающих
+# оно одно на весь кадр — поэтому даже анимированные шестерни попадают в кэш
+# после первой отрисовки.
+_GEAR_CACHE: dict = {}
+_GEAR_CACHE_LIMIT = 96
+
+
 def draw_gear(surface: pygame.Surface, center: Tuple[int, int],
               radius: int, teeth: int = 8, color: Tuple[int, int, int] = Colors.STEEL,
               rotation: float = 0.0):
     """Шестерня (для механизмов)."""
+    if radius <= 0 or len(color) != 3:
+        _draw_gear_raw(surface, center, radius, teeth, color, rotation)
+        return
+
+    key = (radius, teeth, tuple(color), rotation)
+    sprite = _GEAR_CACHE.get(key)
+    if sprite is None:
+        size = radius * 2 + 4
+        sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+        _draw_gear_raw(sprite, (size // 2, size // 2), radius, teeth, color,
+                       rotation)
+        if len(_GEAR_CACHE) >= _GEAR_CACHE_LIMIT:
+            _GEAR_CACHE.clear()
+        _GEAR_CACHE[key] = sprite
+
+    # Центр спрайта совпадает с центром шестерни, поэтому блит сдвигаем ровно
+    # на половину размера — координаты остаются целыми и пиксели не «плывут».
+    half = sprite.get_width() // 2
+    surface.blit(sprite, (center[0] - half, center[1] - half))
+
+
+def _draw_gear_raw(surface: pygame.Surface, center: Tuple[int, int],
+                   radius: int, teeth: int = 8,
+                   color: Tuple[int, int, int] = Colors.STEEL,
+                   rotation: float = 0.0):
+    """Прямая отрисовка шестерни (используется кэшем)."""
     inner_r = int(radius * 0.6)
 
     # Основной круг
@@ -337,12 +414,22 @@ def draw_conveyor_belt(surface: pygame.Surface, rect: pygame.Rect,
     frame_color = Colors.CONVEYOR_FAST_FRAME if fast else Colors.CONVEYOR_FRAME
     belt_color = Colors.CONVEYOR_FAST_BELT if fast else Colors.CONVEYOR_BELT
 
-    # Рамка
-    draw_beveled_rect(surface, rect, frame_color, 2, raised=False)
+    # Рамка и лента не зависят от анимации: держим их одним спрайтом,
+    # а поверх рисуем только бегущие полосы.
+    width, height = rect.width, rect.height
+    if width > 0 and height > 0:
+        def make():
+            sprite = pygame.Surface((width + 1, height + 1), pygame.SRCALPHA)
+            local = pygame.Rect(0, 0, width, height)
+            draw_beveled_rect(sprite, local, frame_color, 2, raised=False)
+            pygame.draw.rect(sprite, belt_color, local.inflate(-4, -4))
+            return sprite
 
-    # Лента (внутренняя часть)
-    belt_rect = rect.inflate(-4, -4)
-    pygame.draw.rect(surface, belt_color, belt_rect)
+        key = ('conveyor_belt', width, height, fast)
+        surface.blit(_cache_sprite(key, make), rect.topleft)
+    else:  # на всякий случай — прежнее поведение
+        draw_beveled_rect(surface, rect, frame_color, 2, raised=False)
+        pygame.draw.rect(surface, belt_color, rect.inflate(-4, -4))
 
     # Стрелки/линии движения
     stripe_color = tuple(min(255, c + 20) for c in belt_color)

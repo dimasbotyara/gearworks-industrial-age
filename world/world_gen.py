@@ -306,6 +306,11 @@ class WorldGenerator:
         spawn_x = self.spawn_x
         spawn_y = self.spawn_y
         radius_sq = self.spawn_clear_radius * self.spawn_clear_radius
+        # Радиус, дальше которого зелёный биом уже не влияет на тайлы.
+        green_center_x, green_center_y = self.green_biome_center
+        green_reach = (self.green_biome_radius * 1.10
+                       + max(10.0, self.green_biome_radius * 0.28))
+        green_reach_sq = green_reach * green_reach
 
         # Октавы считаем теми же множителями, что и octave_noise(...).
         octave_amplitudes = []
@@ -343,21 +348,29 @@ class WorldGenerator:
 
             first_cy = band_y // CHUNK_SIZE
             last_cy = (band_y + rows) // CHUNK_SIZE
-            blends = np.empty((rows, size), dtype=np.float64)
-            for cy in range(first_cy, last_cy):
-                offset = cy * CHUNK_SIZE - band_y
-                for cx in range(WORLD_SIZE_CHUNKS):
-                    base_x = cx * CHUNK_SIZE
-                    chunk_tiles = grid.get_chunk(cx, cy).tiles
-                    for ly in range(CHUNK_SIZE):
-                        blends[offset + ly, base_x:base_x + CHUNK_SIZE] = [
-                            tile.biome_blend for tile in chunk_tiles[ly]
-                        ]
-            local_threshold = np.where(
-                blends >= 0.25,
-                threshold * (1.0 - blends) + green_threshold * blends,
-                threshold,
-            )
+            # Смешивать порог с «зелёным» нужно только рядом с зелёным биомом:
+            # вне его радиуса biome_blend равен нулю, и порог остаётся общим.
+            nearest_y = min(max(green_center_y, band_y), band_y + rows - 1)
+            dy_green = nearest_y - green_center_y
+            near_green = dy_green * dy_green <= green_reach_sq
+            if near_green:
+                blends = np.empty((rows, size), dtype=np.float64)
+                for cy in range(first_cy, last_cy):
+                    offset = cy * CHUNK_SIZE - band_y
+                    for cx in range(WORLD_SIZE_CHUNKS):
+                        base_x = cx * CHUNK_SIZE
+                        chunk_tiles = grid.get_chunk(cx, cy).tiles
+                        for ly in range(CHUNK_SIZE):
+                            blends[offset + ly, base_x:base_x + CHUNK_SIZE] = [
+                                tile.biome_blend for tile in chunk_tiles[ly]
+                            ]
+                local_threshold = np.where(
+                    blends >= 0.25,
+                    threshold * (1.0 - blends) + green_threshold * blends,
+                    threshold,
+                )
+            else:
+                local_threshold = threshold
             dx = tx - spawn_x
             dy = ty - spawn_y
             is_dry = (dx * dx + dy * dy) < radius_sq
@@ -437,36 +450,38 @@ class WorldGenerator:
         """
         max_depth_dist = 8  # Максимум тайлов до полной глубины
 
-        # Собираем все водные тайлы и находим береговые
+        # Собираем все водные тайлы и их координаты одним проходом.
         water_tiles = []
-        shore_tiles = []
+        water_coords = set()
 
         for cx in range(WORLD_SIZE_CHUNKS):
+            base_x = cx * CHUNK_SIZE
             for cy in range(WORLD_SIZE_CHUNKS):
                 chunk = grid.get_chunk(cx, cy)
+                base_y = cy * CHUNK_SIZE
                 for ly in range(CHUNK_SIZE):
+                    row = chunk.tiles[ly]
+                    ty = base_y + ly
                     for lx in range(CHUNK_SIZE):
-                        tile = chunk.tiles[ly][lx]
+                        tile = row[lx]
                         if tile.tile_type != TileType.WATER:
                             continue
-
-                        tx = cx * CHUNK_SIZE + lx
-                        ty = cy * CHUNK_SIZE + ly
                         water_tiles.append(tile)
+                        water_coords.add((base_x + lx, ty))
 
-                        # Проверяем соседей — есть ли берег рядом
-                        is_shore = False
-                        for ddx, ddy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                            ntile = grid.get_tile(tx + ddx, ty + ddy)
-                            if ntile is None or ntile.tile_type != TileType.WATER:
-                                is_shore = True
-                                break
-
-                        if is_shore:
-                            tile.water_depth = 0.0
-                            shore_tiles.append(tile)
-                        else:
-                            tile.water_depth = -1.0  # Пока не посчитано
+        # Берега — это вода, у которой сосед не вода (или край мира).
+        # Проверка по множеству координат дешевле четырёх обращений к гриду.
+        shore_tiles = []
+        for tile in water_tiles:
+            tx = tile.tx
+            ty = tile.ty
+            if ((tx - 1, ty) in water_coords and (tx + 1, ty) in water_coords
+                    and (tx, ty - 1) in water_coords
+                    and (tx, ty + 1) in water_coords):
+                tile.water_depth = -1.0  # Пока не посчитано
+            else:
+                tile.water_depth = 0.0
+                shore_tiles.append(tile)
 
         # BFS от берегов внутрь
         from collections import deque
@@ -485,9 +500,9 @@ class WorldGenerator:
                 if (ntx, nty) in visited:
                     continue
 
-                ntile = grid.get_tile(ntx, nty)
-                if ntile is None or ntile.tile_type != TileType.WATER:
+                if (ntx, nty) not in water_coords:
                     continue
+                ntile = grid.get_tile(ntx, nty)
 
                 visited.add((ntx, nty))
                 new_dist = dist + 1
@@ -526,12 +541,25 @@ class WorldGenerator:
         edge_roughness = 0.23 + (0.62 - threshold) * 0.5
         placed = 0
 
-        for ty in range(cy - extent, cy + extent + 1):
-            for tx in range(cx - extent, cx + extent + 1):
-                if not grid.is_valid_tile(tx, ty):
-                    continue
-                tile = grid.get_tile(tx, ty)
-                if (tile is None or tile.is_water or
+        # Границы мира обрезаем заранее, а строку тайлов текущего чанка
+        # держим под рукой: прежняя пара is_valid_tile + get_tile на каждом
+        # тайле патча стоила дороже самого расчёта формы жилы.
+        ty_start = max(0, cy - extent)
+        ty_end = min(WORLD_SIZE_TILES - 1, cy + extent)
+        tx_start = max(0, cx - extent)
+        tx_end = min(WORLD_SIZE_TILES - 1, cx + extent)
+        for ty in range(ty_start, ty_end + 1):
+            chunk_cy = ty // CHUNK_SIZE
+            row_index = ty - chunk_cy * CHUNK_SIZE
+            row_chunk_x = -1
+            row = None
+            for tx in range(tx_start, tx_end + 1):
+                chunk_cx = tx // CHUNK_SIZE
+                if chunk_cx != row_chunk_x:
+                    row = grid.get_chunk(chunk_cx, chunk_cy).tiles[row_index]
+                    row_chunk_x = chunk_cx
+                tile = row[tx - chunk_cx * CHUNK_SIZE]
+                if (tile.is_water or
                         tile.biome == BiomeType.GREEN or
                         tile.tile_type not in (TileType.GROUND, tile_type)):
                     continue

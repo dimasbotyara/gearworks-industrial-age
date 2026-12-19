@@ -643,6 +643,20 @@ class MainMenu:
             rng=self._bg_rng, scenes=options.scenes,
         )
 
+    def current_background(self):
+        """Текущая фоновая сцена и её время — для экрана загрузки мира.
+
+        Возвращает ``None``, если выбран «чёрный» фон: тогда экран загрузки
+        остаётся со своей тёмной подложкой.
+        """
+        if self._bg_options.blank:
+            return None
+        return self._bg_current, self._bg_timer
+
+    def advance_background(self, dt):
+        """Продвинуть анимацию фонов, не трогая остальной интерфейс меню."""
+        self._update_backgrounds(dt)
+
     def _advance_fade(self, step):
         """Досчитать кроссфейд между сценами."""
         if self._bg_from is None:
