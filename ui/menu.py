@@ -18,6 +18,7 @@ from config import Colors
 from utils import draw_text, create_font, scale_ui
 from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
+from paths import resource_path
 from ui.menu_backgrounds import (
     BACKGROUND_COUNT,
     FADE_DURATION,
@@ -774,8 +775,29 @@ class MainMenu:
 
         for btn in self.buttons_lang:
             btn.render(surface)
+            flag = self._get_flag_icon(btn.action)
+            if flag is not None:
+                fx = btn.rect.x + scale_ui(16)
+                fy = btn.rect.centery - flag.get_height() // 2
+                surface.blit(flag, (fx, fy))
 
         self._draw_version(surface)
+
+    def _get_flag_icon(self, lang_code: str):
+        """Загрузить и закешировать пиксельную иконку флага для кнопки языка."""
+        w, h = max(1, scale_ui(30)), max(1, scale_ui(21))
+        key = (lang_code, w, h)
+        if not hasattr(self, '_flag_cache'):
+            self._flag_cache = {}
+        if key not in self._flag_cache:
+            path = resource_path(f'assets/icons/flags/{lang_code}.png')
+            try:
+                raw = pygame.image.load(str(path)).convert_alpha()
+                self._flag_cache[key] = pygame.transform.scale(raw, (w, h))
+            except Exception as exc:
+                logger.warning("Failed to load flag icon %s: %s", path, exc)
+                self._flag_cache[key] = None
+        return self._flag_cache[key]
 
     def _render_multiplayer(self, surface):
         sw, sh = self._sw, self._sh
