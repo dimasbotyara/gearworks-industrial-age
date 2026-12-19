@@ -698,7 +698,7 @@ class MainMenu:
                       self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
     def _draw_version(self, surface):
-        draw_text(surface, "v0.1.1 — Python + Pygame CE",
+        draw_text(surface, "v0.2 — Python + Pygame CE",
                   self._sw // 2, self._sh - scale_ui(42),
                   self.font_tiny, Colors.UI_TEXT_DIM, anchor="center")
 
