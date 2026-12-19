@@ -72,6 +72,7 @@ class InventoryUI:
         """Recreate fonts after changing the UI scale."""
         self.font = create_font(14)
         self.font_small = create_font(12)
+        self.font_small_bold = create_font(12, bold=True)
         self.font_tiny = create_font(10)
         self.font_title = create_font(18, bold=True)
 
@@ -456,17 +457,23 @@ class InventoryUI:
                     get_lucide_icon(EQUIPMENT_ICONS[slot_name], icon_size,
                                     Colors.UI_TEXT_DIM))
             if icon is not None:
-                surface.blit(icon, (rect.x + 5,
+                surface.blit(icon, (rect.x + 8,
                                     rect.centery - icon_size // 2))
             label = self.text(slot_name)
             value = get_item_name(item_type) if item_type else self.text('empty')
-            text_x = rect.x + icon_size + 10
+            text_x = rect.x + icon_size + 14
+            label_h = self.font_small_bold.get_linesize()
+            value_h = self.font_small.get_linesize()
+            text_gap = 2
+            total_text_h = label_h + text_gap + value_h
+            text_top = rect.centery - total_text_h // 2
             old_clip = surface.get_clip()
             surface.set_clip(rect)
-            draw_text(surface, label, text_x, rect.y + 3,
-                      self.font_tiny, Colors.UI_TEXT_DIM)
-            draw_text(surface, value, text_x, rect.y + max(13, rect.h // 2 - 3),
-                      self.font_small, Colors.UI_TEXT)
+            draw_text(surface, label, text_x, text_top,
+                      self.font_small_bold, Colors.UI_TEXT)
+            draw_text(surface, value, text_x, text_top + label_h + text_gap,
+                      self.font_small,
+                      Colors.UI_HIGHLIGHT if item_type else Colors.UI_TEXT_DIM)
             surface.set_clip(old_clip)
 
         self._render_inventory_controls(surface, layout, player)
