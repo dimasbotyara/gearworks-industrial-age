@@ -29,22 +29,29 @@ jobs:
           executable="$GITHUB_WORKSPACE/dist/Gearworks/Gearworks.exe"
           cd "$RUNNER_TEMP"
           "$executable" --smoke-test > smoke.out 2> smoke.err
-          status=$?
-          {
-            echo "Smoke test exit code: $status"
-            echo "--- stdout (head) ---"
-            echo '```'
-            head -c 8000 smoke.out
-            echo '```'
-            echo "--- stderr (head) ---"
-            echo '```'
-            head -c 30000 smoke.err
-            echo '```'
-            echo "--- stderr (tail) ---"
-            echo '```'
-            tail -c 8000 smoke.err
-            echo '```'
-          } > comment.md
+          echo "exit=$?" > smoke.status
+          cd "$GITHUB_WORKSPACE"
+          python - "$RUNNER_TEMP" <<'PY'
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          status = (root / 'smoke.status').read_text(encoding='utf-8', errors='replace').strip()
+
+          def clean(name, limit):
+              text = (root / name).read_bytes().decode('utf-8', 'replace')
+              text = ''.join(ch for ch in text
+                             if ch in '\n\t' or ' ' <= ch <= '\u00ff')
+              return text[-limit:]
+
+          parts = [
+              f'Smoke test: {status}',
+              'stdout:', '```', clean('smoke.out', 6000), '```',
+              'stderr (head):', '```', clean('smoke.err', 12000)[:12000], '```',
+              'stderr (tail):', '```', clean('smoke.err', 8000), '```',
+          ]
+          Path('comment.md').write_text('\n'.join(parts), encoding='utf-8')
+          print('comment size', len('\n'.join(parts)))
+          PY
           exit 0
       - name: Post comment
         shell: bash
