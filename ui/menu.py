@@ -20,11 +20,11 @@ from renderer.lucide_icons import get_lucide_icon
 from core.translations import t, set_language
 from paths import resource_path
 from ui.menu_backgrounds import (
-    BACKGROUND_COUNT,
     FADE_DURATION,
     SWITCH_INTERVAL,
+    build_background_cycle,
     draw_background,
-    pick_next_background,
+    pick_starting_background,
     smoothstep,
 )
 from ui.settings_screen import SettingsScreen
@@ -229,16 +229,19 @@ class MainMenu:
         self._lan_hosts = []
         self._lan_scan_timer = 0.0
 
-        # Автоматическая ротация фоновых сцен. Экран меню начинает
-        # с уже существующего индустриального фона; дальше выбор
-        # взвешен в пользу сцен, ещё не показанных в текущем цикле.
+        # Автоматическая ротация фоновых сцен. Стартовая сцена выбирается
+        # случайно, а дальше идёт «мешок» цикла: все сцены по одному разу
+        # в случайном порядке, поэтому новые показываются раньше виденных.
         self._bg_timer = 0.0
         self._bg_switch_timer = 0.0
-        self._bg_current = 0
+        self._bg_rng = random.Random()
+        self._bg_current = pick_starting_background(self._bg_rng)
+        self._bg_previous = None
+        self._bg_deck = build_background_cycle(
+            self._bg_current, rng=self._bg_rng,
+        )
         self._bg_from = None
         self._bg_transition_elapsed = 0.0
-        self._bg_seen = {self._bg_current}
-        self._bg_rng = random.Random()
         self._bg_surface_size = None
         self._bg_from_surface = None
         self._bg_to_surface = None
@@ -579,16 +582,19 @@ class MainMenu:
 
     def _start_next_background(self):
         """Выбрать следующую сцену; переключение доступно только таймеру."""
-        # После полного цикла начинаем новый, считая текущую сцену уже
-        # показанной, а остальные снова предпочитаем.
-        if len(self._bg_seen) >= BACKGROUND_COUNT:
-            self._bg_seen = {self._bg_current}
-        next_index = pick_next_background(
-            self._bg_current, self._bg_seen, rng=self._bg_rng,
-        )
+        if not self._bg_deck:
+            # Цикл закончился: перемешиваем новый, не начиная его со сцены,
+            # которая только что была на экране.
+            self._bg_deck = build_background_cycle(
+                self._bg_current, recent=(self._bg_previous,),
+                rng=self._bg_rng,
+            )
+        if not self._bg_deck:
+            return
+        next_index = self._bg_deck.pop(0)
+        self._bg_previous = self._bg_current
         self._bg_from = self._bg_current
         self._bg_current = next_index
-        self._bg_seen.add(next_index)
         self._bg_transition_elapsed = 0.0
 
     def _update_backgrounds(self, dt):

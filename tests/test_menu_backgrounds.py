@@ -1,10 +1,12 @@
-"""Tests for menu scene rotation, weighted selection, and drawing."""
+"""Tests for menu scene rotation, cycle selection, and drawing."""
 import os
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import unittest
+from random import Random
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pygame
 
@@ -14,9 +16,9 @@ from ui.menu_backgrounds import (
     BACKGROUND_DRAWERS,
     FADE_DURATION,
     SWITCH_INTERVAL,
-    background_weight,
+    build_background_cycle,
     draw_background,
-    pick_next_background,
+    pick_starting_background,
 )
 
 
@@ -56,16 +58,81 @@ class MenuBackgroundTests(unittest.TestCase):
                     'each scene should visibly animate over time',
                 )
 
-    def test_unseen_scenes_have_five_times_the_selection_weight(self):
-        seen = {1}
-        self.assertEqual(background_weight(1, seen), 1.0)
-        self.assertEqual(background_weight(2, seen), 5.0)
+    def test_cycle_is_a_shuffled_permutation_of_every_scene(self):
+        deck = build_background_cycle(5, rng=Random(7))
+        self.assertEqual(sorted(deck), list(range(BACKGROUND_COUNT)))
+        self.assertNotEqual(deck[0], 5,
+                            'a cycle must not open with the current scene')
+        # Разные seed-ы дают разный порядок: цикл действительно случайный.
+        orders = {tuple(build_background_cycle(None, rng=Random(seed)))
+                  for seed in range(12)}
+        self.assertGreater(len(orders), 6)
 
-        # With scene 1 seen, a roll just past its small weighted bucket
-        # lands on the first unseen candidate (scene 2).
-        self.assertEqual(
-            pick_next_background(0, seen, rng=FixedRng(0.10), count=4), 2,
-        )
+    def test_cycle_never_starts_with_the_scenes_just_shown(self):
+        for seed in range(40):
+            deck = build_background_cycle(3, recent=(1,), rng=Random(seed))
+            self.assertEqual(sorted(deck), list(range(BACKGROUND_COUNT)))
+            self.assertNotIn(deck[0], (1, 3),
+                             'the scenes just shown must not come back first')
+            self.assertNotIn(deck[1], (1, 3))
+        # None и мусор в recent просто игнорируются.
+        deck = build_background_cycle(3, recent=(None, -4, 99),
+                                      rng=Random(1))
+        self.assertEqual(sorted(deck), list(range(BACKGROUND_COUNT)))
+        self.assertNotEqual(deck[0], 3)
+
+    def test_cycle_respects_custom_counts(self):
+        self.assertEqual(build_background_cycle(0, count=1), [])
+        deck = build_background_cycle(0, count=3, rng=Random(2))
+        self.assertEqual(sorted(deck), [0, 1, 2])
+        self.assertNotEqual(deck[0], 0)
+
+    def test_starting_scene_is_random_and_within_range(self):
+        self.assertEqual(pick_starting_background(FixedRng(0.0), 4), 0)
+        self.assertEqual(pick_starting_background(FixedRng(0.999), 4), 3)
+        self.assertEqual(pick_starting_background(FixedRng(0.5), 4), 2)
+        starts = {pick_starting_background(Random(seed)) for seed in range(30)}
+        self.assertGreater(len(starts), 1,
+                           'the first scene must not be hardcoded')
+        for index in starts:
+            self.assertTrue(0 <= index < BACKGROUND_COUNT)
+
+    def test_menu_uses_the_random_starting_scene(self):
+        with patch('ui.menu.pick_starting_background', return_value=7):
+            menu = MainMenu(SimpleNamespace(
+                settings={'language': 'ru', 'first_launch': False},
+            ))
+        self.assertEqual(menu._bg_current, 7)
+        self.assertEqual(sorted(menu._bg_deck), list(range(BACKGROUND_COUNT)))
+        self.assertNotEqual(menu._bg_deck[0], 7)
+
+    def test_menu_shows_every_scene_once_per_cycle(self):
+        menu = MainMenu(SimpleNamespace(
+            settings={'language': 'ru', 'first_launch': False},
+        ))
+        cycle = []
+        cycles = []
+        order = [menu._bg_current]
+        for _ in range(BACKGROUND_COUNT * 4):
+            menu._start_next_background()
+            if len(menu._bg_deck) == BACKGROUND_COUNT - 1:
+                cycles.append(cycle)
+                cycle = []
+            cycle.append(menu._bg_current)
+            order.append(menu._bg_current)
+        cycles.append(cycle)
+        cycles = [item for item in cycles if item]
+
+        self.assertGreater(len(cycles), 2)
+        for cycle in cycles:
+            self.assertEqual(len(cycle), BACKGROUND_COUNT)
+            self.assertEqual(sorted(cycle), list(range(BACKGROUND_COUNT)),
+                             'every scene must be shown once per cycle')
+
+        # Ни одна сцена не повторяется дважды подряд, в том числе на стыке.
+        for index in range(1, len(order)):
+            self.assertNotEqual(order[index], order[index - 1],
+                                'the same scene cannot run twice in a row')
 
     def test_rotation_starts_at_seven_seconds_and_crossfades(self):
         game = SimpleNamespace(
@@ -74,13 +141,14 @@ class MenuBackgroundTests(unittest.TestCase):
         menu = MainMenu(game)
         surface = pygame.Surface((640, 360))
 
+        first = menu._bg_current
         menu.update(SWITCH_INTERVAL - 0.01)
-        self.assertEqual(menu._bg_current, 0)
+        self.assertEqual(menu._bg_current, first)
         self.assertIsNone(menu._bg_from)
 
         menu.update(0.01)
-        self.assertNotEqual(menu._bg_current, 0)
-        self.assertEqual(menu._bg_from, 0)
+        self.assertNotEqual(menu._bg_current, first)
+        self.assertEqual(menu._bg_from, first)
         self.assertEqual(menu._bg_transition_elapsed, 0.0)
 
         menu.update(FADE_DURATION / 2)

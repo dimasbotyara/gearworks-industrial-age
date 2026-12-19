@@ -6,8 +6,10 @@ ui/menu_backgrounds.py — Анимированные фоны главного 
 (кроссфейд в ui/menu.py) выглядят плавно, а сами фоны можно
 рисовать на отдельную поверхность любого размера.
 
-Ротация и взвешенный выбор — в функциях ниже; в интерфейсе
-никаких подписей, настроек и горячих клавиш для фонов нет.
+Ротация — в функциях ниже: первый фон выбирается случайно, а дальше
+сцены перемешиваются в «мешок» цикла, поэтому сначала показываются те,
+которых в текущем цикле ещё не было.
+В интерфейсе никаких подписей, настроек и горячих клавиш для фонов нет.
 """
 import math
 import random
@@ -25,10 +27,9 @@ SWITCH_INTERVAL = 7.0
 # Длительность кроссфейда между фонами.
 FADE_DURATION = 1.6
 
-# Веса взвешенного выбора: ещё не показанные фоны получают
-# заметно больший шанс, чем уже виденные в текущем цикле.
-UNSEEN_WEIGHT = 5.0
-SEEN_WEIGHT = 1.0
+# Один цикл ротации — это все сцены по одному разу: они перемешиваются
+# в «мешок» и показываются подряд, так что новый фон всегда приходит
+# раньше уже виденного, а повторов подряд не бывает даже на стыке циклов.
 
 
 # ============================================================
@@ -92,41 +93,64 @@ def smoothstep(t):
 # ============================================================
 # ВЫБОР СЛЕДУЮЩЕГО
 # ============================================================
-def background_weight(index, seen):
-    """Вес фона: не показанные в текущем цикле — выше."""
-    return SEEN_WEIGHT if index in (seen or ()) else UNSEEN_WEIGHT
+def _roll_index(size, rng):
+    """Случайный индекс 0..size-1 (по умолчанию — глобальный random)."""
+    roll = rng.random() if rng is not None else random.random()
+    index = int(roll * size)
+    return size - 1 if index >= size else max(0, index)
 
 
-def pick_next_background(current, seen, rng=None, count=None):
-    """Взвешенный выбор следующего фона.
-
-    - текущий фон никогда не выбирается повторно подряд;
-    - ещё не показанные (нет в ``seen``) получают UNSEEN_WEIGHT,
-      уже показанные — SEEN_WEIGHT;
-    - если все остальные уже показаны, веса выравниваются
-      (вызывающий код при этом сбрасывает цикл).
-
-    ``rng`` — объект с методом ``random()`` (например
-    ``random.Random``) или None для глобального random.
-    """
+def pick_starting_background(rng=None, count=None):
+    """Случайная стартовая сцена: первым может оказаться любой фон."""
     total_count = count if count is not None else BACKGROUND_COUNT
     if total_count <= 1:
         return 0
-    candidates = [i for i in range(total_count) if i != current]
-    if not candidates:
-        return 0
-    seen_set = set(seen or ())
-    if all(i in seen_set for i in candidates):
-        seen_set = set()
-    weights = [background_weight(i, seen_set) for i in candidates]
-    total = sum(weights)
-    roll = (rng.random() if rng is not None else random.random()) * total
-    acc = 0.0
-    for cand, w in zip(candidates, weights):
-        acc += w
-        if roll < acc:
-            return cand
-    return candidates[-1]
+    return _roll_index(total_count, rng)
+
+
+def build_background_cycle(current=None, recent=(), rng=None, count=None):
+    """Перемешать полный цикл сцен («мешок»).
+
+    Возвращается список всех сцен в случайном порядке: за цикл каждая
+    сцена показывается ровно один раз, поэтому новые фоны всегда идут
+    раньше уже виденных, а один и тот же фон не повторяется, пока не
+    пройдут все остальные.
+
+    В начале списка не оказываются ``current`` и сцены из ``recent``
+    (то, что было на экране перед этим), так что новый цикл не начинается
+    с только что показанной сцены. ``None`` и индексы вне диапазона
+    в ``recent`` игнорируются.
+
+    ``rng`` — объект с методом ``shuffle`` (например ``random.Random``)
+    или None для глобального random.
+    """
+    total_count = count if count is not None else BACKGROUND_COUNT
+    if total_count <= 1:
+        return []
+    deck = list(range(total_count))
+    if rng is not None:
+        rng.shuffle(deck)
+    else:
+        random.shuffle(deck)
+
+    blocked = set()
+    if current is not None:
+        blocked.add(int(current) % total_count)
+    for index in (recent or ()):
+        if index is None:
+            continue
+        index = int(index)
+        if 0 <= index < total_count:
+            blocked.add(index)
+    # Уводим только что показанные сцены из начала цикла.
+    for position in range(min(len(blocked), total_count - 1)):
+        if deck[position] not in blocked:
+            continue
+        for other in range(position + 1, total_count):
+            if deck[other] not in blocked:
+                deck[position], deck[other] = deck[other], deck[position]
+                break
+    return deck
 
 
 # ============================================================
