@@ -93,25 +93,32 @@ class InventoryUI:
 
         # The equipment strip sits to the right of the real inventory grid;
         # there is no second, assignment-only hotbar in this screen.
-        gear_w = max(64, min(136, int(left_w * 0.23)))
-        gear_gap = 7
-        grid_x, grid_y = left.x + 12, left.y + 42
-        button_y = left.bottom - 36
-        grid_w = max(50, left.w - 24 - gear_w - gear_gap)
-        cols = 8 if grid_w >= 380 else 5
+        gear_w = max(64, min(140, int(left_w * 0.23)))
+        gear_gap = 10
+        grid_x = left.x + 12
+        grid_top = left.y + 42
+        button_y = left.bottom - 38
+        avail_grid_w = max(50, left.w - 24 - gear_w - gear_gap)
+        cols = 8 if avail_grid_w >= 380 else 5
         rows = (self.game.player.inventory.size + cols - 1) // cols
         slot_gap = 4
-        grid_bottom = button_y - 8
-        grid_height = max(1, grid_bottom - grid_y)
-        width_slot = (grid_w - (cols - 1) * slot_gap) // cols
+        grid_bottom = button_y - 10
+        grid_height = max(1, grid_bottom - grid_top)
+        width_slot = (avail_grid_w - (cols - 1) * slot_gap) // cols
         height_slot = (grid_height - (rows - 1) * slot_gap) // max(1, rows)
         slot = max(10, min(64, width_slot, height_slot))
 
+        actual_grid_w = cols * slot + (cols - 1) * slot_gap
+        actual_grid_h = rows * slot + (rows - 1) * slot_gap
+        grid_y = grid_top + max(0, (grid_height - actual_grid_h) // 2)
+        grid_w = actual_grid_w
+
         equipment_x = grid_x + grid_w + gear_gap
-        equipment_y = grid_y + 18
-        equipment_h = max(16, min(
-            64, (grid_bottom - equipment_y - 3 * 4) // 4,
-        ))
+        gear_w = max(48, left.right - 12 - equipment_x)
+        equip_header_h = 20
+        equipment_y = grid_y + equip_header_h
+        equip_avail_h = max(16 * 4 + 12, actual_grid_h - equip_header_h)
+        equipment_h = max(16, (equip_avail_h - 3 * 4) // 4)
         equipment_rects = [
             pygame.Rect(equipment_x,
                         equipment_y + index * (equipment_h + 4),
