@@ -45,6 +45,7 @@ class WorldRenderer:
         # Оптимизация: пропускаем кадры для тяжёлых слоёв
         self._heavy_frame_counter = 0
         self._glint_surf = None
+        self._glint_rect = None
 
     def render(self, surface: pygame.Surface, camera):
         """Полная отрисовка мира."""
@@ -139,9 +140,14 @@ class WorldRenderer:
         if (self._glint_surf is None or
                 self._glint_surf.get_size() != surface.get_size()):
             self._glint_surf = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+            self._glint_rect = None
         glints = self._glint_surf
-        glints.fill((0, 0, 0, 0))
+        # Чистим и блитим не весь экран, а только прошлую/новую область бликов.
+        if self._glint_rect is not None:
+            glints.fill((0, 0, 0, 0), self._glint_rect)
+            self._glint_rect = None
         drawn = False
+        drawn_rect = None
         min_tx, min_ty, max_tx, max_ty = camera.get_visible_tile_range()
         # Ограничиваем работу: не больше ~400 тайлов за кадр
         span_x = max_tx - min_tx
@@ -173,13 +179,16 @@ class WorldRenderer:
                 w = max(3, int(TILE_SIZE * camera.zoom * 0.35))
                 alpha = int(40 + 60 * (phase - 0.55) / 0.45)
                 glint_h = max(2, int(w * 0.5))
-                pygame.draw.ellipse(
-                    glints, (190, 225, 235, alpha),
-                    (int(sx) - w, int(sy) - int(w * 0.25),
-                     w * 2, glint_h))
+                glint_rect = pygame.Rect(int(sx) - w, int(sy) - int(w * 0.25),
+                                         w * 2, glint_h)
+                pygame.draw.ellipse(glints, (190, 225, 235, alpha),
+                                    glint_rect)
+                drawn_rect = glint_rect if drawn_rect is None else \
+                    drawn_rect.union(glint_rect)
                 drawn = True
         if drawn:
-            surface.blit(glints, (0, 0))
+            self._glint_rect = drawn_rect
+            surface.blit(glints, drawn_rect.topleft, drawn_rect)
 
     def _update_and_render_particles(self, surface, camera):
         """Обновление и рендер частиц."""

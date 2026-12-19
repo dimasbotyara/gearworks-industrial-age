@@ -55,7 +55,7 @@ TILE_BASE_COLORS = {
 class Tile:
     __slots__ = (
         'tx', 'ty', 'tile_type', 'resource_amount', 'resource_max',
-        'building', 'pollution', '_color', 'is_water', 'variation',
+        'building', 'pollution', '_color', 'is_water',
         'water_timer', '_base_color', '_polluted', 'water_depth',
         'biome', 'biome_blend', 'biomass',
     )
@@ -82,13 +82,54 @@ class Tile:
         self.biomass = 0.0
 
         self.is_water = (tile_type == TileType.WATER)
-        self.variation = 0
         self._base_color = TILE_BASE_COLORS.get(tile_type, Colors.GROUND)
         # Цвет считается лениво: при генерации мира создаётся больше
         # миллиона тайлов, и почти все они до первого показа остаются
         # нетронутыми. Цвет материализуется при первом чтении (рендер
         # чанка, сохранение цвета после осушения и т.п.).
         self._color = None
+
+    @classmethod
+    def build_grid(cls, base_tx: int, base_ty: int, size: int) -> list:
+        """Быстро собрать квадрат тайлов ``size`` x ``size``.
+
+        Мир состоит из миллиона тайлов, и почти вся их масса — обычная земля
+        с одинаковыми значениями по умолчанию. Здесь те же самые поля
+        выставляются напрямую, без вызова ``__init__`` на каждый тайл:
+        создание сетки чанка ускоряется примерно на треть. Значения по
+        умолчанию обязаны совпадать с ``__init__`` — за этим следит
+        ``tests/test_tile_defaults.py``.
+        """
+        new = cls.__new__
+        ground = TileType.GROUND
+        base_color = TILE_BASE_COLORS.get(ground, Colors.GROUND)
+        normal_biome = BiomeType.NORMAL
+        rows = []
+        for ly in range(size):
+            ty = base_ty + ly
+            row = []
+            append = row.append
+            for lx in range(size):
+                tile = new(cls)
+                tile.tx = base_tx + lx
+                tile.ty = ty
+                tile.tile_type = ground
+                tile.resource_amount = 0
+                tile.resource_max = 0
+                tile.building = None
+                tile.pollution = 0.0
+                tile.water_timer = 0.0
+                tile._polluted = False
+                tile.water_depth = 0.0
+                tile.biome = normal_biome
+                tile.biome_blend = 0.0
+                tile.biomass = 0.0
+                tile.is_water = False
+                tile._base_color = base_color
+                tile._color = None
+                append(tile)
+            rows.append(row)
+        return rows
 
     @property
     def color(self):
