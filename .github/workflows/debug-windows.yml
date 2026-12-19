@@ -1,6 +1,8 @@
 name: Debug windows tests
 on:
-  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/debug-windows.yml'
 
 permissions:
   contents: read
