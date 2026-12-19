@@ -4,6 +4,8 @@ core/game.py — Главный игровой цикл, управление с
 """
 import logging
 import math
+import time
+
 import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
@@ -46,6 +48,7 @@ from buildings.walls import Wall
 from buildings.turrets import GunTurret, LaserTurret, FlameTurret
 from buildings.rails import Rail, TrainStation
 from buildings.rocket_silo import RocketSilo
+from renderer.lucide_icons import get_lucide_icon
 from utils import draw_text, create_font, draw_progress_bar, scale_ui, distance_tile
 from core.translations import t
 
@@ -61,6 +64,28 @@ class GameState:
     RESEARCH = "research"
     VICTORY = "victory"
     LOADING = "loading"
+
+
+# Сколько секунд экран генерации показывает готовый мир («11.5 с»),
+# прежде чем передать управление игре.
+LOADING_HOLD_TIME = 0.9
+# Сколько этапов генерации показывать списком (старые уезжают вверх).
+LOADING_STAGE_LINES = 5
+
+
+def format_seconds(value) -> str:
+    """Секунды с одним знаком после точки: 11.5, 0.4, 127.0.
+
+    Один десятичный знак — чтобы таймер не «дёргался» и читался как
+    в примере из интерфейса (11.5 с).
+    """
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds != seconds or seconds < 0:  # NaN/отрицательное
+        seconds = 0.0
+    return f"{seconds:.1f}"
 
 
 # Маппинг item_type -> класс здания
@@ -150,6 +175,14 @@ class Game:
         self._loading_message = ""
         self._loading_done = False
         self._loading_error = None
+        # Таймер генерации: старт по perf_counter, итог в секундах.
+        self._loading_started_at = None
+        self._loading_elapsed = 0.0
+        self._loading_final_time = None
+        self._loading_hold = 0.0
+        self._loading_stages = []       # пройденные этапы (по сообщениям)
+        self._loading_anim = 0.0        # анимация шестерни/полосы
+        self.last_world_gen_time = None  # время последней генерации, сек
 
         # Мир (инициализируется при старте игры)
         self.grid = None
@@ -1446,6 +1479,13 @@ class Game:
         self._loading_message = "Инициализация..."
         self._loading_done = False
         self._loading_error = None
+        # Таймер экрана генерации: считаем реальное время по часам.
+        self._loading_started_at = time.perf_counter()
+        self._loading_elapsed = 0.0
+        self._loading_final_time = None
+        self._loading_hold = 0.0
+        self._loading_stages = []
+        self._loading_anim = 0.0
 
         def _generate():
             """Генерация мира в фоновом потоке."""
@@ -1457,7 +1497,12 @@ class Game:
 
                 def progress_cb(p, msg):
                     self._loading_progress = p
-                    self._loading_message = msg
+                    if msg and msg != self._loading_message:
+                        previous = self._loading_message
+                        if previous:
+                            self._loading_stages.append(previous)
+                            del self._loading_stages[:-6]
+                        self._loading_message = msg
 
                 self.world_meta = gen.generate(self.grid, progress_cb)
 
@@ -1502,6 +1547,8 @@ class Game:
                 self.camera.snap_to(spawn[0], spawn[1])
 
                 progress_cb(1.0, "Готово!")
+                self._loading_final_time = self._loading_duration()
+                self._loading_elapsed = self._loading_final_time
                 self._loading_done = True
 
             except Exception as e:
@@ -1514,6 +1561,44 @@ class Game:
             target=_generate, daemon=True, name="gearworks-world-generator"
         )
         thread.start()
+
+    def _loading_duration(self):
+        """Сколько секунд уже длится (или длилась) генерация мира."""
+        if self._loading_final_time is not None:
+            return float(self._loading_final_time)
+        started = self._loading_started_at
+        if started is None:
+            return float(self._loading_elapsed)
+        return max(0.0, time.perf_counter() - started)
+
+    def _update_loading(self, dt):
+        """Тикать таймер генерации и перейти в игру, когда мир готов."""
+        self._loading_anim += max(0.0, float(dt))
+        self._loading_elapsed = self._loading_duration()
+
+        if not self._loading_done:
+            return
+
+        if self._loading_error:
+            logger.error(
+                "World generation failed: %s. Returning to the main menu.",
+                self._loading_error,
+            )
+            self._pending_multiplayer = None
+            self.state = GameState.MENU
+            return
+
+        # Даём экрану показать «11.5 с» прежде чем уйти в игру.
+        self._loading_hold += max(0.0, float(dt))
+        if self._loading_hold < LOADING_HOLD_TIME:
+            return
+
+        logger.info("World is ready; entering gameplay (%.1f s).",
+                    self._loading_elapsed)
+        self.last_world_gen_time = self._loading_elapsed
+        self.sound.play_music('game_ambient')
+        self.state = GameState.PLAYING
+        self._apply_pending_multiplayer()
 
     def _generate_world_sync(self, seed=None):
         """Синхронная генерация мира (для multiplayer join по seed хоста)."""
@@ -1664,20 +1749,7 @@ class Game:
             self.session_time += dt
 
         if self.state == GameState.LOADING:
-            # Проверяем, завершилась ли генерация
-            if self._loading_done:
-                if self._loading_error:
-                    logger.error(
-                        "World generation failed: %s. Returning to the main menu.",
-                        self._loading_error,
-                    )
-                    self._pending_multiplayer = None
-                    self.state = GameState.MENU
-                else:
-                    logger.info("World is ready; entering gameplay.")
-                    self.sound.play_music('game_ambient')
-                    self.state = GameState.PLAYING
-                    self._apply_pending_multiplayer()
+            self._update_loading(dt)
             return
 
         if self.state in (GameState.PAUSED, GameState.VICTORY):
@@ -2193,44 +2265,171 @@ class Game:
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
     def _render_loading(self):
-        """Экран загрузки с прогрессом."""
+        """Экран генерации мира: таймер, прогресс и пройденные этапы."""
         sw, sh = self.screen.get_size()
-        self.screen.fill(Colors.UI_BG)
+        progress = max(0.0, min(1.0, float(self._loading_progress)))
+        elapsed = format_seconds(self._loading_elapsed)
+        done = bool(self._loading_done) and not self._loading_error
 
-        draw_text(self.screen, "Генерация мира", sw // 2, sh // 2 - 60,
-                  self.font_large, Colors.UI_HIGHLIGHT, anchor="center")
+        self._draw_loading_backdrop(sw, sh)
 
-        # Сообщение
-        msg = getattr(self, '_loading_message', 'Загрузка...')
-        draw_text(self.screen, msg, sw // 2, sh // 2 - 15,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        # ---- Панель по центру ----
+        panel_w = min(scale_ui(880), sw - scale_ui(80))
+        panel_h = min(scale_ui(372), sh - scale_ui(80))
+        panel = pygame.Rect(0, 0, max(scale_ui(520), panel_w),
+                            max(scale_ui(300), panel_h))
+        panel.center = (sw // 2, sh // 2)
+        radius = scale_ui(16)
+        shadow = pygame.Rect(panel.x + 4, panel.y + 6, panel.w, panel.h)
+        pygame.draw.rect(self.screen, Colors.UI_SHADOW, shadow,
+                         border_radius=radius)
+        pygame.draw.rect(self.screen, Colors.UI_PANEL, panel,
+                         border_radius=radius)
+        pygame.draw.rect(self.screen, Colors.UI_BORDER_DIM, panel,
+                         width=max(1, scale_ui(2)), border_radius=radius)
+        accent = pygame.Rect(panel.x + radius, panel.y,
+                             panel.w - radius * 2, max(2, scale_ui(3)))
+        pygame.draw.rect(self.screen, Colors.UI_ACCENT, accent,
+                         border_radius=1)
 
-        # Полоска прогресса
-        progress = getattr(self, '_loading_progress', 0.0)
-        bar_w = 400
-        bar_h = 24
-        bar_x = sw // 2 - bar_w // 2
-        bar_y = sh // 2 + 15
-        from utils import draw_progress_bar
-        draw_progress_bar(self.screen, bar_x, bar_y, bar_w, bar_h,
-                          progress, Colors.UI_HIGHLIGHT)
+        pad = scale_ui(26)
+        left = panel.x + pad
+        right = panel.right - pad
 
-        # Процент
-        pct = f"{int(progress * 100)}%"
-        draw_text(self.screen, pct, sw // 2, bar_y + bar_h + 10,
-                  self.font_medium, Colors.UI_TEXT, anchor="center")
+        # ---- Шапка: вращающаяся шестерня + заголовок ----
+        icon_size = scale_ui(44)
+        self._draw_loading_gear(left, panel.y + pad, icon_size)
+        draw_text(self.screen, t("load_title"), left + icon_size + scale_ui(16),
+                  panel.y + pad + scale_ui(2), self.font_large,
+                  Colors.UI_HIGHLIGHT)
+        message = self._loading_message or ""
 
-        # Подсказка
-        draw_text(self.screen, "Пожалуйста, подождите...",
-                  sw // 2, sh // 2 + 80,
-                  self.font_small, Colors.UI_TEXT_DIM, anchor="center")
+        # ---- Таймер справа: «11.5 с» ----
+        timer_font = create_font(40, bold=True)
+        draw_text(self.screen, t("load_time"), right, panel.y + pad + scale_ui(4),
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="topright")
+        timer = f"{elapsed} {t('load_seconds')}"
+        draw_text(self.screen, timer, right, panel.y + pad + scale_ui(20),
+                  timer_font,
+                  Colors.UI_GREEN if done else Colors.UI_HIGHLIGHT,
+                  anchor="topright")
 
-        # Ошибка
-        error = getattr(self, '_loading_error', None)
+        # ---- Текущий этап ----
+        stage_y = panel.y + pad + icon_size + scale_ui(12)
+        draw_text(self.screen, message, left, stage_y, self.font_medium,
+                  Colors.UI_GREEN if done else Colors.UI_TEXT)
+
+        # ---- Полоса прогресса с «бегущим» бликом ----
+        bar = pygame.Rect(left, stage_y + scale_ui(26),
+                          right - left, scale_ui(22))
+        pygame.draw.rect(self.screen, Colors.UI_BG_LIGHT, bar,
+                         border_radius=bar.h // 2)
+        fill_w = int(bar.w * progress)
+        if fill_w > 2:
+            fill = pygame.Rect(bar.x, bar.y, fill_w, bar.h)
+            pygame.draw.rect(self.screen, Colors.UI_ACCENT, fill,
+                             border_radius=bar.h // 2)
+            sheen_w = max(scale_ui(60), bar.w // 6)
+            span = bar.w + sheen_w
+            offset = (self._loading_anim * scale_ui(220)) % span
+            sheen_x = bar.x + offset - sheen_w
+            sheen = pygame.Rect(max(bar.x, sheen_x), bar.y,
+                                min(sheen_w, bar.right - max(bar.x, sheen_x)),
+                                bar.h)
+            if sheen.w > 0:
+                shine = pygame.Surface(sheen.size, pygame.SRCALPHA)
+                shine.fill((255, 255, 255, 46))
+                self.screen.blit(shine, sheen.topleft, special_flags=0)
+        pygame.draw.rect(self.screen, Colors.UI_BORDER_DIM, bar,
+                         width=1, border_radius=bar.h // 2)
+
+        percent = f"{int(round(progress * 100))}%"
+        draw_text(self.screen, percent, bar.right, bar.bottom + scale_ui(6),
+                  self.font_small, Colors.UI_TEXT_DIM, anchor="topright")
+
+        # ---- Пройденные этапы ----
+        list_y = bar.bottom + scale_ui(30)
+        lines = self._loading_stage_lines()
+        line_h = scale_ui(21)
+        for offset, (text, is_current) in enumerate(lines):
+            y = list_y + offset * line_h
+            color = Colors.UI_TEXT if is_current else Colors.UI_TEXT_DIM
+            if is_current:
+                # Текущий этап — треугольник (символа ▸ в шрифте нет).
+                size = max(4, scale_ui(5))
+                cy = y + self.font_small.get_height() // 2
+                pygame.draw.polygon(
+                    self.screen, Colors.UI_HIGHLIGHT,
+                    [(left + scale_ui(2), cy - size),
+                     (left + scale_ui(2), cy + size),
+                     (left + scale_ui(2) + size * 2, cy)])
+            else:
+                draw_text(self.screen, "✓", left, y, self.font_small,
+                          Colors.UI_GREEN)
+            draw_text(self.screen, text, left + scale_ui(18), y,
+                      self.font_small, color)
+
+        # ---- Нижняя подсказка ----
+        hint = t("load_entering") if done else t("load_waiting")
+        draw_text(self.screen, hint, panel.centerx,
+                  panel.bottom - pad - scale_ui(6), self.font_small,
+                  Colors.UI_GREEN if done else Colors.UI_TEXT_DIM,
+                  anchor="midbottom")
+
+        error = getattr(self, "_loading_error", None)
         if error:
-            draw_text(self.screen, f"Ошибка: {error}",
-                      sw // 2, sh // 2 + 110,
-                      self.font_small, Colors.RED_WARN, anchor="center")
+            draw_text(self.screen, f"Ошибка: {error}", panel.centerx,
+                      panel.bottom - pad + scale_ui(4), self.font_small,
+                      Colors.RED_WARN, anchor="topcenter")
+
+    def _loading_stage_lines(self):
+        """Последние этапы генерации: пройденные и текущий (снизу вверх)."""
+        stages = list(self._loading_stages)
+        lines = [(text, False) for text in stages]
+        # Готовое состояние показывает «Мир готов!» отдельной подсказкой,
+        # поэтому текущий этап в списке уже не нужен.
+        done = self._loading_done and not self._loading_error
+        if self._loading_message and not done:
+            lines.append((self._loading_message, True))
+        return lines[-LOADING_STAGE_LINES:]
+
+    def _draw_loading_gear(self, x, y, size):
+        """Медленно вращающаяся шестерня рядом с заголовком."""
+        icon = get_lucide_icon("settings", int(size), Colors.UI_ACCENT)
+        if icon is None:
+            pygame.draw.circle(self.screen, Colors.UI_ACCENT,
+                               (x + size // 2, y + size // 2), size // 2, 2)
+            return
+        angle = (self._loading_anim * 40.0) % 360.0
+        rotated = pygame.transform.rotozoom(icon, angle, 1.0)
+        rect = rotated.get_rect(center=(x + size // 2, y + size // 2))
+        self.screen.blit(rotated, rect.topleft)
+
+    def _draw_loading_backdrop(self, sw, sh):
+        """Фон экрана генерации: тёмный градиент и «чертёжная» сетка."""
+        size = (sw, sh)
+        if getattr(self, "_loading_bg_size", None) != size:
+            self._loading_bg_size = size
+            backdrop = pygame.Surface(size)
+            top = (26, 24, 22)
+            bottom = Colors.UI_BG
+            for row in range(sh):
+                mix = row / max(1, sh - 1)
+                color = (int(top[0] + (bottom[0] - top[0]) * mix),
+                         int(top[1] + (bottom[1] - top[1]) * mix),
+                         int(top[2] + (bottom[2] - top[2]) * mix))
+                pygame.draw.line(backdrop, color, (0, row), (sw, row))
+            step = max(28, scale_ui(40))
+            line_color = (52, 49, 45)
+            for gx in range(0, sw, step):
+                pygame.draw.line(backdrop, line_color, (gx, 0), (gx, sh))
+            for gy in range(0, sh, step):
+                pygame.draw.line(backdrop, line_color, (0, gy), (sw, gy))
+            shade = pygame.Surface(size, pygame.SRCALPHA)
+            shade.fill((0, 0, 0, 120))
+            backdrop.blit(shade, (0, 0))
+            self._loading_backdrop = backdrop
+        self.screen.blit(self._loading_backdrop, (0, 0))
 
     def _render_debug(self):
         """Дебаг-информация (F3)."""

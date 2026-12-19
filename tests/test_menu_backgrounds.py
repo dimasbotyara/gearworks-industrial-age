@@ -14,11 +14,18 @@ from ui.menu import MainMenu
 from ui.menu_backgrounds import (
     BACKGROUND_COUNT,
     BACKGROUND_DRAWERS,
+    DEFAULT_INTERVAL,
     FADE_DURATION,
+    MAX_INTERVAL,
+    MIN_INTERVAL,
     SWITCH_INTERVAL,
     build_background_cycle,
     draw_background,
+    normalize_interval,
     pick_starting_background,
+    read_background_options,
+    scenes_from_setting,
+    step_interval,
 )
 
 
@@ -82,7 +89,8 @@ class MenuBackgroundTests(unittest.TestCase):
         self.assertNotEqual(deck[0], 3)
 
     def test_cycle_respects_custom_counts(self):
-        self.assertEqual(build_background_cycle(0, count=1), [])
+        self.assertEqual(build_background_cycle(0, count=1), [0])
+        self.assertEqual(build_background_cycle(0, count=0), [])
         deck = build_background_cycle(0, count=3, rng=Random(2))
         self.assertEqual(sorted(deck), [0, 1, 2])
         self.assertNotEqual(deck[0], 0)
@@ -133,6 +141,147 @@ class MenuBackgroundTests(unittest.TestCase):
         for index in range(1, len(order)):
             self.assertNotEqual(order[index], order[index - 1],
                                 'the same scene cannot run twice in a row')
+
+    # ---- Настройки фонов: набор сцен, режим и интервал ----
+    def test_cycle_can_be_limited_to_selected_scenes(self):
+        selected = (2, 5, 9)
+        for seed in range(12):
+            deck = build_background_cycle(2, rng=Random(seed),
+                                          scenes=selected)
+            self.assertEqual(sorted(deck), sorted(selected))
+            self.assertNotEqual(deck[0], 2,
+                                'the current scene must not open the cycle')
+        # Ничего не выбрано — цикла нет (чёрный фон).
+        self.assertEqual(build_background_cycle(2, scenes=()), [])
+        self.assertEqual(pick_starting_background(Random(3), scenes=()),
+                         0)
+
+    def test_starting_scene_stays_inside_the_selected_pool(self):
+        selected = (4, 11, 18)
+        starts = {pick_starting_background(Random(seed), scenes=selected)
+                  for seed in range(20)}
+        self.assertTrue(starts <= set(selected), starts)
+        self.assertGreater(len(starts), 1)
+
+    def test_scenes_from_setting_normalizes_values(self):
+        self.assertEqual(scenes_from_setting(None),
+                         tuple(range(BACKGROUND_COUNT)))
+        self.assertEqual(scenes_from_setting([]), ())
+        self.assertEqual(scenes_from_setting([3, 3, 1, '2']), (1, 2, 3))
+        # Мусор и отрицательные индексы приводятся к допустимым сценам.
+        self.assertEqual(scenes_from_setting([-1, 'x', None]), (21,))
+
+    def test_interval_normalization_and_steps(self):
+        self.assertEqual(normalize_interval(None), DEFAULT_INTERVAL)
+        self.assertEqual(normalize_interval('abc'), DEFAULT_INTERVAL)
+        self.assertEqual(normalize_interval(0), MIN_INTERVAL)
+        self.assertEqual(normalize_interval(999), MAX_INTERVAL)
+        self.assertEqual(normalize_interval('4.5'), 4.5)
+        self.assertEqual(step_interval(DEFAULT_INTERVAL, +1), 8.0)
+        self.assertEqual(step_interval(DEFAULT_INTERVAL, -1), 6.0)
+        self.assertEqual(step_interval(MAX_INTERVAL, +1), MAX_INTERVAL)
+        self.assertEqual(step_interval(MIN_INTERVAL, -1), MIN_INTERVAL)
+
+    def test_read_background_options_normalizes_settings(self):
+        options = read_background_options({})
+        self.assertEqual(options.mode, 'random')
+        self.assertEqual(options.scene, 0)
+        self.assertEqual(len(options.scenes), BACKGROUND_COUNT)
+        self.assertEqual(options.interval, DEFAULT_INTERVAL)
+        self.assertFalse(options.blank)
+
+        options = read_background_options({
+            'menu_bg_mode': 'nonsense',
+            'menu_bg_scene': 99,
+            'menu_bg_scenes': [],
+            'menu_bg_interval': 1,
+        })
+        self.assertEqual(options.mode, 'random')
+        self.assertEqual(options.scene, 99 % BACKGROUND_COUNT)
+        self.assertEqual(options.scenes, ())
+        self.assertTrue(options.blank)
+        self.assertEqual(options.interval, MIN_INTERVAL)
+
+        options = read_background_options({
+            'menu_bg_mode': 'single',
+            'menu_bg_scene': 4,
+            'menu_bg_interval': 25,
+        })
+        self.assertEqual(options.mode, 'single')
+        self.assertFalse(options.random)
+        self.assertEqual(options.scene, 4)
+        self.assertFalse(options.blank)
+
+    def test_menu_single_mode_keeps_one_scene_without_rotation(self):
+        game = SimpleNamespace(settings={
+            'language': 'ru', 'first_launch': False,
+            'menu_bg_mode': 'single', 'menu_bg_scene': 6,
+        })
+        menu = MainMenu(game)
+        self.assertEqual(menu._bg_current, 6)
+        for _ in range(5):
+            menu.update(SWITCH_INTERVAL)
+            self.assertEqual(menu._bg_current, 6,
+                             'single mode must never rotate')
+        # Переключение выбранной сцены в настройках сразу меняет фон.
+        game.settings['menu_bg_scene'] = 12
+        menu.update(0.016)
+        self.assertEqual(menu._bg_current, 12)
+        self.assertIsNotNone(menu._bg_from, 'the change should crossfade')
+
+    def test_menu_rotates_only_selected_scenes(self):
+        selected = [1, 4, 7]
+        game = SimpleNamespace(settings={
+            'language': 'ru', 'first_launch': False,
+            'menu_bg_scenes': list(selected), 'menu_bg_interval': 2.0,
+        })
+        menu = MainMenu(game)
+        self.assertIn(menu._bg_current, selected)
+        seen = set()
+        for _ in range(30):
+            menu.update(2.0)
+            seen.add(menu._bg_current)
+            self.assertIn(menu._bg_current, selected)
+        self.assertEqual(seen, set(selected),
+                         'every selected scene should appear')
+
+    def test_menu_interval_from_settings_controls_switching(self):
+        game = SimpleNamespace(settings={
+            'language': 'ru', 'first_launch': False,
+            'menu_bg_interval': 2.0,
+        })
+        menu = MainMenu(game)
+        first = menu._bg_current
+        menu.update(1.9)
+        self.assertEqual(menu._bg_current, first,
+                         '2 s interval must not switch after 1.9 s')
+        menu.update(0.2)
+        self.assertNotEqual(menu._bg_current, first,
+                            '2 s interval must switch after 2.1 s')
+
+        # Более длинный интервал из настроек замедляет ротацию.
+        game.settings['menu_bg_interval'] = 20.0
+        menu._sync_background_options()
+        current = menu._bg_current
+        menu.update(5.0)
+        self.assertEqual(menu._bg_current, current)
+
+    def test_menu_draws_black_when_nothing_is_selected(self):
+        game = SimpleNamespace(settings={
+            'language': 'ru', 'first_launch': False,
+            'menu_bg_scenes': [],
+        })
+        menu = MainMenu(game)
+        surface = pygame.Surface((320, 180))
+        surface.fill((255, 0, 255))
+        menu._draw_background(surface)
+        self.assertEqual(pygame.image.tobytes(surface, 'RGB'),
+                         bytes(320 * 180 * 3),
+                         'no selected scenes must leave a black background')
+        # И ротация в этом режиме не запускается.
+        current = menu._bg_current
+        menu.update(SWITCH_INTERVAL * 3)
+        self.assertEqual(menu._bg_current, current)
 
     def test_rotation_starts_at_seven_seconds_and_crossfades(self):
         game = SimpleNamespace(
