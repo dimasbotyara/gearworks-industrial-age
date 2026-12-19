@@ -1124,14 +1124,14 @@ def _draw_rocket_pad(surface, sw, sh, t):
             (rocket_x - int(w * 0.3), flame_top + flame_h - k * 3),
         ])
     # Пар расходится по площадке
-    for i in range(20):
+    for i in range(14):
         seed = i * 13 + 11
-        cycle = _frac(t * 0.22 + _hash01(seed))
+        cycle = _frac(t * 0.24 + _hash01(seed))
         side = -1 if i % 2 else 1
-        px = int(rocket_x + side * cycle * sw * 0.34)
-        py = int(ground_y - cycle * sh * 0.12 + _hash01(seed + 4) * scale_ui(8))
-        r = int(scale_ui(10) + cycle * scale_ui(40))
-        col = _lerp_color((162, 158, 150), (36, 33, 32), cycle)
+        px = int(rocket_x + side * (scale_ui(40) + cycle * sw * 0.30))
+        py = int(ground_y - cycle * sh * 0.08 + _hash01(seed + 4) * scale_ui(6))
+        r = int(scale_ui(8) + cycle * scale_ui(24))
+        col = _lerp_color((158, 154, 146), (44, 40, 38), cycle)
         pygame.draw.circle(surface, col, (px, py), max(2, r))
     # Маяки
     for i, fx in enumerate((0.12, 0.88)):
