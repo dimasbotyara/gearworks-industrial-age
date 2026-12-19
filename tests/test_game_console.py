@@ -351,8 +351,9 @@ class ConsoleSystemCommandTests(unittest.TestCase):
         game = make_game()
         output = run(game, 'sysinfo')
         info = collect_system_info()
-        self.assertIn('CPU:', output)
-        self.assertIn('GPU:', output)
+        # Подписи зависят от языка интерфейса — принимаем оба варианта.
+        self.assertTrue('CPU:' in output or 'ЦП:' in output, output)
+        self.assertTrue('GPU:' in output or 'ГП:' in output, output)
         self.assertIn(str(info['os']), output)
 
 

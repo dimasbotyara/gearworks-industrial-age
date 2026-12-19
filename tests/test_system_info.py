@@ -26,7 +26,8 @@ class DistroTests(unittest.TestCase):
                 'VERSION_ID="22.04"\n'
                 'PRETTY_NAME="Ubuntu 22.04.4 LTS"\n'
             ))
-            with patch.object(system_info, 'OS_RELEASE_PATHS', (path,)):
+            with patch.object(system_info, '_is_linux', lambda: True), \
+                    patch.object(system_info, 'OS_RELEASE_PATHS', (path,)):
                 self.assertEqual(system_info.get_distro(), 'Ubuntu 22.04.4 LTS')
 
     def test_name_and_version_are_joined_without_pretty_name(self):
@@ -35,22 +36,29 @@ class DistroTests(unittest.TestCase):
                 'NAME="Arch Linux"\n'
                 'VERSION_ID="rolling"\n'
             ))
-            with patch.object(system_info, 'OS_RELEASE_PATHS', (path,)):
+            with patch.object(system_info, '_is_linux', lambda: True), \
+                    patch.object(system_info, 'OS_RELEASE_PATHS', (path,)):
                 self.assertEqual(system_info.get_distro(), 'Arch Linux rolling')
 
     def test_lsb_release_is_used_as_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = self._write(tmp, 'lsb-release',
                                 'DISTRIB_DESCRIPTION="Debian GNU/Linux 12"\n')
-            with patch.object(system_info, 'OS_RELEASE_PATHS', ()), \
+            with patch.object(system_info, '_is_linux', lambda: True), \
+                    patch.object(system_info, 'OS_RELEASE_PATHS', ()), \
                     patch.object(system_info, 'DISTRO_FALLBACK_PATHS', (path,)):
                 self.assertEqual(system_info.get_distro(),
                                  'Debian GNU/Linux 12')
 
     def test_missing_files_report_unknown(self):
-        with patch.object(system_info, 'OS_RELEASE_PATHS', ('/nope/os-release',)), \
+        with patch.object(system_info, '_is_linux', lambda: True), \
+                patch.object(system_info, 'OS_RELEASE_PATHS', ('/nope/os-release',)), \
                 patch.object(system_info, 'DISTRO_FALLBACK_PATHS', ('/nope/issue',)):
             self.assertEqual(system_info.get_distro(), system_info.UNKNOWN)
+
+    def test_non_linux_has_no_distro(self):
+        with patch.object(system_info, '_is_linux', lambda: False):
+            self.assertIsNone(system_info.get_distro())
 
     @unittest.skipUnless(sys.platform.startswith('linux'),
                          'дистрибутив определяется только на Linux')

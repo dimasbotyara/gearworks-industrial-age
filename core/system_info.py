@@ -41,6 +41,15 @@ PCI_IDS_PATHS = (
 )
 
 
+def _is_linux() -> bool:
+    """Платформа: проверки вынесены в функции, чтобы их можно было тестировать."""
+    return sys.platform.startswith("linux")
+
+
+def _is_windows() -> bool:
+    return sys.platform.startswith("win")
+
+
 def _read_text(path: str, limit: int = 4096) -> Optional[str]:
     """Прочитать небольшой текстовый файл, не падая на любых ошибках."""
     try:
@@ -60,7 +69,7 @@ DISTRO_FALLBACK_PATHS = ("/etc/lsb-release", "/etc/issue")
 
 def get_distro() -> Optional[str]:
     """Название дистрибутива Linux из ``/etc/os-release`` (None не на Linux)."""
-    if not sys.platform.startswith("linux"):
+    if not _is_linux():
         return None
     for path in OS_RELEASE_PATHS:
         text = _read_text(path)
@@ -105,7 +114,7 @@ def get_os_name() -> str:
     distro = get_distro()
     if distro:
         return distro
-    if sys.platform.startswith("win"):
+    if _is_windows():
         release = platform.release()
         version = platform.version()
         return (f"Windows {release} (build {version})"
@@ -134,7 +143,7 @@ def _cpu_name_from_cpuinfo() -> Optional[str]:
 
 
 def _cpu_name_from_registry() -> Optional[str]:
-    if not sys.platform.startswith("win"):
+    if not _is_windows():
         return None
     try:
         import winreg  # type: ignore[import-not-found]
@@ -170,7 +179,7 @@ def get_memory_total_mb() -> Optional[int]:
                     return int(int(parts[1]) / 1024)
                 except (ValueError, IndexError):
                     return None
-    if sys.platform.startswith("win"):
+    if _is_windows():
 
         class _MemoryStatusEx(ctypes.Structure):
             _fields_ = [
@@ -200,7 +209,7 @@ def get_memory_total_mb() -> Optional[int]:
 # ============================================================
 def _gpu_from_windows() -> Optional[str]:
     """Имя адаптера через EnumDisplayDevices (без вызова внешних программ)."""
-    if not sys.platform.startswith("win"):
+    if not _is_windows():
         return None
 
     class _DisplayDevice(ctypes.Structure):
@@ -267,7 +276,7 @@ def get_pci_device_name(vendor_id: int, device_id: int) -> Optional[str]:
 
 def _gpu_from_sysfs() -> Optional[str]:
     """Вендор и PCI-id адаптера из /sys/class/drm (Linux, без subprocess)."""
-    if not sys.platform.startswith("linux"):
+    if not _is_linux():
         return None
     try:
         entries = sorted(os.listdir("/sys/class/drm"))
