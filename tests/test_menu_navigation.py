@@ -15,22 +15,30 @@ from ui.menu import BUTTON_ICONS, Button, MainMenu
 
 
 class FakeInput:
-    def __init__(self, mouse=(0, 0), clicked=False, escape=False):
+    def __init__(self, mouse=(0, 0), clicked=False, escape=False,
+                 text_cancel=False):
         self.mouse_screen = mouse
         self.mouse_left_pressed = clicked
         self.mouse_left = clicked
         self.text_input_active = False
         self._escape = escape
+        self._text_cancel = text_cancel
         self.callback = None
         self.initial_text = None
+        self.text_buffer = ''
 
     def is_action(self, action):
-        return action == 'escape' and self._escape
+        return ((action == 'escape' and self._escape)
+                or (action == 'text_cancel' and self._text_cancel))
 
     def start_text_input(self, initial_text='', callback=None):
         self.text_input_active = True
         self.initial_text = initial_text
+        self.text_buffer = initial_text
         self.callback = callback
+
+    def stop_text_input(self):
+        self.text_input_active = False
 
 
 class MenuNavigationTests(unittest.TestCase):
@@ -75,14 +83,36 @@ class MenuNavigationTests(unittest.TestCase):
         self.assertEqual([button.action for button in self.menu.buttons_singleplayer],
                          ['new_world', 'load', 'open_saves', 'back'])
 
+    def test_world_fields_open_a_modal_input_overlay(self):
+        name_button = self.menu.buttons_new_world[0]
+        inp = FakeInput(name_button.rect.center, clicked=True)
+        self.menu.screen = 'new_world'
+        self.menu.handle_input(inp)
+        self.assertEqual(self.menu._world_editing, 'name')
+        inp.text_buffer = 'Copper Ridge'
+        self.menu.handle_input(inp)
+        self.assertEqual(self.menu._world_edit_buffer, 'Copper Ridge')
+        self.menu.render(self.surface)
+
+        # Escape cancels the edit and leaves the world form open.
+        self.menu.handle_input(FakeInput(text_cancel=True))
+        self.assertIsNone(self.menu._world_editing)
+        self.assertEqual(self.menu.screen, 'new_world')
+        self.assertEqual(self.menu.new_world_name, 'New World')
+
+    def test_world_menu_actions_use_bundled_icons(self):
+        for action in ('open_saves', 'edit_world_name', 'edit_seed',
+                       'toggle_cheats', 'create_world'):
+            with self.subTest(action=action):
+                icon_name = BUTTON_ICONS[action]
+                self.assertIsNotNone(get_lucide_icon(icon_name, 20))
+
     def test_world_form_defaults_to_random_seed_and_returns_world_options(self):
         self.menu.screen = 'new_world'
         self.assertEqual(self.menu.new_world_seed_text, '')
-        self.click(self.menu.buttons_new_world[0])
         inp = FakeInput(self.menu.buttons_new_world[0].rect.center, clicked=True)
         self.menu.handle_input(inp)
         inp.callback('Copper Valley')
-        self.click(self.menu.buttons_new_world[1])
         inp = FakeInput(self.menu.buttons_new_world[1].rect.center, clicked=True)
         self.menu.handle_input(inp)
         inp.callback('314159')

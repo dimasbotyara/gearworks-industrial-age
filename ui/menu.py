@@ -39,8 +39,8 @@ logger = logging.getLogger("gearworks.ui.menu")
 BUTTON_ICONS = {
     'play': 'arrow-right', 'singleplayer': 'factory', 'multiplayer': 'route',
     'new_world': 'plus', 'load': 'package-open', 'open_saves': 'folder-open',
-    'create_world': 'play', 'edit_world_name': 'text-cursor-input',
-    'edit_seed': 'dice-5', 'toggle_cheats': 'shield-alert',
+    'create_world': 'package-plus', 'edit_world_name': 'keyboard',
+    'edit_seed': 'sprout', 'toggle_cheats': 'shield-check',
     'settings': 'settings', 'quit': 'package-x',
     'back': 'arrow-left-right',
     'en': 'circle-check', 'ru': 'circle-check',
@@ -222,6 +222,7 @@ class MainMenu:
         self.selected_save_filename = None
         self.menu_status = ''
         self._world_editing = None
+        self._world_edit_buffer = ''
         self.buttons_lang = [
             Button(t("lang_en"), 'en'),
             Button(t("lang_ru"), 'ru'),
@@ -451,17 +452,25 @@ class MainMenu:
                     self.screen = 'play'
 
         elif self.screen == 'new_world':
-            if inp.is_action('escape') and not inp.text_input_active:
+            if self._world_editing:
+                if inp.is_action('text_cancel'):
+                    self._world_editing = None
+                    self._world_edit_buffer = ''
+                    return None
+                if inp.text_input_active:
+                    max_length = 48 if self._world_editing == 'name' else 20
+                    self._world_edit_buffer = str(inp.text_buffer)[:max_length]
+                    inp.text_buffer = self._world_edit_buffer
+                return None
+            if inp.is_action('escape'):
                 self.screen = 'singleplayer'
                 return None
             for btn in self.buttons_new_world:
                 result = btn.update(mouse_pos, clicked)
                 if result == 'edit_world_name':
-                    self._world_editing = 'name'
-                    inp.start_text_input(self.new_world_name, self._on_world_text)
+                    self._begin_world_edit('name', self.new_world_name, inp)
                 elif result == 'edit_seed':
-                    self._world_editing = 'seed'
-                    inp.start_text_input(self.new_world_seed_text, self._on_world_text)
+                    self._begin_world_edit('seed', self.new_world_seed_text, inp)
                 elif result == 'toggle_cheats':
                     self.new_world_cheats = not self.new_world_cheats
                 elif result == 'create_world':
@@ -597,12 +606,18 @@ class MainMenu:
                 self.screen = 'main'
             return None
 
+    def _begin_world_edit(self, field, value, inp):
+        self._world_editing = field
+        self._world_edit_buffer = str(value or '')
+        inp.start_text_input(self._world_edit_buffer, self._on_world_text)
+
     def _on_world_text(self, text):
         if self._world_editing == 'name':
             self.new_world_name = (text or '').strip()[:48]
         elif self._world_editing == 'seed':
             self.new_world_seed_text = (text or '').strip()[:20]
         self._world_editing = None
+        self._world_edit_buffer = ''
 
     def _refresh_save_buttons(self):
         from save.save_system import SaveSystem
@@ -890,6 +905,9 @@ class MainMenu:
         elif self.screen == 'mp_join':
             self._render_mp_join(surface)
 
+        if self.screen == 'new_world' and self._world_editing:
+            self._render_world_input_overlay(surface)
+
     def _draw_background(self, surface):
         """Нарисовать текущий фон и, если нужно, плавный кроссфейд."""
         sw, sh = surface.get_size()
@@ -1038,6 +1056,62 @@ class MainMenu:
                       panel.bottom + scale_ui(44), self.font_small,
                       Colors.YELLOW_WARN, anchor='center')
         self._draw_version(surface)
+
+    def _render_world_input_overlay(self, surface):
+        sw, sh = surface.get_size()
+        dim = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 178))
+        surface.blit(dim, (0, 0))
+
+        margin = scale_ui(20)
+        panel_w = min(max(scale_ui(320), int(sw * 0.82)), sw - margin * 2)
+        panel_h = scale_ui(224)
+        panel = pygame.Rect((sw - panel_w) // 2, (sh - panel_h) // 2,
+                            panel_w, panel_h)
+        self._draw_panel(surface, panel)
+
+        is_name = self._world_editing == 'name'
+        title = t('world_input_name_title' if is_name
+                  else 'world_input_seed_title')
+        placeholder = t('world_input_name_placeholder' if is_name
+                        else 'world_input_seed_placeholder')
+        draw_text(surface, title, panel.centerx, panel.y + scale_ui(34),
+                  self.font_medium, Colors.UI_HIGHLIGHT, anchor='center')
+
+        field = pygame.Rect(panel.x + scale_ui(26), panel.y + scale_ui(66),
+                            panel.w - scale_ui(52), scale_ui(58))
+        pygame.draw.rect(surface, Colors.UI_BG_SOFT, field,
+                         border_radius=scale_ui(8))
+        pygame.draw.rect(surface, Colors.UI_HIGHLIGHT, field,
+                         width=max(1, scale_ui(2)),
+                         border_radius=scale_ui(8))
+
+        text = self._world_edit_buffer
+        shown_text = text or placeholder
+        available_width = field.w - scale_ui(34)
+        while shown_text and self.font_medium.size(shown_text)[0] > available_width:
+            shown_text = shown_text[1:]
+        text_color = Colors.UI_TEXT if text else Colors.UI_TEXT_DIM
+        text_x = field.x + scale_ui(16)
+        text_y = field.centery
+        draw_text(surface, shown_text, text_x, text_y, self.font_medium,
+                  text_color, anchor='midleft')
+        if int(self._bg_timer * 2) % 2 == 0:
+            caret_x = (min(field.right - scale_ui(12),
+                           text_x + self.font_medium.size(shown_text)[0] + scale_ui(3))
+                       if text else text_x)
+            pygame.draw.line(surface, Colors.UI_ACCENT,
+                             (caret_x, field.y + scale_ui(14)),
+                             (caret_x, field.bottom - scale_ui(14)),
+                             max(1, scale_ui(2)))
+        try:
+            pygame.key.set_text_input_rect(field)
+        except (AttributeError, pygame.error):
+            pass
+
+        draw_text(surface, t('world_input_hint'), panel.centerx,
+                  field.bottom + scale_ui(26), self.font_small,
+                  Colors.UI_TEXT_DIM, anchor='center')
 
     def _render_load(self, surface):
         self._draw_title(surface, t('menu_load'))
