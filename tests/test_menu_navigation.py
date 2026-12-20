@@ -5,11 +5,13 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pygame
 
 from core.translations import set_language
-from ui.menu import MainMenu
+from renderer.lucide_icons import get_lucide_icon
+from ui.menu import BUTTON_ICONS, Button, MainMenu
 
 
 class FakeInput:
@@ -49,6 +51,15 @@ class MenuNavigationTests(unittest.TestCase):
     def click(self, button):
         self.menu.handle_input(FakeInput(button.rect.center, clicked=True))
 
+    def test_play_button_has_a_valid_icon_and_centered_label(self):
+        button = Button('Play', 'play', pygame.font.Font(None, 20))
+        button.rect = pygame.Rect(100, 100, 400, 56)
+        self.assertIsNotNone(get_lucide_icon(BUTTON_ICONS['play'], 20))
+        with patch('ui.menu.draw_text') as draw_text:
+            button.render(self.surface)
+        self.assertEqual(draw_text.call_args.args[2], button.rect.centerx)
+        self.assertEqual(draw_text.call_args.kwargs['anchor'], 'center')
+
     def test_main_menu_exposes_play_instead_of_mode_buttons(self):
         self.assertEqual([button.action for button in self.menu.buttons_main],
                          ['play', 'settings', 'quit'])
@@ -76,7 +87,7 @@ class MenuNavigationTests(unittest.TestCase):
         self.menu.handle_input(inp)
         inp.callback('314159')
         result = self.menu.handle_input(FakeInput(
-            self.menu.buttons_new_world[2].rect.center, clicked=True,
+            self.menu.buttons_new_world[3].rect.center, clicked=True,
         ))
         self.assertEqual(result, 'start')
         self.assertEqual(self.menu.new_world_name, 'Copper Valley')
@@ -86,16 +97,28 @@ class MenuNavigationTests(unittest.TestCase):
     def test_empty_seed_is_random_and_invalid_seed_is_rejected(self):
         self.menu.screen = 'new_world'
         result = self.menu.handle_input(FakeInput(
-            self.menu.buttons_new_world[2].rect.center, clicked=True,
+            self.menu.buttons_new_world[3].rect.center, clicked=True,
         ))
         self.assertEqual(result, 'start')
         self.assertIsNone(self.menu.new_world_seed)
         self.menu.new_world_seed_text = 'not-a-number'
         result = self.menu.handle_input(FakeInput(
-            self.menu.buttons_new_world[2].rect.center, clicked=True,
+            self.menu.buttons_new_world[3].rect.center, clicked=True,
         ))
         self.assertIsNone(result)
         self.assertTrue(self.menu.menu_status)
+
+    def test_cheats_toggle_is_optional_and_carried_to_world_start(self):
+        self.menu.screen = 'new_world'
+        toggle = self.menu.buttons_new_world[2]
+        self.click(toggle)
+        self.assertTrue(self.menu.new_world_cheats)
+        self.assertEqual(self.menu.buttons_new_world[2].action, 'toggle_cheats')
+        result = self.menu.handle_input(FakeInput(
+            self.menu.buttons_new_world[3].rect.center, clicked=True,
+        ))
+        self.assertEqual(result, 'start')
+        self.assertTrue(self.menu.new_world_cheats)
 
 
 if __name__ == '__main__':
