@@ -282,6 +282,12 @@ class InputManager:
                 self.text_callback = None
                 self.stop_text_input()
                 self.text_buffer = ""
+            elif (sc == SCAN_A
+                  and getattr(event, 'mod', 0) & (
+                      pygame.KMOD_CTRL | getattr(pygame, 'KMOD_GUI', 0))):
+                # Ctrl+A (or Command+A on macOS) clears the current field so
+                # replacing a pre-filled address/port is quick and predictable.
+                self.text_buffer = ""
             elif sc == SCAN_BACKSPACE:
                 self.text_buffer = self.text_buffer[:-1]
             # Спецклавиши: история/автодополнение/прокрутка консоли.

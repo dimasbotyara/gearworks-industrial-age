@@ -250,7 +250,8 @@ class MainMenu:
         self.mp_port = str(s.get('mp_port', 7777))
         self.mp_address = s.get('mp_address', '127.0.0.1')
         self.mp_status = ''
-        self._mp_editing = None  # 'host_port' | 'join_address' | 'join_port'
+        self._mp_editing = None  # host_port | join_address | join_port
+        self._mp_edit_buffer = ''
 
         # Экран настроек (вкладки, слайдеры, переназначение клавиш)
         self.settings_screen = SettingsScreen(game)
@@ -527,14 +528,15 @@ class MainMenu:
             return None
 
         elif self.screen == 'mp_host':
+            if self._handle_mp_text_overlay(inp):
+                return None
             if inp.is_action('escape') and not inp.text_input_active:
                 self.screen = 'multiplayer'
                 return None
             for btn in self.buttons_mp_host:
                 result = btn.update(mouse_pos, clicked)
                 if result == 'edit_port':
-                    self._mp_editing = 'host_port'
-                    inp.start_text_input(self.mp_port, self._on_mp_text)
+                    self._begin_mp_edit('host_port', self.mp_port, inp)
                 elif result == 'start_host':
                     port = self._parse_port(self.mp_port)
                     if port is None:
@@ -551,6 +553,8 @@ class MainMenu:
             return None
 
         elif self.screen == 'mp_join':
+            if self._handle_mp_text_overlay(inp):
+                return None
             if inp.is_action('escape') and not inp.text_input_active:
                 self._stop_lan_scan()
                 self.screen = 'multiplayer'
@@ -568,11 +572,9 @@ class MainMenu:
             for btn in self.buttons_mp_join:
                 result = btn.update(mouse_pos, clicked)
                 if result == 'edit_address':
-                    self._mp_editing = 'join_address'
-                    inp.start_text_input(self.mp_address, self._on_mp_text)
+                    self._begin_mp_edit('join_address', self.mp_address, inp)
                 elif result == 'edit_port':
-                    self._mp_editing = 'join_port'
-                    inp.start_text_input(self.mp_port, self._on_mp_text)
+                    self._begin_mp_edit('join_port', self.mp_port, inp)
                 elif result == 'connect':
                     port = self._parse_port(self.mp_port)
                     address = (self.mp_address or '').strip()
@@ -652,14 +654,32 @@ class MainMenu:
             logger.warning("Could not open saves folder '%s': %s", path, exc)
             self.menu_status = t('world_folder_error')
 
+    def _begin_mp_edit(self, field, value, inp):
+        self._mp_editing = field
+        self._mp_edit_buffer = str(value or '')
+        inp.start_text_input(self._mp_edit_buffer, self._on_mp_text)
+
+    def _handle_mp_text_overlay(self, inp):
+        if not self._mp_editing:
+            return False
+        if inp.is_action('text_cancel'):
+            self._mp_editing = None
+            self._mp_edit_buffer = ''
+            return True
+        if inp.text_input_active:
+            max_length = 255 if self._mp_editing == 'join_address' else 5
+            self._mp_edit_buffer = str(inp.text_buffer)[:max_length]
+            inp.text_buffer = self._mp_edit_buffer
+        return True
+
     def _on_mp_text(self, text):
-        if self._mp_editing == 'host_port':
-            self.mp_port = (text or '').strip() or self.mp_port
+        value = (text or '').strip()
+        if self._mp_editing in ('host_port', 'join_port'):
+            self.mp_port = value
         elif self._mp_editing == 'join_address':
-            self.mp_address = (text or '').strip() or self.mp_address
-        elif self._mp_editing == 'join_port':
-            self.mp_port = (text or '').strip() or self.mp_port
+            self.mp_address = value
         self._mp_editing = None
+        self._mp_edit_buffer = ''
 
     def _update_texts(self):
         self.buttons_main[0].text = t("menu_play")
@@ -907,6 +927,8 @@ class MainMenu:
 
         if self.screen == 'new_world' and self._world_editing:
             self._render_world_input_overlay(surface)
+        elif self.screen in ('mp_host', 'mp_join') and self._mp_editing:
+            self._render_mp_input_overlay(surface)
 
     def _draw_background(self, surface):
         """Нарисовать текущий фон и, если нужно, плавный кроссфейд."""
@@ -1058,6 +1080,29 @@ class MainMenu:
         self._draw_version(surface)
 
     def _render_world_input_overlay(self, surface):
+        is_name = self._world_editing == 'name'
+        self._render_text_input_overlay(
+            surface,
+            t('world_input_name_title' if is_name
+              else 'world_input_seed_title'),
+            t('world_input_name_placeholder' if is_name
+              else 'world_input_seed_placeholder'),
+            self._world_edit_buffer,
+        )
+
+    def _render_mp_input_overlay(self, surface):
+        is_address = self._mp_editing == 'join_address'
+        self._render_text_input_overlay(
+            surface,
+            t('lobby_address_input_title' if is_address
+              else 'lobby_port_input_title'),
+            t('lobby_address_input_placeholder' if is_address
+              else 'lobby_port_input_placeholder'),
+            self._mp_edit_buffer,
+        )
+
+    def _render_text_input_overlay(self, surface, title, placeholder, text):
+        """Show the active menu text input as a focused, modal text field."""
         sw, sh = surface.get_size()
         dim = pygame.Surface((sw, sh), pygame.SRCALPHA)
         dim.fill((0, 0, 0, 178))
@@ -1070,11 +1115,6 @@ class MainMenu:
                             panel_w, panel_h)
         self._draw_panel(surface, panel)
 
-        is_name = self._world_editing == 'name'
-        title = t('world_input_name_title' if is_name
-                  else 'world_input_seed_title')
-        placeholder = t('world_input_name_placeholder' if is_name
-                        else 'world_input_seed_placeholder')
         draw_text(surface, title, panel.centerx, panel.y + scale_ui(34),
                   self.font_medium, Colors.UI_HIGHLIGHT, anchor='center')
 
@@ -1086,15 +1126,13 @@ class MainMenu:
                          width=max(1, scale_ui(2)),
                          border_radius=scale_ui(8))
 
-        text = self._world_edit_buffer
         shown_text = text or placeholder
         available_width = field.w - scale_ui(34)
         while shown_text and self.font_medium.size(shown_text)[0] > available_width:
             shown_text = shown_text[1:]
         text_color = Colors.UI_TEXT if text else Colors.UI_TEXT_DIM
         text_x = field.x + scale_ui(16)
-        text_y = field.centery
-        draw_text(surface, shown_text, text_x, text_y, self.font_medium,
+        draw_text(surface, shown_text, text_x, field.centery, self.font_medium,
                   text_color, anchor='midleft')
         if int(self._bg_timer * 2) % 2 == 0:
             caret_x = (min(field.right - scale_ui(12),
@@ -1107,8 +1145,7 @@ class MainMenu:
         try:
             pygame.key.set_text_input_rect(field)
         except Exception:
-            # Text-input placement is only a hint for IME candidate windows;
-            # older SDL/Pygame builds may not expose or support this API.
+            # Text-input placement is only a hint for IME candidate windows.
             pass
 
         draw_text(surface, t('world_input_hint'), panel.centerx,
