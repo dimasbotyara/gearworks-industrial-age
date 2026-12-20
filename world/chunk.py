@@ -30,6 +30,11 @@ _DETAIL_CRACK = 1
 _DETAIL_GRASS = 2
 
 
+# Метка «загрязнение нужно пересобрать заново» (не совпадает ни с ключами,
+# ни с None и заставляет _composite_pollution выполнить работу).
+_POLLUTION_STALE = object()
+
+
 class Chunk:
     """
     Чанк мира. Содержит CHUNK_SIZE*CHUNK_SIZE тайлов.
@@ -49,9 +54,21 @@ class Chunk:
 
         self._surface = None
         self._dirty = True
-        # Ключи загрязнения, с которыми построена поверхность (None — тинт
-        # не рисуется и перестраивать чанк из-за загрязнения не нужно).
+        # Базовая поверхность (рельеф, детали, руда, сетка) без загрязнения.
+        # Строится только при реальном изменении тайлов; тинт загрязнения
+        # накладывается поверх неё отдельным дешёвым проходом, иначе каждая
+        # смена оттенка загрязнения перерисовывала все 256 тайлов чанка
+        # (дороже всего — фактура руды) и игра просаживалась до 25 кадров.
+        self._base_surface = None
+        self._base_dirty = True
+        self._base_show_grid = None
+        self._base_low_quality = None
+        # Маска тинта загрязнения: один пиксель на тайл (16x16). Растягивается
+        # до размера чанка при сборке — это 1 КБ вместо мегабайтной копии.
+        self._tint_mask = None
+        # Ключи загрязнения, с которыми собрана поверхность (None — тинта нет).
         self._pollution_snapshot = None
+        self._tint_enabled = False
         # План деталей земли на каждый тайл: считается лениво и один раз.
         self._detail_plans = [None] * (CHUNK_SIZE * CHUNK_SIZE)
         # Кэш масштабированных поверхностей: {(w, h): Surface}.
@@ -90,17 +107,37 @@ class Chunk:
         self.mark_dirty()
 
     def mark_dirty(self):
+        """Полная перестройка: изменились тайлы, а не только загрязнение."""
         self._dirty = True
+        self._base_dirty = True
+
+    def needs_base_rebuild(self, show_grid: bool, low_quality: bool) -> bool:
+        """Нужно ли перерисовывать дорогой слой рельефа."""
+        return (self._base_surface is None or self._base_dirty or
+                self._base_show_grid != show_grid or
+                self._base_low_quality != low_quality)
 
     def _pollution_keys(self) -> list:
         return [_pollution_key(tile.pollution)
                 for row in self.tiles for tile in row]
 
+    def _pollution_tint_keys(self):
+        """Ключи видимого тинта или None, если тинта в чанке нет."""
+        keys = self._pollution_keys()
+        for key in keys:
+            if key >= 0:
+                return keys
+        return None
+
     def _refresh_pollution_dirty(self):
-        """Пометить чанк грязным, только если видимый тинт загрязнения сменился."""
-        if self._dirty or self._pollution_snapshot is None:
+        """Пометить чанк грязным, только если видимый тинт загрязнения сменился.
+
+        Такая пометка требует лишь дешёвой пересборки тинта поверх готового
+        рельефа, а не перерисовки всех тайлов чанка.
+        """
+        if self._dirty or self._base_dirty or not self._tint_enabled:
             return
-        if self._pollution_keys() != self._pollution_snapshot:
+        if self._pollution_tint_keys() != self._pollution_snapshot:
             self._dirty = True
 
     def update(self, dt: float, neighbor_chunks: dict = None):
@@ -264,10 +301,75 @@ class Chunk:
 
     def _rebuild_surface(self, show_grid: bool, show_pollution: bool,
                          low_quality: bool, grid=None):
-        """Перестроить кэшированную поверхность чанка."""
+        """Собрать готовую поверхность чанка из рельефа и слоя загрязнения."""
+        if self.needs_base_rebuild(show_grid, low_quality):
+            self._rebuild_base(show_grid, low_quality, grid)
+        self._composite_pollution(show_pollution)
+
+    def _composite_pollution(self, show_pollution: bool):
+        """Наложить тинт загрязнения на готовый рельеф.
+
+        Раньше тинт входил в цвет каждого тайла, поэтому смена оттенка
+        загрязнения требовала полной перерисовки чанка (фактура руды, вода,
+        трава). Теперь рельеф переиспользуется, а поверх него рисуются только
+        реально загрязнённые клетки — визуально тот же оттенок, но в десятки
+        раз дешевле.
+        """
+        self._tint_enabled = bool(show_pollution)
+        keys = self._pollution_tint_keys() if show_pollution else None
+        if keys == self._pollution_snapshot and self._surface is not None:
+            return
+        self._pollution_snapshot = keys
         self._scaled_cache.clear()
-        self._pollution_snapshot = (self._pollution_keys()
-                                    if show_pollution else None)
+
+        if keys is None:
+            # Чистый чанк рисуется базовой поверхностью без копирования.
+            self._surface = self._base_surface
+            return
+
+        mask = self._tint_mask
+        if mask is None:
+            mask = pygame.Surface((CHUNK_SIZE, CHUNK_SIZE), pygame.SRCALPHA)
+            self._tint_mask = mask
+        mask.fill((0, 0, 0, 0))
+        for ly in range(CHUNK_SIZE):
+            for lx in range(CHUNK_SIZE):
+                tile = self.tiles[ly][lx]
+                if tile.pollution <= 5.0:
+                    continue
+                alpha = _pollution_key(tile.pollution) << 2
+                if alpha <= 0:
+                    continue
+                # Цвет основы тот же, что у рельефа: у руды это её мягкий
+                # вариативный оттенок, у остальных тайлов — базовый цвет.
+                if tile.tile_type in (TileType.COAL, TileType.IRON,
+                                      TileType.COPPER):
+                    color = self._ore_surface_color(tile)
+                else:
+                    color = tile.color
+                # Тот же оттенок, что раньше подмешивался в цвет тайла:
+                # итоговый пиксель = основа*(1 - t) + оттенок*t.
+                tint = (min(255, color[0] + 40),
+                        max(0, color[1] - 20),
+                        max(0, color[2] - 30),
+                        alpha)
+                mask.fill(tint, (lx, ly, 1, 1))
+        # Ближайшее соседнее масштабирование: каждый тайл остаётся ровным
+        # квадратом 32x32, как и при прямой заливке.
+        scaled = pygame.transform.scale(
+            mask, (CHUNK_PIXEL_SIZE, CHUNK_PIXEL_SIZE))
+        surface = self._base_surface.copy()
+        surface.blit(scaled, (0, 0))
+        self._surface = surface
+
+    def _rebuild_base(self, show_grid: bool, low_quality: bool, grid=None):
+        """Перерисовать слой рельефа: цвета тайлов, детали, руда, вода, сетка."""
+        self._base_show_grid = show_grid
+        self._base_low_quality = low_quality
+        self._base_dirty = False
+        self._pollution_snapshot = _POLLUTION_STALE
+        self._scaled_cache.clear()
+        previous = self._surface
         self._surface = pygame.Surface(
             (CHUNK_PIXEL_SIZE, CHUNK_PIXEL_SIZE), pygame.SRCALPHA
         )
@@ -290,16 +392,6 @@ class Chunk:
                 # убирает повторяющиеся квадраты даже внутри одной жилы.
                 if is_ore:
                     color = self._ore_surface_color(tile)
-
-                # Загрязнение
-                if show_pollution and tile.pollution > 5.0:
-                    alpha = _pollution_key(tile.pollution) << 2
-                    t = alpha / 255.0
-                    color = (
-                        int(color[0] * (1 - t) + min(255, color[0] + 40) * t),
-                        int(color[1] * (1 - t) + max(0, color[1] - 20) * t),
-                        int(color[2] * (1 - t) + max(0, color[2] - 30) * t),
-                    )
 
                 tile_rect = pygame.Rect(px, py, TILE_SIZE, TILE_SIZE)
                 if is_ore:
@@ -343,6 +435,9 @@ class Chunk:
                     pygame.draw.rect(
                         self._surface, Colors.GRID_LINE, tile_rect, 1
                     )
+
+        self._base_surface = self._surface
+        self._surface = previous
 
     def _neighbor_tile(self, lx: int, ly: int, dx: int, dy: int, grid=None):
         """Сосед тайла с учётом границ чанка."""

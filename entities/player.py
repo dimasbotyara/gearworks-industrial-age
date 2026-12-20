@@ -284,9 +284,19 @@ class Player:
         result_x = new_x if can_x else self.x
         result_y = new_y if can_y else self.y
 
-        if hasattr(grid, 'all_trees'):
+        # Деревья берём только из ближних чанков: раньше каждый кадр
+        # перебирались ВСЕ деревья мира (десятки тысяч) с hasattr/методами на
+        # каждое — из-за этого ходьба стоила ~6 мс на кадр и роняла FPS
+        # со 120 до 70.
+        trees = None
+        if hasattr(grid, 'get_trees_near'):
+            trees = grid.get_trees_near(result_x, result_y, r)
+        elif hasattr(grid, 'all_trees'):
+            trees = grid.all_trees
+
+        if trees is not None:
             from utils import distance_sq
-            for tree in grid.all_trees:
+            for tree in trees:
                 if hasattr(tree, 'is_collidable'):
                     if not tree.is_collidable():
                         continue

@@ -3,6 +3,8 @@ world/grid.py — Глобальная сетка мира.
 Главный интерфейс для работы с тайлами, чанками и зданиями.
 Оптимизирован: чанки хранятся в dict, активируются по дистанции от игрока.
 """
+import time
+
 import pygame
 from config import (
     TILE_SIZE, CHUNK_SIZE, CHUNK_PIXEL_SIZE, WORLD_SIZE_CHUNKS,
@@ -51,6 +53,9 @@ class Grid:
         self.render_distance = self.settings.get('render_distance', 3)
 
         # Параметры отображения
+        self.last_rebuilds = 0
+        self.last_composites = 0
+        self.last_prefetched = 0
         self.show_grid = self.settings.get('show_grid', True)
         self.show_pollution = self.settings.get('show_pollution', True)
         self.low_quality = self.settings.get('low_quality_mode', False)
@@ -435,6 +440,27 @@ class Grid:
         if self.chunk_exists(cx, cy):
             self.chunks[(cx, cy)].add_tree(tree)
 
+    def get_trees_near(self, wx: float, wy: float, radius: float = 0.0):
+        """Деревья из ближних чанков (для коллизий игрока и пуль).
+
+        Возвращает деревья чанка и его соседей: чанк — 512 пикселей, поэтому
+        окрестности в один чанк гарантированно покрывают радиус роста игрока
+        и радиус ствола любого дерева.
+        """
+        cx = int(wx // CHUNK_PIXEL_SIZE)
+        cy = int(wy // CHUNK_PIXEL_SIZE)
+        chunks = self.chunks
+        span = 1
+        if radius > CHUNK_PIXEL_SIZE:
+            span += int(radius // CHUNK_PIXEL_SIZE)
+        result = []
+        for dcx in range(-span, span + 1):
+            for dcy in range(-span, span + 1):
+                chunk = chunks.get((cx + dcx, cy + dcy))
+                if chunk is not None and chunk.trees:
+                    result.extend(chunk.trees)
+        return result
+
     def remove_tree(self, tree):
         if tree in self.all_trees:
             self.all_trees.remove(tree)
@@ -494,10 +520,17 @@ class Grid:
     # Visible surfaces are rebuilt incrementally; a short-lived flat fallback
     # is cheaper than freezing the entire frame after a large zoom-out.
     REBUILD_BUDGET_PER_FRAME = 8
+    # Бюджет времени на фоновую достройку гало: один чанк с плотной рудой
+    # стоит несколько миллисекунд, поэтому офскрин-чанки достраиваются не
+    # дольше этого лимита за кадр (видимые — по счётчику выше).
+    REBUILD_TIME_BUDGET = 0.006
     PREFETCH_BUDGET_PER_FRAME = 1
 
     def render(self, surface: pygame.Surface, camera):
         """Draw visible chunks and incrementally cache a one-screen halo."""
+        self.last_rebuilds = 0
+        self.last_composites = 0
+        self.last_prefetched = 0
         min_cx, min_cy, max_cx, max_cy = camera.get_visible_chunk_range()
         visible_chunks = []
         for cy in range(min_cy, max_cy):
@@ -513,10 +546,19 @@ class Grid:
         )
         budget = self.REBUILD_BUDGET_PER_FRAME
         for chunk in visible_chunks:
+            # Дешёвая пересборка тинта загрязнения бюджет не тратит — она не
+            # рисует рельеф. Бюджет нужен только для дорогих перестроек.
+            expensive = chunk.needs_base_rebuild(self.show_grid, self.low_quality)
             needs_rebuild = chunk._dirty or chunk._surface is None
-            allow = not needs_rebuild or budget > 0
-            if needs_rebuild and allow:
-                budget -= 1
+            if expensive:
+                allow = budget > 0
+                if allow:
+                    budget -= 1
+                    self.last_rebuilds += 1
+            else:
+                allow = True
+                if needs_rebuild:
+                    self.last_composites += 1
             chunk.render(
                 surface, camera,
                 show_grid=self.show_grid,
@@ -550,9 +592,13 @@ class Grid:
             self._prefetch_queue = [(cx, cy) for _, cx, cy in candidates]
             self._prefetch_cursor = 0
 
+        # Фоновая достройка гало не должна отнимать кадровое время: один
+        # плотный рудный чанк может стоить несколько миллисекунд.
+        deadline = time.perf_counter() + self.REBUILD_TIME_BUDGET
         prefetched = 0
         while (prefetched < self.PREFETCH_BUDGET_PER_FRAME and
-               self._prefetch_cursor < len(self._prefetch_queue)):
+               self._prefetch_cursor < len(self._prefetch_queue) and
+               time.perf_counter() < deadline):
             cx, cy = self._prefetch_queue[self._prefetch_cursor]
             self._prefetch_cursor += 1
             chunk = self.get_chunk(cx, cy)
@@ -561,6 +607,7 @@ class Grid:
                     self.show_grid, self.show_pollution, self.low_quality, self
                 )
                 chunk._dirty = False
+                self.last_prefetched += 1
                 prefetched += 1
 
     # =========================================================
