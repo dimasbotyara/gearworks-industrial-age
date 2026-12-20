@@ -4,6 +4,7 @@ world/grid.py — Глобальная сетка мира.
 Оптимизирован: чанки хранятся в dict, активируются по дистанции от игрока.
 """
 import time
+from collections import OrderedDict
 
 import pygame
 from config import (
@@ -70,6 +71,10 @@ class Grid:
         self._prefetch_key = None
         self._prefetch_queue: list[tuple[int, int]] = []
         self._prefetch_cursor = 0
+        # Pixel surfaces are kept under a world-wide budget, rather than
+        # retaining a full 1 MiB terrain image for every visited chunk.
+        self._render_cache_lru = OrderedDict()
+        self._render_cache_bytes = 0
 
     # =========================================================
     # ДОСТУП К ЧАНКАМ
@@ -525,6 +530,27 @@ class Grid:
     # дольше этого лимита за кадр (видимые — по счётчику выше).
     REBUILD_TIME_BUDGET = 0.006
     PREFETCH_BUDGET_PER_FRAME = 1
+    RENDER_CACHE_BYTES_LIMIT = 384 * 1024 * 1024
+    # A polluted chunk can need both the base and a composited surface.
+    PREFETCH_RESERVE_BYTES = CHUNK_PIXEL_SIZE * CHUNK_PIXEL_SIZE * 8
+
+    def _track_render_cache(self, chunk):
+        size = chunk.render_cache_bytes()
+        old_size = self._render_cache_lru.pop(chunk, 0)
+        self._render_cache_bytes += size - old_size
+        if size:
+            self._render_cache_lru[chunk] = size
+
+    def _evict_render_cache(self, visible):
+        # Never evict visible chunks: an unusually large viewport may exceed
+        # the budget, but should not endlessly rebuild or lose visual detail.
+        for chunk in list(self._render_cache_lru):
+            if self._render_cache_bytes <= self.RENDER_CACHE_BYTES_LIMIT:
+                break
+            if chunk in visible:
+                continue
+            self._render_cache_bytes -= self._render_cache_lru.pop(chunk)
+            chunk.release_render_cache()
 
     def render(self, surface: pygame.Surface, camera):
         """Draw visible chunks and incrementally cache a one-screen halo."""
@@ -567,6 +593,10 @@ class Grid:
                 grid=self,
                 allow_rebuild=allow,
             )
+            self._track_render_cache(chunk)
+
+        visible_set = set(visible_chunks)
+        self._evict_render_cache(visible_set)
 
         # Build one nearby off-screen chunk per frame. The halo is one viewport
         # wide on every side (roughly a 3x3-screen cached neighborhood), but
@@ -600,15 +630,22 @@ class Grid:
                self._prefetch_cursor < len(self._prefetch_queue) and
                time.perf_counter() < deadline):
             cx, cy = self._prefetch_queue[self._prefetch_cursor]
-            self._prefetch_cursor += 1
             chunk = self.get_chunk(cx, cy)
             if chunk._dirty or chunk._surface is None:
+                # Do not keep prefetching and evicting the same halo forever
+                # once the budget is full. Visible chunks always take priority.
+                if (self._render_cache_bytes + self.PREFETCH_RESERVE_BYTES >
+                        self.RENDER_CACHE_BYTES_LIMIT):
+                    break
                 chunk._rebuild_surface(
                     self.show_grid, self.show_pollution, self.low_quality, self
                 )
                 chunk._dirty = False
+                self._track_render_cache(chunk)
+                self._evict_render_cache(visible_set)
                 self.last_prefetched += 1
                 prefetched += 1
+            self._prefetch_cursor += 1
 
     # =========================================================
     # СЕРИАЛИЗАЦИЯ
@@ -634,6 +671,11 @@ class Grid:
     def load_from_dict(self, data: dict):
         """Загрузить состояние сетки из словаря."""
         self.chunks.clear()
+        self._render_cache_lru.clear()
+        self._render_cache_bytes = 0
+        self._prefetch_key = None
+        self._prefetch_queue = []
+        self._prefetch_cursor = 0
         self.buildings_map.clear()
         self.all_buildings.clear()
         self.clear_parasite_structures()

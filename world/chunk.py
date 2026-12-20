@@ -3,6 +3,7 @@ world/chunk.py — Чанк: блок из CHUNK_SIZE x CHUNK_SIZE тайлов.
 Основная единица загрузки/выгрузки и обработки мира.
 """
 import random
+from collections import OrderedDict
 import pygame
 from config import (
     CHUNK_SIZE, TILE_SIZE, CHUNK_PIXEL_SIZE, TileType, Colors,
@@ -74,7 +75,7 @@ class Chunk:
         # Кэш масштабированных поверхностей: {(w, h): Surface}.
         # Без него каждый кадр все видимые чанки заново масштабировались
         # (pygame.transform.scale 512x512), что и давало лаги на макс. зуме.
-        self._scaled_cache: dict = {}
+        self._scaled_cache = OrderedDict()
 
         self.total_pollution = 0.0
         self.biter_nest = None
@@ -84,6 +85,29 @@ class Chunk:
 
         self._pollution_timer = 0.0
         self._pollution_interval = 0.5
+
+    def render_cache_bytes(self) -> int:
+        """Actual pixel memory, counting aliased clean/base surfaces once."""
+        surfaces = (self._surface, self._base_surface, self._tint_mask,
+                    *self._scaled_cache.values())
+        seen = set()
+        total = 0
+        for surface in surfaces:
+            if surface is not None and id(surface) not in seen:
+                seen.add(id(surface))
+                total += surface.get_pitch() * surface.get_height()
+        return total
+
+    def release_render_cache(self):
+        """Drop only reproducible graphics, never tile or simulation state."""
+        self._surface = None
+        self._base_surface = None
+        self._tint_mask = None
+        self._scaled_cache.clear()
+        self._detail_plans = [None] * (CHUNK_SIZE * CHUNK_SIZE)
+        self._pollution_snapshot = _POLLUTION_STALE
+        self._dirty = True
+        self._base_dirty = True
 
     def get_tile(self, lx: int, ly: int) -> Tile:
         return self.tiles[ly][lx]
@@ -294,9 +318,11 @@ class Chunk:
         cached = self._scaled_cache.get(key)
         if cached is None:
             cached = pygame.transform.scale(self._surface, key)
-            if len(self._scaled_cache) > 16:
-                self._scaled_cache.clear()
+            if len(self._scaled_cache) >= 4:
+                self._scaled_cache.popitem(last=False)
             self._scaled_cache[key] = cached
+        else:
+            self._scaled_cache.move_to_end(key)
         return cached
 
     def _rebuild_surface(self, show_grid: bool, show_pollution: bool,
