@@ -234,6 +234,10 @@ class Game:
         # Состояние строительства
         self.last_built_tile = None
         self.last_demolished_tile = None
+        # Drag-to-build включается только «свежим» нажатием ЛКМ в мире.
+        # Иначе выбор здания на хотбаре (клик мышью или цифра, пока кнопка
+        # ещё зажата) мгновенно ставил постройку под курсором.
+        self._build_drag_active = False
 
         # Shared manual deconstruction. A session belongs to the target, not
         # one player, so joining/leaving workers never resets its progress.
@@ -672,9 +676,10 @@ class Game:
         if not self.player:
             return None
         item_type = self.player.sync_hotbar_selection()
-        if (self.input.build_item and
-                self.input.build_item != item_type):
-            self.input.cancel_building()
+        # Режим строительства всегда следует за выбранным стеком: опустевший
+        # стек убирает призрак, а снова наполненный — возвращает его, без
+        # повторного переключения слота (раньше выбор «залипал» без постройки).
+        self.input.sync_build_selection(item_type)
         return item_type
 
     def _drop_cursor_item(self, player=None) -> bool:
@@ -720,7 +725,7 @@ class Game:
         # ESC — Пауза или отмена
         if inp.is_action('escape'):
             if inp.build_item:
-                inp.cancel_building()
+                inp.cancel_building(explicit=True)
             elif self.building_ui.visible:
                 self.building_ui.close()
             else:
@@ -829,16 +834,23 @@ class Game:
                     is_drag=not inp.mouse_left_pressed
                 )
 
-        # ЛКМ — постройка (включая drag-to-build)
+        # ЛКМ — постройка (включая drag-to-build).
+        # Сессия перетаскивания начинается только со свежего нажатия ЛКМ в
+        # мире: выбор здания на хотбаре при уже зажатой кнопке не должен
+        # ставить постройку под курсором в следующем кадре.
         if inp.mouse_left and inp.build_item and not hotbar_clicked:
-            is_drag = not inp.mouse_left_pressed
-            self._handle_build(is_drag=is_drag)
+            if inp.mouse_left_pressed:
+                self._build_drag_active = True
+            if self._build_drag_active:
+                is_drag = not inp.mouse_left_pressed
+                self._handle_build(is_drag=is_drag)
         elif not inp.mouse_left or hotbar_clicked:
             self.last_built_tile = None
+            self._build_drag_active = False
 
         # ПКМ в режиме строительства — отмена выбора здания
         if inp.build_item and inp.mouse_right_pressed:
-            inp.cancel_building()
+            inp.cancel_building(explicit=True)
             self.sound.play('ui_click')
             return
 
@@ -928,6 +940,10 @@ class Game:
         player.clear_active_tool()
         player.clear_temporary_weapon()
         self.input.cancel_building()
+        # Новый выбор слота — новая сессия строительства: зажатая ЛКМ,
+        # которой кликнули по хотбару, не должна мгновенно строить.
+        self._build_drag_active = False
+        self.last_built_tile = None
 
         if player.selected_hotbar_slot == slot:
             player.selected_hotbar_slot = -1
@@ -1545,6 +1561,7 @@ class Game:
                 self.reset_cheats_state()
                 self.last_built_tile = None
                 self.last_demolished_tile = None
+                self._build_drag_active = False
 
                 self.camera.snap_to(spawn[0], spawn[1])
 
@@ -1660,6 +1677,7 @@ class Game:
         self.reset_cheats_state()
         self.last_built_tile = None
         self.last_demolished_tile = None
+        self._build_drag_active = False
 
         self.camera.snap_to(spawn[0], spawn[1])
 
@@ -1685,6 +1703,7 @@ class Game:
             self._reset_demolition_state()
             self.last_built_tile = None
             self.last_demolished_tile = None
+            self._build_drag_active = False
             self.state = GameState.PLAYING
 
     # ================================================================
