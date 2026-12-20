@@ -153,7 +153,8 @@ class BuildCancelTests(unittest.TestCase):
     def tearDownClass(cls):
         pygame.quit()
 
-    def test_right_click_cancels_build_mode(self):
+    def test_right_click_keeps_build_mode(self):
+        """ПКМ больше не выходит из строительства: только снос/добыча."""
         game = make_game()
         inp = game.input
         inp.select_building(ItemType.WALL)
@@ -161,8 +162,8 @@ class BuildCancelTests(unittest.TestCase):
 
         game._handle_playing_input()
 
-        self.assertIsNone(inp.build_item,
-                          'ПКМ в режиме строительства должна отменять выбор')
+        self.assertEqual(inp.build_item, ItemType.WALL,
+                         'режим строительства живёт до выбора другого предмета')
 
 
 class ToolRequirementTests(unittest.TestCase):

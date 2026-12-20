@@ -339,6 +339,6 @@ class HUD:
         name = get_item_name(item_type)
         count = self.game.player.inventory.count_item(item_type)
 
-        text = f"Строим: {name} (×{count}) | R: поворот | ПКМ: отмена"
+        text = f"Строим: {name} (×{count}) | R: поворот | ПКМ: снос"
         draw_text(surface, text, sw // 2, sh - 60,
                   self.font_small, Colors.YELLOW_WARN, anchor="center")

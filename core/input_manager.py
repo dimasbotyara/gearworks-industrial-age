@@ -122,10 +122,6 @@ class InputManager:
         self.build_ghost_tx = 0
         self.build_ghost_ty = 0
         self.build_can_place = False
-        # True после осознанной отмены строительства (ПКМ / Esc): выбранный
-        # слот остаётся активным, но призрак постройки не должен возвращаться
-        # сам по себе. Сбрасывается только новым выбором слота/здания.
-        self.build_dismissed = False
 
         # Текстовый ввод (для чата/ника/консоли)
         self.text_input_active = False
@@ -384,34 +380,22 @@ class InputManager:
         """Выбрать здание для постройки."""
         self.build_item = item_type
         self.build_rotation = Direction.NORTH
-        self.build_dismissed = False
 
-    def cancel_building(self, explicit: bool = False):
-        """Отменить выбор здания.
-
-        ``explicit=True`` — игрок сам закрыл режим строительства
-        (ПКМ или Esc). Такой выбор не должен «оживать» при синхронизации
-        с инвентарём: слот остаётся выбранным, но призрак не возвращается.
-        """
+    def cancel_building(self):
+        """Убрать призрак постройки (выбор другого предмета или слота)."""
         self.build_item = None
-        if explicit:
-            self.build_dismissed = True
 
     def sync_build_selection(self, item_type):
         """Держать режим строительства в согласии с выбранным стеком.
 
-        Вызывается после ``player.sync_hotbar_selection()``. Если стек
-        выбранного слота опустел (например, последний предмет только что
-        поставлен) — призрак убирается. Если предметы снова появились в
-        этом слоте (крафт, подбор, перенос в инвентаре) — призрак
-        возвращается, как будто игрок выбрал слот заново. Осознанная
-        отмена (ПКМ / Esc) при этом не отменяется.
+        Выход из режима строительства теперь ровно один — игрок выбрал
+        другой предмет (или слот опустел). ПКМ и Esc режим больше не
+        закрывают, поэтому подбор/крафт здания в выбранный слот сразу
+        включает призрак: раньше после сноса «залипший» флаг отмены
+        не давал ему вернуться.
         """
         buildable = bool(item_type) and item_type in BUILDING_SIZES
-        if self.build_item and self.build_item != item_type:
-            self.build_item = None
-        if buildable and not self.build_item and not self.build_dismissed:
-            self.build_item = item_type
+        self.build_item = item_type if buildable else None
 
     def start_text_input(self, initial_text: str = "",
                          callback=None):

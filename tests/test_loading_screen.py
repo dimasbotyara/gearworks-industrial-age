@@ -139,6 +139,95 @@ class LoadingScreenTests(unittest.TestCase):
         self.assertLess(per_frame, 0.05,
                         f'loading frame took {per_frame * 1000:.1f} ms')
 
+    # ---- Блик на полосе прогресса ----
+    def _bar_geometry(self):
+        """Прямоугольник полосы прогресса так же, как его считает экран."""
+        sw, sh = self.game.screen.get_size()
+        from utils import scale_ui
+        panel_w = min(scale_ui(880), sw - scale_ui(80))
+        panel_h = min(scale_ui(372), sh - scale_ui(80))
+        panel = pygame.Rect(0, 0, max(scale_ui(520), panel_w),
+                            max(scale_ui(300), panel_h))
+        panel.center = (sw // 2, sh // 2)
+        pad = scale_ui(26)
+        icon = scale_ui(44)
+        stage_y = panel.y + pad + icon + scale_ui(12)
+        bar = pygame.Rect(panel.x + pad, stage_y + scale_ui(26),
+                          panel.w - pad * 2, scale_ui(22))
+        return bar
+
+    def test_sheen_sprite_is_round_and_not_white(self):
+        sprite = self.game._loading_sheen_sprite(138, 22)
+        w, h = sprite.get_size()
+        # Скруглённые торцы: углы полностью прозрачные.
+        for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+            self.assertEqual(sprite.get_at(corner)[3], 0)
+        center = sprite.get_at((w // 2, h // 2))
+        self.assertGreater(center[3], 20, 'блик должен быть виден')
+        self.assertLess(center[3], 120, 'блик должен быть мягким')
+        # Gruvbox: тёплый кремовый/жёлтый, а не чистый белый.
+        self.assertNotEqual(tuple(center[:3]), (255, 255, 255))
+        self.assertGreater(center[1], center[2], 'у оттенка нет холодного синего')
+
+    def test_sheen_cache_is_reused(self):
+        first = self.game._loading_sheen_sprite(120, 22)
+        second = self.game._loading_sheen_sprite(120, 22)
+        self.assertIs(first, second, 'спрайт не должен пересобираться каждый кадр')
+
+    def test_sheen_never_leaks_past_the_rounded_bar(self):
+        """Блик упирается в торец — за скруглением полосы ничего нет."""
+        self._start_loading()
+        self.game._loading_progress = 0.6
+        self.game._loading_message = 'x'
+        self.game._loading_anim = 0.0
+        self.game.render()
+        clean = pygame.image.tobytes(self.screen, 'RGB')
+
+        bar = self._bar_geometry()
+        fill_right = bar.x + int(bar.w * 0.6)
+        # Прогоняем блик через правый торец заливки.
+        drawn = 0
+        for anim in (2.6, 3.0, 3.4, 3.8):
+            self.game._loading_anim = anim
+            self.game.render()
+            shot = pygame.image.tobytes(self.screen, 'RGB')
+            diff = [i // 3 for i in range(0, len(shot), 3)
+                    if shot[i:i + 3] != clean[i:i + 3]]
+            sw, _sh = self.screen.get_size()
+            xs = [i % sw for i in diff]
+            ys = [i // sw for i in diff]
+            # Всё, что изменилось на полосе, остаётся внутри заливки.
+            on_bar = [(x, y) for x, y in zip(xs, ys)
+                      if bar.top <= y <= bar.bottom]
+            drawn += len(on_bar)
+            self.assertLessEqual(max((x for x, _ in on_bar), default=0),
+                                 fill_right,
+                                 'блик не должен вылезать за скругление')
+        self.assertGreater(drawn, 0, 'блик должен что-то рисовать')
+
+    def test_sheen_stays_inside_the_rounded_bar_at_full_progress(self):
+        """Полная полоса: блик не закрашивает углы скругления."""
+        self._start_loading()
+        self.game._loading_progress = 1.0
+        self.game._loading_done = True
+        self.game._loading_message = 'x'
+        bar = self._bar_geometry()
+
+        # Углы рамки всегда вне скругления, поэтому не должны меняться.
+        corners = [(bar.left, bar.top), (bar.right - 1, bar.top),
+                   (bar.left, bar.bottom - 1), (bar.right - 1, bar.bottom - 1)]
+
+        self.game._loading_anim = 0.0
+        self.game.render()
+        clean = [tuple(self.screen.get_at(corner)[:3]) for corner in corners]
+
+        for anim in (0.0, 1.6, 3.2, 3.9, 4.4):
+            self.game._loading_anim = anim
+            self.game.render()
+            moved = [tuple(self.screen.get_at(corner)[:3]) for corner in corners]
+            self.assertEqual(clean, moved,
+                             'в углах скругления блик рисоваться не должен')
+
     def test_loading_screen_fits_small_windows(self):
         small = pygame.display.set_mode((960, 540))
         self.game.screen = small
