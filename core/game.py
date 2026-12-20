@@ -2713,12 +2713,13 @@ class Game:
         last = max(1, width - 1)
         for x in range(width):
             t_ = x / last
-            bell = math.sin(math.pi * t_) ** 2
-            heat = max(0.0, min(1.0, (t_ - 0.55) / 0.45))
+            # Широкое плато с мягкими краями: блик заметен, но без полос.
+            bell = math.sin(math.pi * t_) ** 1.5
+            heat = max(0.0, min(1.0, (t_ - 0.45) / 0.55))
             color = (int(round(core[0] + (warm[0] - core[0]) * heat)),
                      int(round(core[1] + (warm[1] - core[1]) * heat)),
                      int(round(core[2] + (warm[2] - core[2]) * heat)),
-                     int(round(76 * bell)))
+                     int(round(104 * bell)))
             if color[3] > 0:
                 pygame.draw.line(sprite, color, (x, 0), (x, height - 1))
         sprite.blit(self._loading_round_mask(width, height), (0, 0),
@@ -2726,20 +2727,20 @@ class Game:
         self._loading_sheen_cache[key] = sprite
         return sprite
 
-    def _blit_loading_sheen(self, fill, sheen_x: int, sheen_w: int):
-        """Нанести блик строго внутри заливки — с её закруглениями."""
-        stage = self._loading_sheen_cache.get(('stage', fill.w, fill.h))
+    def _blit_loading_sheen(self, bar, sheen_x: int, sheen_w: int):
+        """Нанести блик на полосу — строго внутри её скруглённой формы."""
+        stage = self._loading_sheen_cache.get(('stage', bar.w, bar.h))
         if stage is None:
             if len(self._loading_sheen_cache) > 12:
                 self._loading_sheen_cache.clear()
-            stage = pygame.Surface((fill.w, fill.h), pygame.SRCALPHA)
-            self._loading_sheen_cache[('stage', fill.w, fill.h)] = stage
+            stage = pygame.Surface((bar.w, bar.h), pygame.SRCALPHA)
+            self._loading_sheen_cache[('stage', bar.w, bar.h)] = stage
         stage.fill((0, 0, 0, 0))
-        stage.blit(self._loading_sheen_sprite(sheen_w, fill.h),
-                   (sheen_x - fill.x, 0))
-        stage.blit(self._loading_round_mask(fill.w, fill.h), (0, 0),
+        stage.blit(self._loading_sheen_sprite(sheen_w, bar.h),
+                   (sheen_x - bar.x, 0))
+        stage.blit(self._loading_round_mask(bar.w, bar.h), (0, 0),
                    special_flags=pygame.BLEND_RGBA_MULT)
-        self.screen.blit(stage, fill.topleft)
+        self.screen.blit(stage, bar.topleft)
 
     def _render_loading(self):
         """Экран генерации мира: таймер, прогресс и пройденные этапы."""
@@ -2806,14 +2807,13 @@ class Game:
             fill = pygame.Rect(bar.x, bar.y, fill_w, bar.h)
             pygame.draw.rect(self.screen, Colors.UI_ACCENT, fill,
                              border_radius=bar.h // 2)
-            # «Бегущий» блик: тёплый gruvbox-градиент, обрезанный по форме
-            # заливки, поэтому на конце полосы у него те же закругления.
-            sheen_w = max(scale_ui(60), bar.w // 6)
-            span = bar.w + sheen_w
-            offset = (self._loading_anim * scale_ui(220)) % span
-            sheen_x = bar.x + offset - sheen_w
-            if sheen_x < bar.right and sheen_x + sheen_w > bar.x:
-                self._blit_loading_sheen(fill, sheen_x, sheen_w)
+        # «Бегущий» блик: тёплый gruvbox-градиент по всей полосе,
+        # обрезанный её формой — на торцах те же закругления, и он
+        # виден с первого кадра, а не приезжает откуда-то слева.
+        sheen_w = max(scale_ui(60), bar.w // 6)
+        span = bar.w + sheen_w
+        offset = sheen_w + (self._loading_anim * scale_ui(220)) % span
+        self._blit_loading_sheen(bar, bar.x + offset - sheen_w, sheen_w)
         pygame.draw.rect(self.screen, Colors.UI_BORDER_DIM, bar,
                          width=1, border_radius=bar.h // 2)
 
