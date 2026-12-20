@@ -617,6 +617,7 @@ class Game:
                 self.start_new_game(
                     seed=getattr(self.menu, 'new_world_seed', None),
                     world_name=getattr(self.menu, 'new_world_name', 'New World'),
+                    cheats_enabled=getattr(self.menu, 'new_world_cheats', False),
                 )
             elif result == 'load':
                 self._pending_multiplayer = None
@@ -1868,7 +1869,7 @@ class Game:
     # ================================================================
     # ЗАПУСК / ЗАГРУЗКА МИРА
     # ================================================================
-    def start_new_game(self, seed=None, world_name=None):
+    def start_new_game(self, seed=None, world_name=None, cheats_enabled=False):
         """Начать новую игру; генерация работает в отдельном потоке."""
         import threading
 
@@ -1955,6 +1956,8 @@ class Game:
                 self._minimap = None
                 self._reset_demolition_state()
                 self.reset_cheats_state()
+                if cheats_enabled:
+                    self.set_cheats_state(True, show_banner=True)
                 self.last_built_tile = None
                 self.last_demolished_tile = None
                 self._build_drag_active = False

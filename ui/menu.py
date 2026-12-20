@@ -37,10 +37,11 @@ from ui.settings_screen import SettingsScreen
 logger = logging.getLogger("gearworks.ui.menu")
 
 BUTTON_ICONS = {
-    'play': 'play', 'singleplayer': 'factory', 'multiplayer': 'route',
+    'play': 'arrow-right', 'singleplayer': 'factory', 'multiplayer': 'route',
     'new_world': 'plus', 'load': 'package-open', 'open_saves': 'folder-open',
     'create_world': 'play', 'edit_world_name': 'text-cursor-input',
-    'edit_seed': 'dice-5', 'settings': 'settings', 'quit': 'package-x',
+    'edit_seed': 'dice-5', 'toggle_cheats': 'shield-alert',
+    'settings': 'settings', 'quit': 'package-x',
     'back': 'arrow-left-right',
     'en': 'circle-check', 'ru': 'circle-check',
     'host': 'building-2', 'join': 'mouse-pointer-2',
@@ -115,7 +116,6 @@ class Button:
             surface.blit(icon, (r.x + scale_ui(18),
                                 r.centery - icon_size // 2 +
                                 (scale_ui(1) if self.pressed else 0)))
-            text_x += icon_size // 2 + scale_ui(6)
         draw_text(surface, self.text, text_x, ty,
                   self.font, text_color, anchor="center")
 
@@ -210,6 +210,7 @@ class MainMenu:
         self.buttons_new_world = [
             Button('', 'edit_world_name'),
             Button('', 'edit_seed'),
+            Button('', 'toggle_cheats'),
             Button(t("world_create"), 'create_world'),
             Button(t("lobby_back"), 'back'),
         ]
@@ -217,6 +218,7 @@ class MainMenu:
         self.new_world_name = str(s.get('last_world_name', 'New World'))
         self.new_world_seed_text = ''
         self.new_world_seed = None
+        self.new_world_cheats = False
         self.selected_save_filename = None
         self.menu_status = ''
         self._world_editing = None
@@ -460,6 +462,8 @@ class MainMenu:
                 elif result == 'edit_seed':
                     self._world_editing = 'seed'
                     inp.start_text_input(self.new_world_seed_text, self._on_world_text)
+                elif result == 'toggle_cheats':
+                    self.new_world_cheats = not self.new_world_cheats
                 elif result == 'create_world':
                     if inp.text_input_active:
                         pending_text = getattr(inp, 'text_buffer', None)
@@ -653,8 +657,8 @@ class MainMenu:
         self.buttons_singleplayer[1].text = t("menu_load")
         self.buttons_singleplayer[2].text = t("world_open_folder")
         self.buttons_singleplayer[3].text = t("lobby_back")
-        self.buttons_new_world[2].text = t("world_create")
-        self.buttons_new_world[3].text = t("lobby_back")
+        self.buttons_new_world[3].text = t("world_create")
+        self.buttons_new_world[4].text = t("lobby_back")
         self.buttons_lang[0].text = t("lang_en")
         self.buttons_lang[1].text = t("lang_ru")
         self.buttons_multiplayer[0].text = t("lobby_host")
@@ -1016,6 +1020,8 @@ class MainMenu:
         self.buttons_new_world[1].text = (
             f"{t('world_seed')}: {self.new_world_seed_text or t('world_seed_random')}"
         )
+        cheats_state = t('settings_on') if self.new_world_cheats else t('settings_off')
+        self.buttons_new_world[2].text = f"{t('world_cheats')}: {cheats_state}"
         first, last = self.buttons_new_world[0].rect, self.buttons_new_world[-1].rect
         pad = scale_ui(20)
         panel = pygame.Rect(first.x - pad, first.y - pad,
