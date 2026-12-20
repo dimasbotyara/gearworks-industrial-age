@@ -31,6 +31,7 @@ class GameServer:
 
         self.clients = {}       # websocket -> {'id': str, 'nickname': str, ...}
         self.player_states = {} # player_id -> {x, y, angle, hp, ...}
+        self._render_players = {}
         self._outbound = []     # байтовые сообщения хоста -> рассылка клиентам
         if not hasattr(game, 'multiplayer_inventories'):
             game.multiplayer_inventories = {}
@@ -160,6 +161,7 @@ class GameServer:
             # Оповещаем всех о новом игроке
             join_msg = encode(MessageType.PLAYER_JOIN, {
                 'id': client_id,
+                'nick': self.clients[websocket]['nickname'],
             })
             await self._broadcast(join_msg, exclude=websocket)
 
@@ -226,9 +228,13 @@ class GameServer:
                 }
 
         elif msg_type == MessageType.PLAYER_UPDATE:
-            self.player_states[client_id] = data
-            # Ретранслируем всем остальным
-            await self._broadcast(raw, exclude=websocket)
+            # Attach identity on the authoritative side: client-supplied IDs and
+            # nicknames must never determine who is rendered or persisted.
+            state = dict(data)
+            state['id'] = client_id
+            state['nick'] = client.get('nickname', 'Engineer')
+            self.player_states[client_id] = state
+            await self._broadcast(encode(MessageType.PLAYER_UPDATE, state), exclude=websocket)
 
         elif msg_type == MessageType.BUILD:
             # Применяем постройку на сервере; отклонённую не разносим всем
@@ -350,6 +356,24 @@ class GameServer:
 
         for ws in disconnected:
             self.clients.pop(ws, None)
+
+    def render_remote_players(self, surface, camera):
+        """Render connected clients for the host using their last server state."""
+        from network.client import RemotePlayer
+        live_ids = set()
+        for player_id, state in list(self.player_states.items()):
+            if not isinstance(state, dict):
+                continue
+            live_ids.add(player_id)
+            player = self._render_players.get(player_id)
+            if player is None:
+                player = self._render_players[player_id] = RemotePlayer(player_id)
+            player.nickname = state.get('nick') or 'Engineer'
+            player.update_from_data(state)
+            player.update(1 / 60)
+            player.render(surface, camera)
+        for player_id in set(self._render_players) - live_ids:
+            self._render_players.pop(player_id, None)
 
     async def _send_world_sync(self, websocket):
         """Отправить полное состояние мира новому клиенту."""
