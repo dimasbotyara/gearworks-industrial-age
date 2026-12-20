@@ -74,6 +74,11 @@ LOADING_HOLD_TIME = 0.9
 # Сколько этапов генерации показывать списком (старые уезжают вверх).
 LOADING_STAGE_LINES = 5
 
+# Цвет «бегущего» блика на полосе прогресса: gruvbox yellow (#fabd2f).
+# Плотная альфа, чтобы блик читался и на оранжевой заливке, и на сером
+# треке, но не выцветал в белую полоску.
+LOADING_SHEEN_COLOR = (250, 189, 47, 190)
+
 # ---- Защита от «замуровывания» игрока ----
 # Сколько секунд игрок должен простоять не в силах сдвинуться, прежде чем
 # его перенесёт на безопасную клетку.
@@ -2681,66 +2686,35 @@ class Game:
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
     # ---- Блик на полосе прогресса (в духе gruvbox) ----
-    def _loading_round_mask(self, width: int, height: int):
-        """Круглая маска размером с заливку: торцы как у самой полосы."""
-        key = ('mask', width, height)
-        mask = self._loading_sheen_cache.get(key)
-        if mask is None:
+    def _loading_sheen_capsule(self, width: int, height: int):
+        """Жёлтая «капсула» ровно по форме полосы (кэшируется).
+
+        Блик вырезается из неё горизонтальным окном: внутри он остаётся
+        плоским прямоугольником, как раньше, а на торцах полосы получает
+        её же закругления и не вылезает углами наружу.
+        """
+        key = ('sheen', width, height)
+        capsule = self._loading_sheen_cache.get(key)
+        if capsule is None:
             if len(self._loading_sheen_cache) > 12:
                 self._loading_sheen_cache.clear()
-            mask = pygame.Surface((max(1, width), max(1, height)),
-                                  pygame.SRCALPHA)
-            pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(),
+            capsule = pygame.Surface((max(1, width), max(1, height)),
+                                     pygame.SRCALPHA)
+            pygame.draw.rect(capsule, LOADING_SHEEN_COLOR,
+                             capsule.get_rect(),
                              border_radius=max(1, height // 2))
-            self._loading_sheen_cache[key] = mask
-        return mask
-
-    def _loading_sheen_sprite(self, width: int, height: int):
-        """Мягкий градиентный блик с круглыми торцами (кэшируется)."""
-        key = ('sheen', width, height)
-        sprite = self._loading_sheen_cache.get(key)
-        if sprite is not None:
-            return sprite
-        if len(self._loading_sheen_cache) > 12:
-            self._loading_sheen_cache.clear()
-        width = max(1, width)
-        height = max(1, height)
-        sprite = pygame.Surface((width, height), pygame.SRCALPHA)
-        # Кремовый gruvbox fg (#ebdbb2), к переднему краю — жёлтый
-        # #fabd2f; альфа по «колоколу», чтобы блик не имел резких краёв.
-        core = Colors.UI_TEXT
-        warm = Colors.UI_HIGHLIGHT
-        last = max(1, width - 1)
-        for x in range(width):
-            t_ = x / last
-            # Широкое плато с мягкими краями: блик заметен, но без полос.
-            bell = math.sin(math.pi * t_) ** 1.5
-            heat = max(0.0, min(1.0, (t_ - 0.45) / 0.55))
-            color = (int(round(core[0] + (warm[0] - core[0]) * heat)),
-                     int(round(core[1] + (warm[1] - core[1]) * heat)),
-                     int(round(core[2] + (warm[2] - core[2]) * heat)),
-                     int(round(104 * bell)))
-            if color[3] > 0:
-                pygame.draw.line(sprite, color, (x, 0), (x, height - 1))
-        sprite.blit(self._loading_round_mask(width, height), (0, 0),
-                    special_flags=pygame.BLEND_RGBA_MULT)
-        self._loading_sheen_cache[key] = sprite
-        return sprite
+            self._loading_sheen_cache[key] = capsule
+        return capsule
 
     def _blit_loading_sheen(self, bar, sheen_x: int, sheen_w: int):
-        """Нанести блик на полосу — строго внутри её скруглённой формы."""
-        stage = self._loading_sheen_cache.get(('stage', bar.w, bar.h))
-        if stage is None:
-            if len(self._loading_sheen_cache) > 12:
-                self._loading_sheen_cache.clear()
-            stage = pygame.Surface((bar.w, bar.h), pygame.SRCALPHA)
-            self._loading_sheen_cache[('stage', bar.w, bar.h)] = stage
-        stage.fill((0, 0, 0, 0))
-        stage.blit(self._loading_sheen_sprite(sheen_w, bar.h),
-                   (sheen_x - bar.x, 0))
-        stage.blit(self._loading_round_mask(bar.w, bar.h), (0, 0),
-                   special_flags=pygame.BLEND_RGBA_MULT)
-        self.screen.blit(stage, bar.topleft)
+        """Плоский блик: окно жёлтой капсулы, обрезанное формой полосы."""
+        left = max(bar.x, sheen_x)
+        right = min(bar.right, sheen_x + sheen_w)
+        if right <= left:
+            return
+        capsule = self._loading_sheen_capsule(bar.w, bar.h)
+        self.screen.blit(capsule, (left, bar.y),
+                         pygame.Rect(left - bar.x, 0, right - left, bar.h))
 
     def _render_loading(self):
         """Экран генерации мира: таймер, прогресс и пройденные этапы."""

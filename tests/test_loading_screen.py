@@ -9,8 +9,8 @@ import unittest
 import pygame
 
 from config import DEFAULT_SETTINGS, Colors
-from core.game import (LOADING_HOLD_TIME, LOADING_STAGE_LINES, Game,
-                       GameState, format_seconds)
+from core.game import (LOADING_HOLD_TIME, LOADING_SHEEN_COLOR,
+                       LOADING_STAGE_LINES, Game, GameState, format_seconds)
 
 
 class MemorySettings:
@@ -156,23 +156,44 @@ class LoadingScreenTests(unittest.TestCase):
                           panel.w - pad * 2, scale_ui(22))
         return bar
 
-    def test_sheen_sprite_is_round_and_not_white(self):
-        sprite = self.game._loading_sheen_sprite(138, 22)
-        w, h = sprite.get_size()
-        # Скруглённые торцы: углы полностью прозрачные.
+    def test_sheen_capsule_is_flat_and_round(self):
+        """Капсула: плоский цвет (без градиента) и круглые торцы."""
+        capsule = self.game._loading_sheen_capsule(138, 22)
+        w, h = capsule.get_size()
         for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
-            self.assertEqual(sprite.get_at(corner)[3], 0)
-        center = sprite.get_at((w // 2, h // 2))
-        self.assertGreater(center[3], 20, 'блик должен быть виден')
-        self.assertLess(center[3], 120, 'блик должен быть мягким')
-        # Gruvbox: тёплый кремовый/жёлтый, а не чистый белый.
-        self.assertNotEqual(tuple(center[:3]), (255, 255, 255))
-        self.assertGreater(center[1], center[2], 'у оттенка нет холодного синего')
+            self.assertEqual(capsule.get_at(corner)[3], 0,
+                             'торцы капсулы должны быть скруглены')
+        middle = capsule.get_at((w // 2, h // 2))
+        self.assertEqual(tuple(middle[:3]), tuple(LOADING_SHEEN_COLOR[:3]))
+        self.assertEqual(middle[3], LOADING_SHEEN_COLOR[3])
+        self.assertGreaterEqual(middle[3], 150, 'блик должен быть плотным')
+        self.assertLess(middle[3], 230, 'блик не должен пересвечивать')
+        # Gruvbox yellow, а не белый: синий канал сильно ниже красного.
+        self.assertLess(middle[2], middle[0] - 120)
+        self.assertNotEqual(tuple(middle[:3]), (255, 255, 255))
+
+    def test_sheen_is_a_flat_rectangle_without_gradient(self):
+        """Внутри блика нет градиента — ровный прямоугольник, как раньше."""
+        self._start_loading()
+        self.game._loading_progress = 0.42
+        self.game._loading_message = 'x'
+        self.game._loading_anim = 1.2
+        self.game.render()
+        bar = self._bar_geometry()
+        y = bar.centery
+        colors = {tuple(self.screen.get_at((x, y))[:3])
+                  for x in range(bar.left + 2, bar.x + int(bar.w * 0.42))}
+        # Ровно два цвета: заливка и блик, никаких промежуточных оттенков.
+        self.assertEqual(len(colors), 2, f'градиент внутри блика: {colors}')
+        sheen = max(colors, key=lambda c: c[1])
+        self.assertLess(sheen[2], sheen[0] - 100,
+                        'блик должен оставаться жёлтым, а не белым')
 
     def test_sheen_cache_is_reused(self):
-        first = self.game._loading_sheen_sprite(120, 22)
-        second = self.game._loading_sheen_sprite(120, 22)
-        self.assertIs(first, second, 'спрайт не должен пересобираться каждый кадр')
+        first = self.game._loading_sheen_capsule(800, 22)
+        second = self.game._loading_sheen_capsule(800, 22)
+        self.assertIs(first, second,
+                      'капсула не должна пересобираться каждый кадр')
 
     def test_sheen_runs_along_the_whole_bar_without_leaking(self):
         """Блик виден по всей полосе, но не выходит за её скругления."""
@@ -223,13 +244,6 @@ class LoadingScreenTests(unittest.TestCase):
                 lit += 1
         self.assertGreater(lit, 20,
                            'с первого кадра на заливке должен быть блик')
-
-    def test_sheen_sprite_alpha_is_visible(self):
-        sprite = self.game._loading_sheen_sprite(138, 22)
-        peak = max(sprite.get_at((x, sprite.get_height() // 2))[3]
-                   for x in range(sprite.get_width()))
-        self.assertGreaterEqual(peak, 90, 'блик должен быть ярким')
-        self.assertLess(peak, 160, 'блик не должен пересвечивать полосу')
 
     def test_sheen_stays_inside_the_rounded_bar_at_full_progress(self):
         """Полная полоса: блик не закрашивает углы скругления."""
