@@ -170,7 +170,8 @@ class HotbarClickBuildTests(unittest.TestCase):
         self.assertIsNotNone(game.grid.get_building_at(23, 20),
                              'после возврата предметов строить можно снова')
 
-    def test_right_click_cancel_is_not_resurrected_by_selection_sync(self):
+    def test_right_click_keeps_build_mode(self):
+        """ПКМ режим строительства больше не закрывает — только снос/добыча."""
         game = make_game()
         self.select_wall_slot(game)
         game._handle_hotbar(0)
@@ -179,19 +180,44 @@ class HotbarClickBuildTests(unittest.TestCase):
         game.input.update([mouse_event(pygame.MOUSEBUTTONDOWN, (500, 300),
                                        button=3)], None)
         game._handle_playing_input()
+        self.assertEqual(game.input.build_item, ItemType.WALL,
+                         'ПКМ не выходит из режима строительства')
+
+    def test_escape_keeps_build_mode(self):
+        """Esc ставит игру на паузу, но призрак постройки не убирает."""
+        game = make_game()
+        self.select_wall_slot(game)
+        game._handle_hotbar(0)
+        game.input.actions['escape'] = True
+        game._handle_playing_input()
+        self.assertEqual(game.state, GameState.PAUSED)
+        self.assertEqual(game.input.build_item, ItemType.WALL,
+                         'выход из режима — только выбор другого предмета')
+
+    def test_picked_up_building_rearms_build_mode(self):
+        """Пустой слот + подобранное здание = призрак включается сам."""
+        game = make_game()
+        game.player.inventory.clear()
+        game._handle_hotbar(0)
         self.assertIsNone(game.input.build_item)
-        self.assertTrue(game.input.build_dismissed)
+        self.assertEqual(game.player.selected_hotbar_slot, 0)
 
-        # Picking up more of the same item must not silently re-arm the ghost.
-        game.player.inventory.slots[0].add(ItemType.WALL, 2)
+        # Снесли стену, предмет подобрался в выбранный пустой слот.
+        game.player.inventory.slots[0].add(ItemType.WALL, 1)
         game._sync_hotbar_selection()
-        self.assertIsNone(game.input.build_item,
-                          'ПКМ отменила строительство — призрак не возвращается')
+        self.assertEqual(game.input.build_item, ItemType.WALL,
+                         'подбор в выбранный слот сразу включает строительство')
 
-        # A fresh slot selection re-arms it again.
-        game._handle_hotbar(1)
+    def test_selecting_other_item_is_the_only_way_out(self):
+        game = make_game()
+        self.select_wall_slot(game)
         game._handle_hotbar(0)
         self.assertEqual(game.input.build_item, ItemType.WALL)
+        game.player.inventory.slots[1].add(ItemType.IRON_ORE, 3)
+        game._handle_hotbar(1)
+        self.assertIsNone(game.input.build_item)
+        self.assertIsNone(game.input.build_item,
+                          'другой (нестроительный) предмет закрывает режим')
 
     def test_number_key_selection_while_holding_left_button_does_not_build(self):
         game = make_game()

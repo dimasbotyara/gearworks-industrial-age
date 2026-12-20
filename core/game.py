@@ -213,6 +213,9 @@ class Game:
         self._loading_final_time = None
         self._loading_hold = 0.0
         self._loading_stages = []       # пройденные этапы (по сообщениям)
+        # Кэш блика на полосе прогресса: спрайт, круглая маска и рабочая
+        # поверхность пересобираются только при смене размера полосы.
+        self._loading_sheen_cache = {}
         self._loading_anim = 0.0        # анимация шестерни/полосы
         self.last_world_gen_time = None  # время последней генерации, сек
 
@@ -804,11 +807,10 @@ class Game:
         """Обработка ввода в игровом режиме."""
         inp = self.input
 
-        # ESC — Пауза или отмена
+        # ESC — пауза (режим строительства Esc не закрывает: из него
+        # выходят только выбором другого предмета).
         if inp.is_action('escape'):
-            if inp.build_item:
-                inp.cancel_building(explicit=True)
-            elif self.building_ui.visible:
+            if self.building_ui.visible:
                 self.building_ui.close()
             else:
                 self._pause_screen = 'main'
@@ -929,12 +931,6 @@ class Game:
         elif not inp.mouse_left or hotbar_clicked:
             self.last_built_tile = None
             self._build_drag_active = False
-
-        # ПКМ в режиме строительства — отмена выбора здания
-        if inp.build_item and inp.mouse_right_pressed:
-            inp.cancel_building(explicit=True)
-            self.sound.play('ui_click')
-            return
 
         # ПКМ — снос / добыча; ЛКМ с выбранным инструментом добывает природу.
         if inp.mouse_right:
@@ -2684,6 +2680,67 @@ class Game:
                   sw // 2, sh // 2 + 180,
                   self.font_small, Colors.UI_TEXT_DIM, anchor="center")
 
+    # ---- Блик на полосе прогресса (в духе gruvbox) ----
+    def _loading_round_mask(self, width: int, height: int):
+        """Круглая маска размером с заливку: торцы как у самой полосы."""
+        key = ('mask', width, height)
+        mask = self._loading_sheen_cache.get(key)
+        if mask is None:
+            if len(self._loading_sheen_cache) > 12:
+                self._loading_sheen_cache.clear()
+            mask = pygame.Surface((max(1, width), max(1, height)),
+                                  pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(),
+                             border_radius=max(1, height // 2))
+            self._loading_sheen_cache[key] = mask
+        return mask
+
+    def _loading_sheen_sprite(self, width: int, height: int):
+        """Мягкий градиентный блик с круглыми торцами (кэшируется)."""
+        key = ('sheen', width, height)
+        sprite = self._loading_sheen_cache.get(key)
+        if sprite is not None:
+            return sprite
+        if len(self._loading_sheen_cache) > 12:
+            self._loading_sheen_cache.clear()
+        width = max(1, width)
+        height = max(1, height)
+        sprite = pygame.Surface((width, height), pygame.SRCALPHA)
+        # Кремовый gruvbox fg (#ebdbb2), к переднему краю — жёлтый
+        # #fabd2f; альфа по «колоколу», чтобы блик не имел резких краёв.
+        core = Colors.UI_TEXT
+        warm = Colors.UI_HIGHLIGHT
+        last = max(1, width - 1)
+        for x in range(width):
+            t_ = x / last
+            bell = math.sin(math.pi * t_) ** 2
+            heat = max(0.0, min(1.0, (t_ - 0.55) / 0.45))
+            color = (int(round(core[0] + (warm[0] - core[0]) * heat)),
+                     int(round(core[1] + (warm[1] - core[1]) * heat)),
+                     int(round(core[2] + (warm[2] - core[2]) * heat)),
+                     int(round(76 * bell)))
+            if color[3] > 0:
+                pygame.draw.line(sprite, color, (x, 0), (x, height - 1))
+        sprite.blit(self._loading_round_mask(width, height), (0, 0),
+                    special_flags=pygame.BLEND_RGBA_MULT)
+        self._loading_sheen_cache[key] = sprite
+        return sprite
+
+    def _blit_loading_sheen(self, fill, sheen_x: int, sheen_w: int):
+        """Нанести блик строго внутри заливки — с её закруглениями."""
+        stage = self._loading_sheen_cache.get(('stage', fill.w, fill.h))
+        if stage is None:
+            if len(self._loading_sheen_cache) > 12:
+                self._loading_sheen_cache.clear()
+            stage = pygame.Surface((fill.w, fill.h), pygame.SRCALPHA)
+            self._loading_sheen_cache[('stage', fill.w, fill.h)] = stage
+        stage.fill((0, 0, 0, 0))
+        stage.blit(self._loading_sheen_sprite(sheen_w, fill.h),
+                   (sheen_x - fill.x, 0))
+        stage.blit(self._loading_round_mask(fill.w, fill.h), (0, 0),
+                   special_flags=pygame.BLEND_RGBA_MULT)
+        self.screen.blit(stage, fill.topleft)
+
     def _render_loading(self):
         """Экран генерации мира: таймер, прогресс и пройденные этапы."""
         sw, sh = self.screen.get_size()
@@ -2749,17 +2806,14 @@ class Game:
             fill = pygame.Rect(bar.x, bar.y, fill_w, bar.h)
             pygame.draw.rect(self.screen, Colors.UI_ACCENT, fill,
                              border_radius=bar.h // 2)
+            # «Бегущий» блик: тёплый gruvbox-градиент, обрезанный по форме
+            # заливки, поэтому на конце полосы у него те же закругления.
             sheen_w = max(scale_ui(60), bar.w // 6)
             span = bar.w + sheen_w
             offset = (self._loading_anim * scale_ui(220)) % span
             sheen_x = bar.x + offset - sheen_w
-            sheen = pygame.Rect(max(bar.x, sheen_x), bar.y,
-                                min(sheen_w, bar.right - max(bar.x, sheen_x)),
-                                bar.h)
-            if sheen.w > 0:
-                shine = pygame.Surface(sheen.size, pygame.SRCALPHA)
-                shine.fill((255, 255, 255, 46))
-                self.screen.blit(shine, sheen.topleft, special_flags=0)
+            if sheen_x < bar.right and sheen_x + sheen_w > bar.x:
+                self._blit_loading_sheen(fill, sheen_x, sheen_w)
         pygame.draw.rect(self.screen, Colors.UI_BORDER_DIM, bar,
                          width=1, border_radius=bar.h // 2)
 
