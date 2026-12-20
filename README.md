@@ -18,7 +18,7 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
 - ⚙️ A tabbed settings screen: graphics quality and particle presets, display and audio options, interface scale, silent auto-saving, per-tab reset — and fully rebindable controls shown with key caps.
 - 🎞️ A menu-background picker: 22 animated industrial scenes, random rotation that never repeats a scene before all the others (with a selectable set, one fixed scene, or a plain black background) and a switch interval from 2 to 60 seconds.
-- ⏱️ A world-generation screen with a live timer (one decimal, e.g. `11.5 s`), the progress bar and the list of finished generation stages. A warm gruvbox sheen runs along the bar, following its rounded ends and never poking outside them.
+- ⏱️ A world-generation screen with a live timer (one decimal, e.g. `11.5 s`), the progress bar and the list of finished generation stages. A flat gruvbox yellow sheen (`#fabd2f`) runs along the bar, following its rounded ends and never poking outside them.
 - 🧱 Buildings can no longer be placed on top of a player or vehicle: the ghost
   turns red and names the blocker. If you do get walled in, two seconds of
   being unable to move teleport you to the nearest safe tile — never further
