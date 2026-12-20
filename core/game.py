@@ -139,6 +139,11 @@ class Game:
         self.state = GameState.MENU
         self.running = True
         self.debug_mode = False
+        # Сглаженное время кадра по частям — для дебаг-оверлея (F3). Помогает
+        # понять, что именно проседает на конкретной машине: логика, рендер
+        # или перестройка чанков, — вместо догадок.
+        self._perf_update_ms = 0.0
+        self._perf_render_ms = 0.0
 
         # Внутриигровая консоль и читы.
         # Читы привязаны к миру/сохранению, а не к игре целиком.
@@ -1758,6 +1763,13 @@ class Game:
     # ================================================================
     def update(self, dt: float):
         """Главное обновление каждый кадр."""
+        _started = time.perf_counter()
+        self._update_frame(dt)
+        elapsed = (time.perf_counter() - _started) * 1000.0
+        # Экспоненциальное сглаживание, чтобы цифра в оверлее не дрожала.
+        self._perf_update_ms += (elapsed - self._perf_update_ms) * 0.1
+
+    def _update_frame(self, dt: float):
         # Отложенное автосохранение настроек работает во всех режимах.
         self._settings_autosave_tick(dt)
         if self._pause_settings is not None:
@@ -2025,6 +2037,12 @@ class Game:
     # ================================================================
     def render(self):
         """Главный рендер каждый кадр."""
+        _started = time.perf_counter()
+        self._render_frame()
+        elapsed = (time.perf_counter() - _started) * 1000.0
+        self._perf_render_ms += (elapsed - self._perf_render_ms) * 0.1
+
+    def _render_frame(self):
         self.screen.fill(Colors.UI_BG)
 
         if self.state == GameState.MENU:
@@ -2522,6 +2540,11 @@ class Game:
             f"Active chunks: {len(self.grid.active_chunks)}",
             f"Bullets: {len(self.combat.bullet_pool.get_active())}",
             f"Networks: {len(self.power_grid.networks)}",
+            f"Frame: upd {self._perf_update_ms:.1f} ms | "
+            f"draw {self._perf_render_ms:.1f} ms",
+            f"Chunks: {self.grid.last_rebuilds} rebuild | "
+            f"{self.grid.last_composites} tint | "
+            f"{self.grid.last_prefetched} preload",
         ]
 
         # Мультиплеер

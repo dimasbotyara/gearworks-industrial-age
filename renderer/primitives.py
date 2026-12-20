@@ -4,6 +4,7 @@ renderer/primitives.py — Библиотека графических прим�
 """
 import pygame
 import math
+from collections import OrderedDict
 from typing import Tuple, List
 from config import Colors
 
@@ -60,25 +61,47 @@ def draw_gradient_circle(surface: pygame.Surface, center: Tuple[int, int],
 # Кэш готовых SRCALPHA-спрайтов. Частицы, пар и свечение рисуются десятки раз
 # за кадр; раньше каждый вызов создавал новую поверхность (аллокация + заливка
 # на каждый кадр и каждую частицу). Ключи квантуются, чтобы кэш оставался мал.
-_SPRITE_CACHE: dict = {}
 _SPRITE_CACHE_LIMIT = 4096
 # Бюджет памяти: крупные спрайты (здания при зуме 3x) весят сотни КБ.
 _SPRITE_CACHE_BYTES_LIMIT = 48 * 1024 * 1024
 _sprite_cache_bytes = 0
 
 
+class _SpriteCache(OrderedDict):
+    """Кэш спрайтов с вытеснением самых старых записей (LRU).
+
+    Раньше при переполнении кэш очищался целиком. Дым работающей буровой
+    добавляет сотни новых ключей (размер/оттенок/прозрачность), выбивал кэш
+    за лимит, и тогда ВСЕ здания заново строили свои пластины, фаски и тени —
+    кадр мог просесть в разы. Теперь вытесняются только давно не
+    использованные спрайты, а горячие (пластины зданий, тени, фаски) остаются.
+    """
+
+    def clear(self):
+        global _sprite_cache_bytes
+        super().clear()
+        _sprite_cache_bytes = 0
+
+
+_SPRITE_CACHE: '_SpriteCache' = _SpriteCache()
+
+
 def _cache_sprite(key, factory):
     global _sprite_cache_bytes
     surf = _SPRITE_CACHE.get(key)
-    if surf is None:
-        surf = factory()
-        size_bytes = surf.get_width() * surf.get_height() * 4
-        if (len(_SPRITE_CACHE) >= _SPRITE_CACHE_LIMIT or
-                _sprite_cache_bytes + size_bytes > _SPRITE_CACHE_BYTES_LIMIT):
-            _SPRITE_CACHE.clear()
-            _sprite_cache_bytes = 0
-        _SPRITE_CACHE[key] = surf
-        _sprite_cache_bytes += size_bytes
+    if surf is not None:
+        _SPRITE_CACHE.move_to_end(key)
+        return surf
+
+    surf = factory()
+    size_bytes = surf.get_width() * surf.get_height() * 4
+    while _SPRITE_CACHE and (
+            len(_SPRITE_CACHE) >= _SPRITE_CACHE_LIMIT or
+            _sprite_cache_bytes + size_bytes > _SPRITE_CACHE_BYTES_LIMIT):
+        _, evicted = _SPRITE_CACHE.popitem(last=False)
+        _sprite_cache_bytes -= evicted.get_width() * evicted.get_height() * 4
+    _SPRITE_CACHE[key] = surf
+    _sprite_cache_bytes += size_bytes
     return surf
 
 
@@ -274,11 +297,22 @@ def _draw_metal_plate_raw(surface: pygame.Surface, rect: pygame.Rect,
             pygame.draw.circle(surface, color, (cx, cy), rivet_r, 1)
 
 
-# Кэш шестерён: у стоящих без дела цехов вращение равно нулю, у работающих
-# оно одно на весь кадр — поэтому даже анимированные шестерни попадают в кэш
-# после первой отрисовки.
-_GEAR_CACHE: dict = {}
-_GEAR_CACHE_LIMIT = 96
+# Кэш шестерён. Раньше ключом было точное значение угла: у работающей буровой
+# или цеха угол менялся каждый кадр, спрайт строился заново каждый кадр, а
+# кэш на 96 записей при этом сбрасывался целиком. Угол квантуется, поэтому
+# вращающаяся шестерня переиспользует готовые спрайты.
+_GEAR_CACHE: 'OrderedDict' = OrderedDict()
+# Вращение квантуется на 128 шагов: шаг 2.8°, при вращении бура/сборщика
+# незаметно, зато вместо новой поверхности каждый кадр спрайт переиспользуется.
+_GEAR_ROTATION_STEPS = 128
+# 128 шагов на каждую форму шестерни — лимит должен быть выше, иначе кэш
+# вытеснял бы сам себя и снова строил спрайт в каждом кадре.
+_GEAR_CACHE_LIMIT = 512
+
+
+def _gear_rotation_bucket(rotation: float) -> int:
+    return int(round((rotation % math.tau) / math.tau * _GEAR_ROTATION_STEPS)
+               ) % _GEAR_ROTATION_STEPS
 
 
 def draw_gear(surface: pygame.Surface, center: Tuple[int, int],
@@ -289,16 +323,19 @@ def draw_gear(surface: pygame.Surface, center: Tuple[int, int],
         _draw_gear_raw(surface, center, radius, teeth, color, rotation)
         return
 
-    key = (radius, teeth, tuple(color), rotation)
+    bucket = _gear_rotation_bucket(rotation)
+    key = (radius, teeth, tuple(color), bucket)
     sprite = _GEAR_CACHE.get(key)
     if sprite is None:
         size = radius * 2 + 4
         sprite = pygame.Surface((size, size), pygame.SRCALPHA)
         _draw_gear_raw(sprite, (size // 2, size // 2), radius, teeth, color,
-                       rotation)
-        if len(_GEAR_CACHE) >= _GEAR_CACHE_LIMIT:
-            _GEAR_CACHE.clear()
+                       bucket / _GEAR_ROTATION_STEPS * math.tau)
+        while len(_GEAR_CACHE) >= _GEAR_CACHE_LIMIT:
+            _GEAR_CACHE.popitem(last=False)
         _GEAR_CACHE[key] = sprite
+    else:
+        _GEAR_CACHE.move_to_end(key)
 
     # Центр спрайта совпадает с центром шестерни, поэтому блит сдвигаем ровно
     # на половину размера — координаты остаются целыми и пиксели не «плывут».

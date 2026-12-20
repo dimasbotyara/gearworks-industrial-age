@@ -12,14 +12,28 @@ from config import (
 class Minimap:
     """Мини-карта мира."""
 
+    # Сколько чанков мини-карты обрабатывать за кадр. Полная перестройка
+    # занимала до 30-50 мс и раз в две секунды давала заметный рывок; теперь
+    # та же работа размазана по кадрам и в кадре стоит доли миллисекунды.
+    CHUNKS_PER_FRAME = 512
+
     def __init__(self, game, size=150):
         self.game = game
         self.size = size
         self.surface = pygame.Surface((size, size))
+        self.surface.fill(Colors.MINIMAP_BG)
         self._dirty = True
         self._rebuild_timer = 0.0
         self._rebuild_interval = 2.0
         self.visible = True
+        # Постепенная перестройка: пока идёт сборка, показываем прошлую карту.
+        self._build_surface = None
+        self._build_keys = []
+        self._build_index = 0
+        self._build_finalized = True
+        # Первая сборка идёт сразу целиком: иначе мини-карта на несколько
+        # кадров осталась бы пустой после загрузки мира.
+        self._built_once = False
 
     def update(self, dt):
         self._rebuild_timer += dt
@@ -32,8 +46,12 @@ class Minimap:
             return
 
         if self._dirty:
-            self._rebuild()
+            if not self._built_once:
+                self._rebuild()
+            else:
+                self._start_rebuild()
             self._dirty = False
+        self._advance_rebuild(self.CHUNKS_PER_FRAME)
 
         sw, sh = surface.get_size()
         x = sw - self.size - 10
@@ -69,17 +87,43 @@ class Minimap:
                          (x - 2, y - 2, self.size + 4, self.size + 4), 1)
 
     def _rebuild(self):
-        """Перестроить мини-карту."""
-        self.surface.fill(Colors.MINIMAP_BG)
+        """Перестроить мини-карту целиком (синхронно)."""
+        self._start_rebuild()
+        self._advance_rebuild(None)
+        self._built_once = True
+
+    def _start_rebuild(self):
+        """Начать постепенную перестройку мини-карты."""
         grid = self.game.grid
         if grid is None:
             return
+        self._build_surface = pygame.Surface((self.size, self.size))
+        self._build_surface.fill(Colors.MINIMAP_BG)
+        self._build_keys = list(grid.chunks.keys())
+        self._build_index = 0
+        self._build_finalized = False
+
+    def _advance_rebuild(self, limit):
+        """Обработать порцию чанков; при limit=None — всё сразу."""
+        if self._build_surface is None or self._build_finalized:
+            return
+        grid = self.game.grid
+        if grid is None:
+            self._build_surface = None
+            self._build_finalized = True
+            return
 
         scale = self.size / WORLD_SIZE_TILES
-        # Рисуем по чанкам (оптимизация)
-        for key, chunk in grid.chunks.items():
+        keys = self._build_keys
+        end = len(keys) if limit is None else min(len(keys),
+                                                  self._build_index + limit)
+        surface = self._build_surface
+        for index in range(self._build_index, end):
+            key = keys[index]
+            chunk = grid.chunks.get(key)
+            if chunk is None:
+                continue
             cx, cy = key
-            # Средний цвет чанка
             has_resource = False
             has_water = False
             has_building = len(chunk.buildings) > 0
@@ -106,8 +150,21 @@ class Minimap:
             else:
                 color = (40, 35, 28)
 
-            pygame.draw.rect(self.surface, color, (px, py, ps, ps))
+            pygame.draw.rect(surface, color, (px, py, ps, ps))
+        self._build_index = end
 
+        if end >= len(keys):
+            self._draw_overlays(surface)
+            self.surface = surface
+            self._build_surface = None
+            self._build_finalized = True
+
+    def _draw_overlays(self, surface):
+        """Дорисовать биомассу и колонии (после чанков)."""
+        grid = self.game.grid
+        if grid is None:
+            return
+        scale = self.size / WORLD_SIZE_TILES
         # Реальная биомасса: миникарта красит именно захваченные клетки.
         # Это сохраняет масштаб поселения и не превращает каждую точку в
         # огромный круг радиуса целого чанка.
@@ -120,7 +177,7 @@ class Minimap:
                 Colors.MINIMAP_BG[index] * (1.0 - shade)
                 + Colors.MINIMAP_BIOMASS[index] * shade
             ) for index in range(3))
-            pygame.draw.rect(self.surface, color, (px, py, size, size))
+            pygame.draw.rect(surface, color, (px, py, size, size))
 
         # Ядро — только его фактические collision-тайлы. Яркие клетки легко
         # отличить от биомассы, но их форма и размер совпадают с миром.
@@ -132,5 +189,5 @@ class Minimap:
                     px = int(tx * scale)
                     py = int(ty * scale)
                     size = max(1, int(math.ceil(scale + 0.05)))
-                    pygame.draw.rect(self.surface, Colors.MINIMAP_COLONY,
+                    pygame.draw.rect(surface, Colors.MINIMAP_COLONY,
                                      (px, py, size, size))

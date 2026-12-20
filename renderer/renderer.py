@@ -201,14 +201,18 @@ class WorldRenderer:
                 self.particles.emit_impact(x, y, count=5)
             self.game.combat.impact_events.clear()
 
-        # Дым от работающих зданий
+        # Дым от работающих зданий. Перебираем только активные чанки, а не
+        # все здания мира: на большой базе сотни зданий вне экрана не должны
+        # стоить ничего.
         if self._heavy_frame_counter % 10 == 0:
-            for building in self.game.grid.all_buildings:
-                if (building.is_working and
-                        building.pollution_rate > 2 and
-                        camera.is_rect_visible(*building.get_pixel_rect())):
-                    cx, cy = building.get_center_world()
-                    self.particles.emit_smoke(cx, cy - 10, count=1)
+            grid = self.game.grid
+            for chunk in grid.active_chunks:
+                for building in chunk.buildings:
+                    if (building.is_working and
+                            building.pollution_rate > 2 and
+                            camera.is_rect_visible(*building.get_pixel_rect())):
+                        cx, cy = building.get_center_world()
+                        self.particles.emit_smoke(cx, cy - 10, count=1)
 
         self.particles.update(dt)
         self.particles.render(surface, camera)
