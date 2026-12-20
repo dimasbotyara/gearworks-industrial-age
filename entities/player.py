@@ -134,6 +134,13 @@ class Player:
         # и мусор в памяти, поэтому вращаем один раз на квантованный угол.
         self._sprite_cache = {}
 
+        # Анимация смены предмета в руке: старый предмет плавно уходит
+        # «внутрь тела», новый проявляется из тела к руке перед лицом.
+        self._held_anim_duration = 0.22
+        self._held_anim_elapsed = self._held_anim_duration
+        self._held_visual_item = None
+        self._held_prev_item = None
+
         # Дать стартовые предметы
         self._give_starting_items()
 
@@ -227,6 +234,9 @@ class Player:
         # Continuous work-tool swing; angle is quantized by the sprite cache.
         if self.active_tool:
             self._tool_swing_timer += dt
+
+        # Плавная смена предмета в руке (уход старого / появление нового).
+        self._update_held_item_animation(dt)
 
         # Ручная добыча
         self._update_mining(dt, grid)
@@ -674,14 +684,12 @@ class Player:
         # 2. Ноги (под телом)
         self._render_legs_topdown(surface, isx, isy, r, camera)
 
-        # 3. Оружие — ПОД шляпой: рукоять уходит под поля, виден только
-        # ствол, торчащий из-под шляпы. Раньше оружие рисовалось поверх
-        # шляпы и «залезало» на неё.
-        if self.get_held_item():
-            self._render_weapon_topdown(surface, isx, isy, r, camera)
-
-        # 4. Тело + шляпа (поверх рукояти оружия)
+        # 3. Тело + шляпа
         self._render_hat_topdown(surface, isx, isy, r, camera)
+
+        # 4. Предмет в руке — перед лицом, поверх шляпы: инженер держит его
+        #    перед собой (как пистолет / кирку / топор), а не «в подмышке».
+        self._render_held_item_topdown(surface, isx, isy, r, camera)
 
         # 5. Полоска здоровья
         if self.health < self.max_health:
@@ -969,7 +977,7 @@ class Player:
 
     def _build_tool_base(self, r: int, tool: str) -> pygame.Surface:
         """Draw an axe or pickaxe pointing toward +X on a stable canvas."""
-        length = max(8, round(r * 1.85))
+        length = self._held_weapon_length(r, tool)
         # The axe head is wider than the shaft; reserve room so its sharp tip
         # is not clipped when the rotated sprite is drawn.
         pad = max(5, round(r * (1.35 if tool == 'axe' else .55)))
@@ -1063,7 +1071,7 @@ class Player:
             return get_item_icon(held_item, icon_size)
 
         is_rifle = (held_item == ItemType.RIFLE)
-        barrel_len = max(6, round(r * (2.1 if is_rifle else 1.55)))
+        barrel_len = self._held_weapon_length(r, held_item)
         body_w = max(2, round(r * (0.30 if is_rifle else 0.38)))
         grip_len = max(3, round(r * (0.55 if is_rifle else 0.45)))
         pad = 3
@@ -1094,48 +1102,197 @@ class Player:
                              (cx - 4, cy - body_w // 2 - 1, 4, body_w + 2))
         return surf
 
-    def _render_weapon_topdown(self, surface, isx, isy, r, camera):
-        """Render the active tool over a firearm only while mining."""
-        held_item = self.get_held_item()
-        if not held_item:
+    # ------------------------------------------------------------------
+    # Предмет в руке: положение перед лицом и анимация смены слота
+    # ------------------------------------------------------------------
+    def _update_held_item_animation(self, dt: float):
+        """Следить за сменой предмета в руке и запускать анимацию."""
+        current = self.get_held_item()
+        if current == self._held_visual_item:
+            if self._held_anim_elapsed < self._held_anim_duration:
+                self._held_anim_elapsed = min(
+                    self._held_anim_duration,
+                    self._held_anim_elapsed + max(0.0, dt),
+                )
             return
-        is_tool = held_item in ('axe', 'pickaxe')
-        is_firearm = held_item in (ItemType.PISTOL, ItemType.RIFLE)
-        swing = (math.sin(self._tool_swing_timer * math.tau * 1.8) * 0.58
-                 if is_tool else 0.0)
-        tool_angle = self.angle + swing
-        sprite = self._get_weapon_sprite(
-            r, camera, held_item, angle=tool_angle if is_tool else self.angle
-        )
-        perp_x = -math.sin(tool_angle)
-        perp_y = math.cos(tool_angle)
-        side = r * .38
-        kick = self._recoil * r * .35 if is_firearm else 0.0
-        fwd_x = math.cos(tool_angle)
-        fwd_y = math.sin(tool_angle)
-        # A short fore-and-aft arc makes the tool visibly strike the target.
-        swing_reach = math.sin(self._tool_swing_timer * math.tau * 1.8) * r * .38
-        ox = round(isx + perp_x * side + fwd_x * swing_reach - fwd_x * kick)
-        oy = round(isy + perp_y * side + fwd_y * swing_reach - fwd_y * kick)
-        rect = sprite.get_rect(center=(ox, oy))
-        surface.blit(sprite, rect)
+        # Предмет сменился: старый уходит в тело, новый появляется из тела.
+        self._held_prev_item = self._held_visual_item
+        self._held_visual_item = current
+        self._held_anim_elapsed = 0.0
 
-        if is_firearm and self._muzzle_timer > 0:
-            from renderer.primitives import draw_glow
-            muzzle_dist = r * 1.7
-            mx = round(isx + perp_x * side + fwd_x * (muzzle_dist - kick))
-            my = round(isy + perp_y * side + fwd_y * (muzzle_dist - kick))
-            flash_r = max(4, round(r * .85))
-            draw_glow(surface, (mx, my), flash_r * 2, Colors.MUZZLE_FLASH, .85)
-            rot = self._muzzle_seed * .7
-            for i in range(4):
-                angle = self.angle + rot + i * (math.pi / 2)
-                ex = round(mx + math.cos(angle) * flash_r)
-                ey = round(my + math.sin(angle) * flash_r)
-                pygame.draw.line(surface, (255, 230, 130), (mx, my), (ex, ey),
-                                 max(1, round(r * .12)))
-            pygame.draw.circle(surface, (255, 250, 220), (mx, my),
-                               max(2, round(r * .28)))
+    @staticmethod
+    def _is_work_tool(held_item) -> bool:
+        return held_item in ('axe', 'pickaxe')
+
+    @staticmethod
+    def _is_firearm(held_item) -> bool:
+        return held_item in (ItemType.PISTOL, ItemType.RIFLE)
+
+    def _held_weapon_length(self, r: int, held_item) -> int:
+        """Длина ствола/древка от кисти до кончика в экранных пикселях."""
+        if held_item == ItemType.RIFLE:
+            return max(6, round(r * 2.1))
+        if held_item == ItemType.PISTOL:
+            return max(6, round(r * 1.55))
+        return max(8, round(r * 1.85))
+
+    def _cache_sprite(self, key, sprite: pygame.Surface) -> pygame.Surface:
+        """Положить спрайт в кэш, не давая ему расти бесконечно."""
+        if len(self._sprite_cache) > 900:
+            self._sprite_cache.clear()
+        self._sprite_cache[key] = sprite
+        return sprite
+
+    def _get_held_anim_sprite(self, held_item, r: int, camera, angle: float,
+                              scale: float = 1.0,
+                              alpha: float = 255) -> pygame.Surface:
+        """Спрайт предмета с масштабом и прозрачностью для анимации.
+
+        Поворот кэшируется по углу (как и раньше), масштаб — по шагу 0.05.
+        Альфа накладывается на копию: так кэш не разрастается на каждый
+        кадр переключения слота.
+        """
+        base = self._get_weapon_sprite(r, camera, held_item, angle=angle)
+        quant = min(1.0, max(0.2, round(scale * 20) / 20))
+        if quant < 1.0:
+            deg = int(round(math.degrees(angle))) % 360
+            key = ('held_scale', r, held_item, deg, quant)
+            sprite = self._sprite_cache.get(key)
+            if sprite is None:
+                size = (max(1, round(base.get_width() * quant)),
+                        max(1, round(base.get_height() * quant)))
+                sprite = self._cache_sprite(
+                    key, pygame.transform.smoothscale(base, size)
+                )
+        else:
+            sprite = base
+        alpha = int(max(0, min(255, alpha)))
+        if alpha < 255:
+            sprite = sprite.copy()
+            sprite.set_alpha(alpha)
+        return sprite
+
+    def _render_held_item_topdown(self, surface, isx, isy, r, camera):
+        """Нарисовать предмет в руке перед лицом + плавную смену слота.
+
+        Всё, что игрок держит (оружие, топор, кирка, любой предмет из
+        хотбара), рисуется перед лицом поверх шляпы. При смене слота
+        старый предмет уходит внутрь тела, новый проявляется из тела.
+        """
+        duration = self._held_anim_duration
+        progress = 1.0
+        if duration > 0:
+            progress = min(1.0, max(0.0, self._held_anim_elapsed / duration))
+        animating = progress < 1.0
+
+        # Уходящий предмет втягивается в тело и растворяется.
+        if animating and self._held_prev_item:
+            out = min(1.0, progress / 0.45)
+            alpha = 255 * (1.0 - out)
+            if alpha > 8:
+                self._blit_held_item(
+                    surface, self._held_prev_item, isx, isy, r, camera,
+                    reach=1.0 - 0.85 * out,
+                    scale=1.0 - 0.55 * out,
+                    alpha=alpha,
+                    swing=False,
+                    flash=False,
+                )
+
+        current = self._held_visual_item
+        if not current:
+            return
+
+        appear = max(0.0, (progress - 0.25) / 0.75) if animating else 1.0
+        alpha = min(255.0, appear * 1.35 * 255.0)
+        if alpha <= 8:
+            return
+        self._blit_held_item(
+            surface, current, isx, isy, r, camera,
+            reach=0.30 + 0.70 * appear,
+            scale=0.55 + 0.45 * appear,
+            alpha=alpha,
+            swing=not animating,
+            flash=True,
+            hand=appear > 0.85,
+        )
+
+    def _blit_held_item(self, surface, held_item, isx, isy, r, camera,
+                        reach=1.0, scale=1.0, alpha=255.0, swing=False,
+                        flash=False, hand=False):
+        """Нарисовать один предмет в руке перед лицом игрока."""
+        is_tool = self._is_work_tool(held_item)
+        is_firearm = self._is_firearm(held_item)
+        aimed = is_tool or is_firearm
+
+        if is_tool and swing:
+            swing_phase = math.sin(self._tool_swing_timer * math.tau * 1.8)
+        else:
+            swing_phase = 0.0
+
+        if aimed:
+            # Оружие и инструменты смотрят туда же, куда и взгляд игрока:
+            # кисть перед лицом, предмет продолжает линию «рука → цель».
+            aim = self.angle + swing_phase * 0.58
+            hand_dist = (r * 0.92 + swing_phase * r * 0.30) * reach
+            side = r * 0.16 * reach
+            kick = self._recoil * r * 0.35 if is_firearm else 0.0
+            hand_x = (isx + math.cos(aim) * (hand_dist - kick)
+                      - math.sin(aim) * side)
+            hand_y = (isy + math.sin(aim) * (hand_dist - kick)
+                      + math.cos(aim) * side)
+            sprite = self._get_held_anim_sprite(
+                held_item, r, camera, aim, scale, alpha
+            )
+            hx, hy = round(hand_x), round(hand_y)
+            surface.blit(sprite, sprite.get_rect(center=(hx, hy)))
+
+            # Ладонь поверх рукояти: предмет читается как «в руке»,
+            # а не «висит перед лицом» сам по себе.
+            if hand:
+                hand_r = max(2, round(r * 0.17))
+                pygame.draw.circle(surface, (22, 46, 26), (hx, hy), hand_r)
+                pygame.draw.circle(surface, (46, 84, 50), (hx, hy),
+                                   max(1, hand_r - 1))
+
+            if is_firearm and flash and self._muzzle_timer > 0:
+                self._render_muzzle_flash(
+                    surface, hx, hy, r, aim,
+                    self._held_weapon_length(r, held_item) * scale,
+                )
+        else:
+            # Обычный предмет: иконка висит перед лицом и не вращается
+            # вместе с телом (иначе здание/ресурс выглядит «кувыркающимся»).
+            # Дистанция учитывает размер иконки, чтобы на малом зуме
+            # предмет не «надевался» на шляпу.
+            icon_size = max(14, round(r * 1.45))
+            hand_dist = (r * 0.92 + icon_size * 0.45) * reach
+            hx = round(isx + math.cos(self.angle) * hand_dist)
+            hy = round(isy + math.sin(self.angle) * hand_dist)
+            sprite = self._get_held_anim_sprite(
+                held_item, r, camera, 0.0, scale, alpha
+            )
+            surface.blit(sprite, sprite.get_rect(center=(hx, hy)))
+
+    def _render_muzzle_flash(self, surface, hx, hy, r, aim, barrel_length):
+        """Вспышка у дула — точно на конце ствола в руке."""
+        from renderer.primitives import draw_glow
+        mx = round(hx + math.cos(aim) * barrel_length)
+        my = round(hy + math.sin(aim) * barrel_length)
+        # Вспышка компактная: теперь дуло дальше от тела, и прежний
+        # размер «съедал» весь пистолет.
+        flash_r = max(3, round(r * .55))
+        draw_glow(surface, (mx, my), round(flash_r * 2.2), Colors.MUZZLE_FLASH,
+                  .8)
+        rot = self._muzzle_seed * .7
+        for i in range(4):
+            angle = aim + rot + i * (math.pi / 2)
+            ex = round(mx + math.cos(angle) * flash_r)
+            ey = round(my + math.sin(angle) * flash_r)
+            pygame.draw.line(surface, (255, 230, 130), (mx, my), (ex, ey),
+                             max(1, round(r * .12)))
+        pygame.draw.circle(surface, (255, 250, 220), (mx, my),
+                           max(2, round(r * .22)))
 
 
     def to_dict(self) -> dict:

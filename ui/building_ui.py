@@ -390,9 +390,12 @@ class BuildingUI:
         if callable(sync):
             sync()
         game_input = getattr(self.game, 'input', None)
-        if (game_input and getattr(game_input, 'build_item', None) and
-                getattr(player, 'selected_item', None) != game_input.build_item):
-            game_input.cancel_building()
+        sync_build = getattr(game_input, 'sync_build_selection', None)
+        if callable(sync_build):
+            # Режим строительства следует за выбранным стеком: перенос
+            # предметов в инвентаре не должен оставлять «залипший» призрак
+            # или терять его, когда стек снова наполнен.
+            sync_build(getattr(player, 'selected_item', None))
 
     def _handle_player_slot(self, index, right_click=False):
         player = self.game.player
