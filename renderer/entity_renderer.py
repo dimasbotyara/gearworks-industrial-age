@@ -27,6 +27,12 @@ class EntityRenderer:
         if hasattr(self.game, 'network_client') and self.game.network_client:
             self.game.network_client.render_remote_players(surface, camera)
 
+        # The host is also a multiplayer peer. Render the same remote-player
+        # representation from server-authoritative client states.
+        server = getattr(self.game, 'network_server', None)
+        if server:
+            server.render_remote_players(surface, camera)
+
     def render_biters(self, surface: pygame.Surface, camera) -> int:
         """Draw colonies, their living support/egg structures, then mycelids."""
         self._visible_biters = []

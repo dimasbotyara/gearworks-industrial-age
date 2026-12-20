@@ -376,18 +376,16 @@ class GameClient:
             pid = data.get('id')
             if pid and pid != self.player_id:
                 if pid not in self.remote_players:
-                    rp = RemotePlayer(pid)
-                    if pid == 'host':
-                        rp.nickname = 'Host'
-                    self.remote_players[pid] = rp
-                self.remote_players[pid].update_from_data(data)
+                    self.remote_players[pid] = RemotePlayer(pid)
+                remote = self.remote_players[pid]
+                remote.nickname = data.get('nick') or ('Host' if pid == 'host' else remote.nickname)
+                remote.update_from_data(data)
 
         elif msg_type == MessageType.PLAYER_JOIN:
             pid = data.get('id')
             if pid and pid != self.player_id:
                 rp = RemotePlayer(pid)
-                if pid == 'host':
-                    rp.nickname = 'Host'
+                rp.nickname = data.get('nick') or ('Host' if pid == 'host' else rp.nickname)
                 self.remote_players[pid] = rp
                 logger.info("Remote player joined: %s.", pid)
 
