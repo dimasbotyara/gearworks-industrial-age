@@ -19,6 +19,10 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - ⚙️ A tabbed settings screen: graphics quality and particle presets, display and audio options, interface scale, silent auto-saving, per-tab reset — and fully rebindable controls shown with key caps.
 - 🎞️ A menu-background picker: 22 animated industrial scenes, random rotation that never repeats a scene before all the others (with a selectable set, one fixed scene, or a plain black background) and a switch interval from 2 to 60 seconds.
 - ⏱️ A world-generation screen with a live timer (one decimal, e.g. `11.5 s`), the progress bar and the list of finished generation stages.
+- 🧱 Buildings can no longer be placed on top of a player or vehicle: the ghost
+  turns red and names the blocker. If you do get walled in, two seconds of
+  being unable to move teleport you to the nearest safe tile — never further
+  than 6 tiles, so the rescue cannot be abused as a long-range teleport.
 - 🤝 Cooperative building dismantling: every player holding RMB adds speed, and a disconnect never leaves a ghost worker behind.
 - 🖥️ An in-game console overlay (`~` or F10) with 70+ commands in Russian and English (with aliases like `disconnect=leave=quit=q`). Many commands work without cheats (settings, UI, saves), while cheats are enabled by the dedicated `cheats`/`читы` command — showing a 5-second banner above the inventory for every player, a persistent pause-menu indicator, and binding to a specific world/save.
 - ⚡ Faster world generation: water and forest noise are evaluated with numpy arrays, tile colours are computed on first use, tiles are created in batches, shore depth is searched over a coordinate set and ore patches read chunk rows directly. The map stays bit-for-bit identical — only the time changes (about 4x faster than v0.2).
@@ -118,6 +122,10 @@ and the number row stay reserved for menus and the hotbar.
 ⛏️ Mining progress is remembered Factorio-style: let go of a tree
 or an ore tile and come back to it later to keep the damage you already
 dealt. Hitting a different tree or ore tile in between resets the earlier one.
+
+🏗️ A building cannot be placed on a player or a vehicle: the ghost turns red
+and explains why. If you still get walled in, two seconds without being able
+to move put you on the nearest free tile — no water, buildings or trees.
 
 🎒 In the inventory, hover over a recipe to see ingredients and crafting time.
 Click the filter to show craftable recipes; click a recipe to add it to the

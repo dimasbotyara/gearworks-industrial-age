@@ -4,6 +4,7 @@ renderer/renderer.py — Главный рендерер.
 оптимизациями (culling, LOD, батчинг).
 """
 import pygame
+from core.translations import t
 from config import Colors, TILE_SIZE, CHUNK_SIZE
 from renderer.building_renderer import BuildingRenderer
 from renderer.entity_renderer import EntityRenderer
@@ -239,6 +240,13 @@ class WorldRenderer:
                 tx, ty, item_type, rotation):
             can = False
             reason = "Слишком далеко (макс. 7 клеток)"
+        # На игроке/транспорте строить нельзя — подсвечиваем красным
+        blocker = getattr(self.game, 'building_body_blocker', None)
+        if can and blocker is not None:
+            blocker_key = blocker(tx, ty, item_type, rotation)
+            if blocker_key:
+                can = False
+                reason = t(blocker_key)
 
         self.building_renderer.render_ghost(
             surface, camera, item_type, tx, ty, rotation, can, reason

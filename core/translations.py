@@ -414,6 +414,11 @@ TRANSLATIONS = {
         "load_ready": "World is ready!",
         "load_entering": "Entering the world…",
         "load_stages": "Stages",
+
+        # ---- Building placement / rescue ----
+        "build_on_player": "A player is standing here",
+        "build_on_vehicle": "A vehicle is parked here",
+        "stuck_rescued": "You were stuck — moved to a safe spot",
     },
     "ru": {
         "menu_singleplayer": "Одиночная игра",
@@ -828,6 +833,11 @@ TRANSLATIONS = {
         "load_ready": "Мир готов!",
         "load_entering": "Входим в мир…",
         "load_stages": "Этапы",
+
+        # ---- Установка зданий / спасение ----
+        "build_on_player": "Здесь стоит игрок",
+        "build_on_vehicle": "Здесь стоит транспорт",
+        "stuck_rescued": "Вы застряли — перенесены на безопасное место",
     }
 }
 
