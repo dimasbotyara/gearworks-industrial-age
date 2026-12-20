@@ -74,6 +74,19 @@ LOADING_HOLD_TIME = 0.9
 # Сколько этапов генерации показывать списком (старые уезжают вверх).
 LOADING_STAGE_LINES = 5
 
+# ---- Защита от «замуровывания» игрока ----
+# Сколько секунд игрок должен простоять не в силах сдвинуться, прежде чем
+# его перенесёт на безопасную клетку.
+UNSTICK_DELAY_SECONDS = 2.0
+# Насколько далеко может «выбросить» спасение. Жёсткий предел: никаких
+# телепортов на сотни клеток — только соседняя свободная земля.
+UNSTICK_SEARCH_TILES = 6
+# Пауза после спасения, чтобы перенос нельзя было спамить.
+UNSTICK_COOLDOWN_SECONDS = 3.0
+# Если вокруг игрока есть хотя бы столько проходимых клеток подряд, он не
+# заперт — это обычная стена, и телепорт не нужен.
+UNSTICK_REGION_LIMIT = 24
+
 
 def format_seconds(value) -> str:
     """Секунды с одним знаком после точки: 11.5, 0.4, 127.0.
@@ -151,6 +164,11 @@ class Game:
         self._drop_hold_done = False
         self._drop_hold_target = None
         self._drop_hold_slot = -1
+        # Автовыход из застрявшего положения (здание поставили прямо на
+        # игрока, его обнесли стенами и т.п.).
+        self._stuck_time = 0.0
+        self._stuck_watch_pos = None
+        self._unstick_cooldown = 0.0
 
         # Внутриигровая консоль и читы.
         # Читы привязаны к миру/сохранению, а не к игре целиком.
@@ -1022,6 +1040,292 @@ class Game:
             self.input.select_building(item_type)
         return item_type is not None
 
+    # ================================================================
+    # «НЕ СТРОИТЬ НА ИГРОКЕ» И АВТОВЫХОД ИЗ ЗАСТРЯВШЕГО ПОЛОЖЕНИЯ
+    # ================================================================
+    def _player_bodies(self) -> list:
+        """Круги (x, y, r) всех игроков: локального и удалённых."""
+        bodies = []
+        default_r = float(getattr(self.player, 'radius', 10) or 10)
+        if self.player:
+            bodies.append((float(self.player.x), float(self.player.y),
+                           default_r))
+        client = self.network_client
+        remote = getattr(client, 'remote_players', None) if client else None
+        if isinstance(remote, dict):
+            for other in remote.values():
+                if getattr(other, 'in_vehicle', False):
+                    continue
+                try:
+                    bodies.append((float(other.x), float(other.y), default_r))
+                except (TypeError, ValueError):
+                    continue
+        server = self.network_server
+        states = getattr(server, 'player_states', None) if server else None
+        if isinstance(states, dict):
+            for state in states.values():
+                if not isinstance(state, dict) or state.get('v'):
+                    continue
+                try:
+                    bodies.append((float(state.get('x', 0.0)),
+                                   float(state.get('y', 0.0)), default_r))
+                except (TypeError, ValueError):
+                    continue
+        return bodies
+
+    def _vehicle_bodies(self) -> list:
+        """Круги (x, y, r) транспорта: под зданием он тоже застревает."""
+        vehicles = (getattr(self.vehicles, 'vehicles', None)
+                    if self.vehicles else None)
+        bodies = []
+        for vehicle in vehicles or ():
+            if not getattr(vehicle, 'alive', False):
+                continue
+            radius = float(getattr(vehicle, 'collision_radius', 0.0) or 0.0) * 0.7
+            if radius <= 0:
+                continue
+            try:
+                bodies.append((float(vehicle.x), float(vehicle.y), radius))
+            except (TypeError, ValueError):
+                continue
+        return bodies
+
+    def _footprint_rect(self, tx, ty, item_type, rotation=0):
+        """Прямоугольник здания в мировых пикселях."""
+        w, h = BUILDING_SIZES.get(item_type, (1, 1))
+        if rotation in (Direction.EAST, Direction.WEST):
+            w, h = h, w
+        left = tx * TILE_SIZE
+        top = ty * TILE_SIZE
+        return left, top, left + w * TILE_SIZE, top + h * TILE_SIZE
+
+    @staticmethod
+    def _rect_overlaps_bodies(rect, bodies) -> bool:
+        left, top, right, bottom = rect
+        for bx, by, br in bodies:
+            nx = min(max(bx, left), right)
+            ny = min(max(by, top), bottom)
+            if math.hypot(bx - nx, by - ny) < br:
+                return True
+        return False
+
+    def building_body_blocker(self, tx, ty, item_type, rotation=0):
+        """Кто мешает постройке (ключ перевода) — или None, если место чистое."""
+        rect = self._footprint_rect(tx, ty, item_type, rotation)
+        if self._rect_overlaps_bodies(rect, self._player_bodies()):
+            return 'build_on_player'
+        if self._rect_overlaps_bodies(rect, self._vehicle_bodies()):
+            return 'build_on_vehicle'
+        return None
+
+    # ---- Автовыход из застрявшего положения ----
+    def _unstick_entity(self):
+        """Кого спасаем: игрока или транспорт, в котором он сидит."""
+        player = self.player
+        if player is None:
+            return None
+        return player.in_vehicle or player
+
+    @staticmethod
+    def _entity_radius(entity) -> float:
+        if hasattr(entity, 'collision_radius'):
+            return max(2.0, float(entity.collision_radius) * 0.7)
+        return max(2.0, float(getattr(entity, 'radius', 10) or 10))
+
+    @staticmethod
+    def _entity_wants_move(inp) -> bool:
+        keys = getattr(inp, 'keys', None) or {}
+        return any(keys.get(direction) for direction in
+                   ('up', 'down', 'left', 'right'))
+
+    def _body_is_blocked(self, x, y, radius, grid=None) -> bool:
+        """Перекрывает ли тело непроходимые клетки (то есть замуровано)."""
+        grid = grid if grid is not None else self.grid
+        if grid is None:
+            return False
+        tx1 = int((x - radius) // TILE_SIZE)
+        tx2 = int((x + radius) // TILE_SIZE)
+        ty1 = int((y - radius) // TILE_SIZE)
+        ty2 = int((y + radius) // TILE_SIZE)
+        for ty in range(ty1, ty2 + 1):
+            for tx in range(tx1, tx2 + 1):
+                if not grid.is_passable(tx, ty):
+                    return True
+        return False
+
+    def _reachable_tiles(self, tx, ty, limit=UNSTICK_REGION_LIMIT) -> int:
+        """Сколько проходимых клеток связано с этой (не больше limit)."""
+        grid = self.grid
+        if grid is None or not grid.is_passable(tx, ty):
+            return 0
+        seen = {(tx, ty)}
+        queue = [(tx, ty)]
+        index = 0
+        while index < len(queue) and len(seen) < limit:
+            cx, cy = queue[index]
+            index += 1
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = cx + dx, cy + dy
+                if (nx, ny) in seen or not grid.is_passable(nx, ny):
+                    continue
+                seen.add((nx, ny))
+                queue.append((nx, ny))
+                if len(seen) >= limit:
+                    break
+        return len(seen)
+
+    def _spot_is_safe(self, x, y, radius, ignore=None) -> bool:
+        """Можно ли поставить тело в эту точку, ничего не задев."""
+        if self.grid is None:
+            return False
+        if self._body_is_blocked(x, y, radius):
+            return False
+        if hasattr(self.grid, 'get_trees_near'):
+            for tree in self.grid.get_trees_near(x, y, radius):
+                if hasattr(tree, 'is_collidable'):
+                    if not tree.is_collidable():
+                        continue
+                    tree_r = tree.get_collision_radius()
+                else:
+                    if not getattr(tree, 'alive', False):
+                        continue
+                    tree_r = max(4, tree.radius * 0.4)
+                if tree_r <= 0:
+                    continue
+                if math.hypot(x - tree.wx, y - tree.wy) < radius + tree_r:
+                    return False
+        ignored = None
+        if ignore is not None:
+            ignored = (float(ignore.x), float(ignore.y))
+        for bx, by, br in self._player_bodies() + self._vehicle_bodies():
+            if ignored is not None and (bx, by) == ignored:
+                continue
+            if math.hypot(x - bx, y - by) < radius + br:
+                return False
+        return True
+
+    def find_safe_tile(self, x, y, radius, max_tiles=UNSTICK_SEARCH_TILES,
+                       ignore=None, min_region=UNSTICK_REGION_LIMIT):
+        """Ближайшая безопасная точка в пределах max_tiles клеток или None.
+
+        Радиус поиска ограничен жёстко: «спасательный» перенос не может
+        утащить игрока на другой конец карты.
+        """
+        grid = self.grid
+        if grid is None:
+            return None
+        ptx = int(x // TILE_SIZE)
+        pty = int(y // TILE_SIZE)
+        for ring in range(1, max_tiles + 1):
+            candidates = []
+            for dy in range(-ring, ring + 1):
+                for dx in range(-ring, ring + 1):
+                    if max(abs(dx), abs(dy)) != ring:
+                        continue
+                    candidates.append((ptx + dx, pty + dy))
+            candidates.sort(key=lambda item: (item[0] - ptx) ** 2 +
+                                              (item[1] - pty) ** 2)
+            for tx, ty in candidates:
+                if not grid.is_valid_tile(tx, ty):
+                    continue
+                if self._reachable_tiles(tx, ty) < min_region:
+                    continue
+                cx = tx * TILE_SIZE + TILE_SIZE / 2
+                cy = ty * TILE_SIZE + TILE_SIZE / 2
+                if self._spot_is_safe(cx, cy, radius, ignore=ignore):
+                    return cx, cy
+        return None
+
+    def is_entity_stuck(self, entity=None) -> bool:
+        """Заперто ли тело: замуровано или зажато в крошечной клетке."""
+        entity = entity if entity is not None else self._unstick_entity()
+        if entity is None or self.grid is None:
+            return False
+        radius = self._entity_radius(entity)
+        if self._body_is_blocked(entity.x, entity.y, radius):
+            return True
+        region = self._reachable_tiles(int(entity.x // TILE_SIZE),
+                                      int(entity.y // TILE_SIZE))
+        return region < UNSTICK_REGION_LIMIT
+
+    def rescue_stuck_entity(self, entity=None) -> bool:
+        """Перенести застрявшее тело на безопасное место неподалёку."""
+        entity = entity if entity is not None else self._unstick_entity()
+        if entity is None or self.grid is None:
+            return False
+        if not self.is_entity_stuck(entity):
+            return False
+        radius = self._entity_radius(entity)
+        current = self._reachable_tiles(int(entity.x // TILE_SIZE),
+                                        int(entity.y // TILE_SIZE))
+        min_region = min(UNSTICK_REGION_LIMIT, max(current + 1, 6))
+        spot = self.find_safe_tile(entity.x, entity.y, radius,
+                                   ignore=entity, min_region=min_region)
+        if spot is None:
+            return False
+        # Страховка от «телепорта на сотни блоков».
+        if math.hypot(spot[0] - entity.x, spot[1] - entity.y) > (
+                UNSTICK_SEARCH_TILES * TILE_SIZE * 1.5):
+            return False
+        entity.x, entity.y = spot
+        for attr in ('vx', 'vy'):
+            if hasattr(entity, attr):
+                setattr(entity, attr, 0.0)
+        player = self.player
+        if player is not None:
+            player.stop_mining()
+            player.clear_active_tool()
+            if entity is player:
+                player.add_floating_text(t('stuck_rescued'), player.x,
+                                         player.y - 28, (255, 220, 120))
+        camera = self.camera
+        if camera is not None and hasattr(camera, 'snap_to'):
+            camera.snap_to(spot[0], spot[1])
+        self._unstick_cooldown = UNSTICK_COOLDOWN_SECONDS
+        self._stuck_time = 0.0
+        self._stuck_watch_pos = (entity.x, entity.y)
+        logger.info("Unstick: moved stuck body to (%.1f, %.1f)",
+                    spot[0], spot[1])
+        return True
+
+    def _update_unstick(self, dt: float):
+        """Спасти игрока, который 2 секунды не может сдвинуться."""
+        if self._unstick_cooldown > 0.0:
+            self._unstick_cooldown = max(0.0, self._unstick_cooldown - dt)
+        entity = self._unstick_entity()
+        player = self.player
+        if (entity is None or player is None
+                or getattr(player, 'noclip', False)
+                or not getattr(player, 'alive', True)):
+            self._stuck_time = 0.0
+            self._stuck_watch_pos = None
+            return
+        pos = (float(entity.x), float(entity.y))
+        last = self._stuck_watch_pos
+        self._stuck_watch_pos = pos
+        if self._unstick_cooldown > 0.0:
+            self._stuck_time = 0.0
+            return
+        radius = self._entity_radius(entity)
+        if self._body_is_blocked(pos[0], pos[1], radius):
+            # Замурован: сдвинуться нельзя в принципе, клавиши можно и не жать.
+            self._stuck_time += dt
+        else:
+            moved = (math.hypot(pos[0] - last[0], pos[1] - last[1])
+                     if last else 0.0)
+            speed = moved / dt if dt > 0 else moved
+            if speed > 8.0:
+                self._stuck_time = 0.0
+                return
+            if not self._entity_wants_move(self.input):
+                self._stuck_time = 0.0
+                return
+            self._stuck_time += dt
+        if self._stuck_time < UNSTICK_DELAY_SECONDS:
+            return
+        self._stuck_time = 0.0
+        self.rescue_stuck_entity(entity)
+
     def _handle_build(self, is_drag=False):
         """Постройка здания. is_drag указывает, что это перетаскивание (чтобы не спамить ошибками)."""
         inp = self.input
@@ -1069,6 +1373,13 @@ class Game:
         # Проверяем возможность установки
         can, reason = self.grid.can_place_building(tx, ty, item_type, rotation)
         if not can:
+            if not is_drag:
+                self.sound.play('ui_error')
+            return
+
+        # Нельзя строить на игроке (в том числе под собой) или на транспорте:
+        # такое здание замуровывает тело насмерть.
+        if self.building_body_blocker(tx, ty, item_type, rotation):
             if not is_drag:
                 self.sound.play('ui_error')
             return
@@ -1868,6 +2179,9 @@ class Game:
         self.player.update(
             dt, self.input.keys, self.input.mouse_world, self.grid
         )
+        # Спасательная сеть: если игрока замуровали, через 2 секунды его
+        # перенесёт на ближайшую безопасную клетку.
+        self._update_unstick(dt)
         if self.dropped_items:
             self.dropped_items.update(dt, self.player)
         self._sync_hotbar_selection()

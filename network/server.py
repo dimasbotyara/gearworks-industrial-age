@@ -231,10 +231,9 @@ class GameServer:
             await self._broadcast(raw, exclude=websocket)
 
         elif msg_type == MessageType.BUILD:
-            # Применяем постройку на сервере
-            self._apply_build(data)
-            # Ретранслируем
-            await self._broadcast(raw, exclude=websocket)
+            # Применяем постройку на сервере; отклонённую не разносим всем
+            if self._apply_build(data):
+                await self._broadcast(raw, exclude=websocket)
 
         elif msg_type == MessageType.DEMOLISH:
             # Legacy packet from an older client. New clients use the three
@@ -456,17 +455,22 @@ class GameServer:
         from buildings.rocket_silo import RocketSilo
 
         if self.game.grid is None:
-            return
+            return False
         item_type = data.get('item')
         tx, ty = data.get('tx', 0), data.get('ty', 0)
         rotation = data.get('r', 0)
 
         if item_type not in BUILDING_CLASSES:
-            return
+            return False
+
+        # Нельзя строить на игроке или на транспорте — иначе тело замуровано.
+        blocker = getattr(self.game, 'building_body_blocker', None)
+        if callable(blocker) and blocker(tx, ty, item_type, rotation):
+            return False
 
         building = BUILDING_CLASSES[item_type](tx, ty, rotation)
         if not self.game.grid.place_building(building, tx, ty):
-            return
+            return False
 
         if hasattr(building, 'pollution_rate') and building.pollution_rate > 0 and self.game.pollution:
             self.game.pollution.register_source(building)
@@ -476,6 +480,7 @@ class GameServer:
             self.game.fluid_system.mark_dirty()
         if isinstance(building, RocketSilo):
             self.game.rocket_silo = building
+        return True
 
     def _apply_demolish(self, data):
         """Apply the legacy instant-demolition packet and annotate its drops."""
