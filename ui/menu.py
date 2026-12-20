@@ -1,5 +1,5 @@
 """
-ui/menu.py — Главное меню: Одиночная, Мультиплеер, Настройки, Выход.
+ui/menu.py — Главное меню, вложенные режимы игры и сетевое лобби.
 Выбор ника, настройки графики/звука/оптимизации.
 
 Вся раскладка динамическая: позиции считаются от РЕАЛЬНОГО размера
@@ -12,7 +12,11 @@ ui/menu.py — Главное меню: Одиночная, Мультиплее
 """
 import logging
 import math
+import os
+import platform
 import random
+import subprocess
+import time
 import pygame
 from config import Colors, GAME_VERSION_LABEL
 from utils import draw_text, create_font, scale_ui
@@ -33,8 +37,10 @@ from ui.settings_screen import SettingsScreen
 logger = logging.getLogger("gearworks.ui.menu")
 
 BUTTON_ICONS = {
-    'start': 'factory', 'multiplayer': 'route', 'settings': 'settings',
-    'load': 'package-open', 'quit': 'package-x',
+    'play': 'play', 'singleplayer': 'factory', 'multiplayer': 'route',
+    'new_world': 'plus', 'load': 'package-open', 'open_saves': 'folder-open',
+    'create_world': 'play', 'edit_world_name': 'text-cursor-input',
+    'edit_seed': 'dice-5', 'settings': 'settings', 'quit': 'package-x',
     'back': 'arrow-left-right',
     'en': 'circle-check', 'ru': 'circle-check',
     'host': 'building-2', 'join': 'mouse-pointer-2',
@@ -186,12 +192,34 @@ class MainMenu:
 
         # Кнопки создаются один раз, rect'ы выставляет _layout()
         self.buttons_main = [
-            Button(t("menu_singleplayer"), 'start'),
-            Button(t("menu_multiplayer"), 'multiplayer'),
+            Button(t("menu_play"), 'play'),
             Button(t("menu_settings"), 'settings'),
-            Button(t("menu_load"), 'load'),
             Button(t("menu_quit"), 'quit'),
         ]
+        self.buttons_play = [
+            Button(t("menu_singleplayer"), 'singleplayer'),
+            Button(t("menu_multiplayer"), 'multiplayer'),
+            Button(t("lobby_back"), 'back'),
+        ]
+        self.buttons_singleplayer = [
+            Button(t("world_new"), 'new_world'),
+            Button(t("menu_load"), 'load'),
+            Button(t("world_open_folder"), 'open_saves'),
+            Button(t("lobby_back"), 'back'),
+        ]
+        self.buttons_new_world = [
+            Button('', 'edit_world_name'),
+            Button('', 'edit_seed'),
+            Button(t("world_create"), 'create_world'),
+            Button(t("lobby_back"), 'back'),
+        ]
+        self.buttons_saves = []
+        self.new_world_name = str(s.get('last_world_name', 'New World'))
+        self.new_world_seed_text = ''
+        self.new_world_seed = None
+        self.selected_save_filename = None
+        self.menu_status = ''
+        self._world_editing = None
         self.buttons_lang = [
             Button(t("lang_en"), 'en'),
             Button(t("lang_ru"), 'ru'),
@@ -289,9 +317,9 @@ class MainMenu:
             self.settings_screen.refresh_fonts()
 
     def _all_buttons(self):
-        return (self.buttons_main +
-                self.buttons_lang + self.buttons_multiplayer +
-                self.buttons_mp_host + self.buttons_mp_join)
+        return (self.buttons_main + self.buttons_play + self.buttons_singleplayer +
+                self.buttons_new_world + self.buttons_saves + self.buttons_lang +
+                self.buttons_multiplayer + self.buttons_mp_host + self.buttons_mp_join)
 
     def _layout(self):
         """Пересчитать позиции всех элементов от реального размера окна."""
@@ -316,11 +344,12 @@ class MainMenu:
                 y += h + gap
             return y - gap
 
-        # ---- Главное меню ----
-        n = len(self.buttons_main)
-        total = n * btn_h + (n - 1) * gap
-        top = int(sh * 0.40)
-        place_column(self.buttons_main, top)
+        # ---- Меню игры ----
+        place_column(self.buttons_main, int(sh * 0.44))
+        place_column(self.buttons_play, int(sh * 0.38))
+        place_column(self.buttons_singleplayer, int(sh * 0.34))
+        place_column(self.buttons_new_world, int(sh * 0.32))
+        place_column(self.buttons_saves, int(sh * 0.30))
 
         # ---- Выбор языка ----
         lang_h = int(btn_h * 1.25)
@@ -381,19 +410,95 @@ class MainMenu:
         elif self.screen == 'main':
             for btn in self.buttons_main:
                 result = btn.update(mouse_pos, clicked)
-                if result:
-                    if result == 'settings':
-                        self.screen = 'settings'
-                        return None
-                    if result == 'multiplayer':
-                        self.mp_status = ''
-                        self.screen = 'multiplayer'
-                        return None
+                if result == 'play':
+                    self.screen = 'play'
+                elif result == 'settings':
+                    self.screen = 'settings'
+                elif result:
                     return result
+
+        elif self.screen == 'play':
+            if inp.is_action('escape'):
+                self.screen = 'main'
+                return None
+            for btn in self.buttons_play:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'singleplayer':
+                    self.screen = 'singleplayer'
+                elif result == 'multiplayer':
+                    self.mp_status = ''
+                    self.screen = 'multiplayer'
+                elif result == 'back':
+                    self.screen = 'main'
+
+        elif self.screen == 'singleplayer':
+            if inp.is_action('escape'):
+                self.screen = 'play'
+                return None
+            for btn in self.buttons_singleplayer:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'new_world':
+                    self.menu_status = ''
+                    self.screen = 'new_world'
+                elif result == 'load':
+                    self._refresh_save_buttons()
+                    self.screen = 'load'
+                elif result == 'open_saves':
+                    self._open_saves_folder()
+                elif result == 'back':
+                    self.screen = 'play'
+
+        elif self.screen == 'new_world':
+            if inp.is_action('escape') and not inp.text_input_active:
+                self.screen = 'singleplayer'
+                return None
+            for btn in self.buttons_new_world:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'edit_world_name':
+                    self._world_editing = 'name'
+                    inp.start_text_input(self.new_world_name, self._on_world_text)
+                elif result == 'edit_seed':
+                    self._world_editing = 'seed'
+                    inp.start_text_input(self.new_world_seed_text, self._on_world_text)
+                elif result == 'create_world':
+                    if inp.text_input_active:
+                        pending_text = getattr(inp, 'text_buffer', None)
+                        inp.stop_text_input()
+                        if pending_text is not None:
+                            self._on_world_text(pending_text)
+                    name = self.new_world_name.strip()
+                    seed_text = self.new_world_seed_text.strip()
+                    if not name:
+                        self.menu_status = t('world_name_required')
+                        return None
+                    try:
+                        seed = int(seed_text) if seed_text else None
+                    except ValueError:
+                        self.menu_status = t('world_seed_invalid')
+                        return None
+                    self.new_world_name = name[:48]
+                    self.new_world_seed = seed
+                    self.game.settings['last_world_name'] = self.new_world_name
+                    self._apply_settings()
+                    return 'start'
+                elif result == 'back':
+                    self.screen = 'singleplayer'
+
+        elif self.screen == 'load':
+            if inp.is_action('escape'):
+                self.screen = 'singleplayer'
+                return None
+            for btn in self.buttons_saves:
+                result = btn.update(mouse_pos, clicked)
+                if result == 'back':
+                    self.screen = 'singleplayer'
+                elif result and result.startswith('save:'):
+                    self.selected_save_filename = result[5:]
+                    return 'load'
 
         elif self.screen == 'multiplayer':
             if inp.is_action('escape'):
-                self.screen = 'main'
+                self.screen = 'play'
                 return None
             for btn in self.buttons_multiplayer:
                 result = btn.update(mouse_pos, clicked)
@@ -405,7 +510,7 @@ class MainMenu:
                     self.screen = 'mp_join'
                     self._start_lan_scan(restart=True)
                 elif result == 'back':
-                    self.screen = 'main'
+                    self.screen = 'play'
             return None
 
         elif self.screen == 'mp_host':
@@ -488,6 +593,46 @@ class MainMenu:
                 self.screen = 'main'
             return None
 
+    def _on_world_text(self, text):
+        if self._world_editing == 'name':
+            self.new_world_name = (text or '').strip()[:48]
+        elif self._world_editing == 'seed':
+            self.new_world_seed_text = (text or '').strip()[:20]
+        self._world_editing = None
+
+    def _refresh_save_buttons(self):
+        from save.save_system import SaveSystem
+        try:
+            saves = SaveSystem().get_save_list()
+        except OSError:
+            logger.warning("Could not list world saves.", exc_info=True)
+            saves = []
+        self.buttons_saves = [
+            Button(f"{entry.get('name') or entry['filename']}  ·  "
+                   f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(entry['modified']))}",
+                   f"save:{entry['filename']}")
+            for entry in saves[:5]
+        ]
+        self.buttons_saves.append(Button(t('lobby_back'), 'back'))
+        self._layout_key = None
+        self._ensure_layout()
+
+    def _open_saves_folder(self):
+        from paths import saves_path
+        path = saves_path()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if platform.system() == 'Windows':
+                os.startfile(str(path))
+            elif platform.system() == 'Darwin':
+                subprocess.Popen(['open', str(path)])
+            else:
+                subprocess.Popen(['xdg-open', str(path)])
+            self.menu_status = t('world_folder_opened')
+        except (OSError, AttributeError) as exc:
+            logger.warning("Could not open saves folder '%s': %s", path, exc)
+            self.menu_status = t('world_folder_error')
+
     def _on_mp_text(self, text):
         if self._mp_editing == 'host_port':
             self.mp_port = (text or '').strip() or self.mp_port
@@ -498,11 +643,18 @@ class MainMenu:
         self._mp_editing = None
 
     def _update_texts(self):
-        self.buttons_main[0].text = t("menu_singleplayer")
-        self.buttons_main[1].text = t("menu_multiplayer")
-        self.buttons_main[2].text = t("menu_settings")
-        self.buttons_main[3].text = t("menu_load")
-        self.buttons_main[4].text = t("menu_quit")
+        self.buttons_main[0].text = t("menu_play")
+        self.buttons_main[1].text = t("menu_settings")
+        self.buttons_main[2].text = t("menu_quit")
+        self.buttons_play[0].text = t("menu_singleplayer")
+        self.buttons_play[1].text = t("menu_multiplayer")
+        self.buttons_play[2].text = t("lobby_back")
+        self.buttons_singleplayer[0].text = t("world_new")
+        self.buttons_singleplayer[1].text = t("menu_load")
+        self.buttons_singleplayer[2].text = t("world_open_folder")
+        self.buttons_singleplayer[3].text = t("lobby_back")
+        self.buttons_new_world[2].text = t("world_create")
+        self.buttons_new_world[3].text = t("lobby_back")
         self.buttons_lang[0].text = t("lang_en")
         self.buttons_lang[1].text = t("lang_ru")
         self.buttons_multiplayer[0].text = t("lobby_host")
@@ -715,6 +867,14 @@ class MainMenu:
 
         if self.screen == 'main':
             self._render_main(surface)
+        elif self.screen == 'play':
+            self._render_button_screen(surface, t('menu_play'), self.buttons_play)
+        elif self.screen == 'singleplayer':
+            self._render_singleplayer(surface)
+        elif self.screen == 'new_world':
+            self._render_new_world(surface)
+        elif self.screen == 'load':
+            self._render_load(surface)
         elif self.screen == 'settings':
             self._render_settings(surface)
         elif self.screen == 'language_select':
@@ -826,6 +986,67 @@ class MainMenu:
         for btn in self.buttons_main:
             btn.render(surface)
 
+        self._draw_version(surface)
+
+    def _render_button_screen(self, surface, title, buttons):
+        self._draw_title(surface, title)
+        first, last = buttons[0].rect, buttons[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+        for button in buttons:
+            button.render(surface)
+        self._draw_version(surface)
+
+    def _render_singleplayer(self, surface):
+        self._render_button_screen(surface, t('menu_singleplayer'),
+                                   self.buttons_singleplayer)
+        if self.menu_status:
+            draw_text(surface, self.menu_status, self._sw // 2,
+                      self._sh - scale_ui(78), self.font_small,
+                      Colors.YELLOW_WARN, anchor='center')
+
+    def _render_new_world(self, surface):
+        self._draw_title(surface, t('world_new'))
+        self.buttons_new_world[0].text = (
+            f"{t('world_name')}: {self.new_world_name or t('world_name_placeholder')}"
+        )
+        self.buttons_new_world[1].text = (
+            f"{t('world_seed')}: {self.new_world_seed_text or t('world_seed_random')}"
+        )
+        first, last = self.buttons_new_world[0].rect, self.buttons_new_world[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+        for button in self.buttons_new_world:
+            button.render(surface)
+        draw_text(surface, t('world_edit_hint'), self._sw // 2,
+                  panel.bottom + scale_ui(18), self.font_small,
+                  Colors.UI_TEXT_DIM, anchor='center')
+        if self.menu_status:
+            draw_text(surface, self.menu_status, self._sw // 2,
+                      panel.bottom + scale_ui(44), self.font_small,
+                      Colors.YELLOW_WARN, anchor='center')
+        self._draw_version(surface)
+
+    def _render_load(self, surface):
+        self._draw_title(surface, t('menu_load'))
+        first, last = self.buttons_saves[0].rect, self.buttons_saves[-1].rect
+        pad = scale_ui(20)
+        panel = pygame.Rect(first.x - pad, first.y - pad,
+                            first.w + pad * 2,
+                            last.bottom - first.y + pad * 2)
+        self._draw_panel(surface, panel)
+        for button in self.buttons_saves:
+            button.render(surface)
+        if len(self.buttons_saves) == 1:
+            draw_text(surface, t('world_no_saves'), self._sw // 2,
+                      first.y - scale_ui(38), self.font_small,
+                      Colors.UI_TEXT_DIM, anchor='center')
         self._draw_version(surface)
 
     def _render_settings(self, surface):

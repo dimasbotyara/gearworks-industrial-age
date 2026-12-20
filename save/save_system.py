@@ -26,6 +26,7 @@ class SaveSystem:
                 'version': 4,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
+                'world_name': getattr(game, 'world_name', 'World'),
                 'player': game.player.to_dict(),
                 'craft_queue': game.crafting.to_dict(),
                 'grid': game.grid.to_dict(),
@@ -148,6 +149,8 @@ class SaveSystem:
 
             game.camera.snap_to(game.player.x, game.player.y)
             game.world_meta = {'seed': data.get('seed', 0)}
+            game.world_name = str(data.get('world_name') or 'World')
+            game.world_save_filename = filename
 
             # Читы — свойство сохранения: если в мире их не включали,
             # индикатор и плашка не появляются.
@@ -192,6 +195,7 @@ class SaveSystem:
                 stat = os.stat(path)
                 saves.append({
                     'filename': f,
+                    'name': os.path.splitext(f)[0].replace('_', ' '),
                     'size': stat.st_size,
                     'modified': stat.st_mtime,
                 })

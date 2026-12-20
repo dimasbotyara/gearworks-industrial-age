@@ -614,11 +614,16 @@ class Game:
             elif result == 'start':
                 self._pending_multiplayer = None
                 self.disconnect_network()
-                self.start_new_game()
+                self.start_new_game(
+                    seed=getattr(self.menu, 'new_world_seed', None),
+                    world_name=getattr(self.menu, 'new_world_name', 'New World'),
+                )
             elif result == 'load':
                 self._pending_multiplayer = None
                 self.disconnect_network()
-                self.load_game()
+                filename = getattr(self.menu, 'selected_save_filename', None)
+                if filename:
+                    self.load_game(filename)
             elif result == 'host_game':
                 port = int(getattr(self, '_mp_port', self.settings.get('mp_port', 7777)))
                 self._pending_multiplayer = ('host', port)
@@ -1863,11 +1868,26 @@ class Game:
     # ================================================================
     # ЗАПУСК / ЗАГРУЗКА МИРА
     # ================================================================
-    def start_new_game(self):
-        """Начать новую игру. Генерация в отдельном потоке чтобы не зависало."""
+    def start_new_game(self, seed=None, world_name=None):
+        """Начать новую игру; генерация работает в отдельном потоке."""
         import threading
 
-        logger.info("Starting a new world generation in the background.")
+        self.world_name = str(world_name or 'New World').strip() or 'New World'
+        safe_name = ''.join(
+            char for char in self.world_name
+            if char.isalnum() or char in (' ', '-', '_')
+        ).strip().replace(' ', '_')[:48]
+        base_name = safe_name or 'world'
+        self.world_save_filename = base_name + '.json'
+        from paths import saves_path
+        suffix = 2
+        while (saves_path() / self.world_save_filename).exists():
+            self.world_save_filename = f'{base_name}_{suffix}.json'
+            suffix += 1
+        logger.info(
+            "Starting world '%s' generation in the background (seed=%s).",
+            self.world_name, seed if seed is not None else 'random',
+        )
         self.state = GameState.LOADING
         self._loading_progress = 0.0
         self._loading_message = "Инициализация..."
@@ -1887,7 +1907,7 @@ class Game:
                 self.multiplayer_inventories = {}
                 self.grid = Grid(self.settings)
                 self.dropped_items = DroppedItemManager()
-                gen = WorldGenerator()
+                gen = WorldGenerator(seed=seed) if seed is not None else WorldGenerator()
 
                 def progress_cb(p, msg):
                     self._loading_progress = p
@@ -2057,9 +2077,10 @@ class Game:
 
         self.camera.snap_to(spawn[0], spawn[1])
 
-    def save_game(self, filename: str = "savegame.json"):
-        """Сохранить игру."""
+    def save_game(self, filename: str = None):
+        """Сохранить игру в выбранный файл мира или quicksave."""
         from save.save_system import SaveSystem
+        filename = filename or getattr(self, 'world_save_filename', 'savegame.json')
         logger.info("Saving game to '%s'...", filename)
         saver = SaveSystem()
         saver.save(filename, self)
