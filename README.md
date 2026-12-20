@@ -90,8 +90,14 @@ python main.py
 ```
 
 `requirements.txt` includes `numpy`, which makes world generation several times
-faster. Without numpy the game still runs — it just generates the world slower
-(the generated map is identical).
+faster. Without NumPy the game still runs — it just generates the world slower
+(the generated map is identical). On older Linux x86-64 processors without
+SSE4.2 (such as Core 2 Duo), the game automatically skips NumPy and uses the
+compatible scalar path. To force that fallback for troubleshooting, run:
+
+```bash
+GEARWORKS_DISABLE_NUMPY=1 python main.py
+```
 
 On first launch, select a language, then choose **Singleplayer**. The game starts
 in fullscreen by default; use **F11** to toggle it. Terminal logs are in English

@@ -121,9 +121,14 @@ def main() -> int:
 
         clock = pygame.time.Clock()
 
-        logger.info("Building game systems...")
+        logger.info("Importing game systems...")
         from core.game import Game
+        from utils import NUMPY_DISABLED_REASON
 
+        if NUMPY_DISABLED_REASON:
+            logger.info("Optional NumPy acceleration disabled: %s.",
+                        NUMPY_DISABLED_REASON)
+        logger.info("Constructing the game instance...")
         game = Game(screen, clock, settings, settings_manager)
         game.camera.on_resize(actual_w, actual_h)
         log_success(logger, "Game initialized; the main menu is ready.")
