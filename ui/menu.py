@@ -1106,7 +1106,9 @@ class MainMenu:
                              max(1, scale_ui(2)))
         try:
             pygame.key.set_text_input_rect(field)
-        except (AttributeError, pygame.error):
+        except Exception:
+            # Text-input placement is only a hint for IME candidate windows;
+            # older SDL/Pygame builds may not expose or support this API.
             pass
 
         draw_text(surface, t('world_input_hint'), panel.centerx,
