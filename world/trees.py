@@ -4,6 +4,7 @@ world/trees.py — Деревья: поглощение загрязнения, 
 """
 import math
 import random
+from collections import OrderedDict
 import pygame
 from config import (
     Colors, TILE_SIZE, TREE_POLLUTION_ABSORB,
@@ -14,6 +15,41 @@ from config import (
     TREE_ROOTS_DURATION,
 )
 from utils import distance_sq
+
+
+# Bounded independently of the building/effects sprite cache. Tree sprites
+# are exact rasterizations, not a simplified LOD; burning remains animated.
+_TREE_SPRITE_LIMIT = 8192
+_TREE_SPRITE_BYTES_LIMIT = 12 * 1024 * 1024
+_tree_sprites = OrderedDict()
+_tree_sprite_bytes = 0
+
+
+def _tree_sprite(tree, radius):
+    global _tree_sprite_bytes
+    key = (tree, radius, tree.shape, tree._color_trunk, tree._color_crown,
+           tree._color_crown_light, tree.light_var, tuple(tree.blobs))
+    sprite = _tree_sprites.get(key)
+    if sprite is not None:
+        _tree_sprites.move_to_end(key)
+        return sprite
+
+    # Geometry extends beyond the nominal radius (especially pine tips).
+    pad = radius * 3 + 8
+    sprite = pygame.Surface((pad * 2, pad * 2), pygame.SRCALPHA)
+    if tree.shape == tree.SHAPE_PINE:
+        tree._draw_pine(sprite, pad, pad, radius)
+    else:
+        tree._draw_leafy(sprite, pad, pad, radius)
+    size = sprite.get_pitch() * sprite.get_height()
+    if size <= _TREE_SPRITE_BYTES_LIMIT:
+        while _tree_sprites and (len(_tree_sprites) >= _TREE_SPRITE_LIMIT or
+                                 _tree_sprite_bytes + size > _TREE_SPRITE_BYTES_LIMIT):
+            _, old = _tree_sprites.popitem(last=False)
+            _tree_sprite_bytes -= old.get_pitch() * old.get_height()
+        _tree_sprites[key] = sprite
+        _tree_sprite_bytes += size
+    return sprite
 
 
 class TreeState:
@@ -455,7 +491,11 @@ class Tree:
                                 max(4, int(self.stump_radius * camera.zoom)))
             return
 
-        if self.shape == self.SHAPE_PINE:
+        if camera.zoom <= 0.5:
+            sprite = _tree_sprite(self, visual_r)
+            pad = visual_r * 3 + 8
+            surface.blit(sprite, (isx - pad, isy - pad))
+        elif self.shape == self.SHAPE_PINE:
             self._draw_pine(surface, isx, isy, visual_r)
         else:
             self._draw_leafy(surface, isx, isy, visual_r)
