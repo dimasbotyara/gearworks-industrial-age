@@ -92,6 +92,10 @@ class Player:
         self.mining_total = 0.0
         self.mining_speed = PLAYER_MINING_SPEED
         self.mining_range = PLAYER_MINING_RANGE
+        # Недобитый прогресс последней цели: можно вернуться и доломать
+        # (как в Factorio). Прогресс живёт только у одной цели — начав
+        # другую, игрок теряет его.
+        self._mining_resume = None
 
         # Постройка
         self.selected_building = None
@@ -340,14 +344,15 @@ class Player:
             target_x = self.mining_target.tx * TILE_SIZE + TILE_SIZE // 2
             target_y = self.mining_target.ty * TILE_SIZE + TILE_SIZE // 2
         else:
-            self.mining_target = None
+            self.stop_mining()
             return
 
         dist = distance(self.x, self.y, target_x, target_y)
         max_range = self.mining_range * TILE_SIZE
         if dist > max_range:
-            self.mining_target = None
-            self.mining_progress = 0.0
+            # Отошёл от цели — прогресс остаётся с ней, вернувшись, можно
+            # доломать (и это не то же самое, что начать другую цель).
+            self.stop_mining()
             return
 
         if self.mining_total <= 0:
@@ -421,6 +426,7 @@ class Player:
 
         self.mining_progress = 0.0
         self.mining_total = 0.0
+        self._mining_resume = None
 
         if hasattr(target, 'is_mineable') and not target.is_mineable():
             self.mining_target = None
@@ -452,14 +458,63 @@ class Player:
             return
         if target is self.mining_target:
             return
+        resume = self._mining_resume
+        restored = False
+        if (resume is not None and resume.get('target') is target
+                and resume.get('total', 0.0) > 0.0):
+            # Возврат к той же цели — продолжаем с сохранённого места.
+            self.mining_progress = resume.get('progress', 0.0)
+            self.mining_total = resume.get('total', 0.0)
+            restored = True
+        self._mining_resume = None
+        if not restored:
+            self.mining_progress = 0.0
+            self.mining_total = 0.0
         self.mining_target = target
-        self.mining_progress = 0.0
-        self.mining_total = 0.0
 
     def stop_mining(self):
+        """Прекратить добычу, запомнив недобитый прогресс цели."""
+        self._remember_mining_progress()
         self.mining_target = None
         self.mining_progress = 0.0
         self.mining_total = 0.0
+
+    def _remember_mining_progress(self):
+        """Сохранить прогресс цели, если его ещё можно продолжить."""
+        target = self.mining_target
+        if target is None:
+            return
+        if self.mining_progress <= 0.0 or self.mining_total <= 0.0:
+            self._mining_resume = None
+            return
+        if hasattr(target, 'is_mineable') and not target.is_mineable():
+            self._mining_resume = None
+            return
+        if getattr(target, 'resource_amount', 1) <= 0:
+            self._mining_resume = None
+            return
+        # Прогресс живёт только у одной цели: новая запись затирает
+        # прогресс любой другой.
+        self._mining_resume = {
+            'target': target,
+            'progress': min(self.mining_progress, self.mining_total),
+            'total': self.mining_total,
+        }
+
+    def get_mining_resume_fraction(self, target=None) -> float:
+        """Доля недобитого прогресса цели (0.0, если прогресса нет)."""
+        state = self._mining_resume
+        if not state:
+            return 0.0
+        if target is not None and state.get('target') is not target:
+            return 0.0
+        total = state.get('total') or 0.0
+        if total <= 0:
+            return 0.0
+        return max(0.0, min(1.0, state.get('progress', 0.0) / total))
+
+    def forget_mining_progress(self):
+        self._mining_resume = None
 
     def take_damage(self, amount: float, source=None):
         if self.god_mode:
