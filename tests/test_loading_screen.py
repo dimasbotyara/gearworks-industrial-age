@@ -8,7 +8,7 @@ import unittest
 
 import pygame
 
-from config import DEFAULT_SETTINGS
+from config import DEFAULT_SETTINGS, Colors
 from core.game import (LOADING_HOLD_TIME, LOADING_STAGE_LINES, Game,
                        GameState, format_seconds)
 
@@ -174,36 +174,62 @@ class LoadingScreenTests(unittest.TestCase):
         second = self.game._loading_sheen_sprite(120, 22)
         self.assertIs(first, second, 'спрайт не должен пересобираться каждый кадр')
 
-    def test_sheen_never_leaks_past_the_rounded_bar(self):
-        """Блик упирается в торец — за скруглением полосы ничего нет."""
+    def test_sheen_runs_along_the_whole_bar_without_leaking(self):
+        """Блик виден по всей полосе, но не выходит за её скругления."""
         self._start_loading()
-        self.game._loading_progress = 0.6
+        self.game._loading_progress = 0.42
         self.game._loading_message = 'x'
         self.game._loading_anim = 0.0
         self.game.render()
         clean = pygame.image.tobytes(self.screen, 'RGB')
 
         bar = self._bar_geometry()
-        fill_right = bar.x + int(bar.w * 0.6)
-        # Прогоняем блик через правый торец заливки.
-        drawn = 0
-        for anim in (2.6, 3.0, 3.4, 3.8):
+        sw, _sh = self.screen.get_size()
+        changed_on_bar = 0
+        changed_outside = 0
+        for anim in (0.0, 0.6, 1.2, 2.0, 3.0, 3.6):
             self.game._loading_anim = anim
             self.game.render()
             shot = pygame.image.tobytes(self.screen, 'RGB')
-            diff = [i // 3 for i in range(0, len(shot), 3)
-                    if shot[i:i + 3] != clean[i:i + 3]]
-            sw, _sh = self.screen.get_size()
-            xs = [i % sw for i in diff]
-            ys = [i // sw for i in diff]
-            # Всё, что изменилось на полосе, остаётся внутри заливки.
-            on_bar = [(x, y) for x, y in zip(xs, ys)
-                      if bar.top <= y <= bar.bottom]
-            drawn += len(on_bar)
-            self.assertLessEqual(max((x for x, _ in on_bar), default=0),
-                                 fill_right,
-                                 'блик не должен вылезать за скругление')
-        self.assertGreater(drawn, 0, 'блик должен что-то рисовать')
+            for y in range(bar.top - 8, bar.bottom + 8):
+                for x in range(bar.left - 8, bar.right + 8):
+                    i = (y * sw + x) * 3
+                    if shot[i:i + 3] == clean[i:i + 3]:
+                        continue
+                    if bar.collidepoint(x, y):
+                        changed_on_bar += 1
+                    else:
+                        changed_outside += 1
+        self.assertEqual(changed_outside, 0,
+                         'блик не должен выходить за полосу')
+        self.assertGreater(changed_on_bar, 5000,
+                           'блик должен быть заметен на полосе')
+
+    def test_sheen_is_visible_from_the_first_frame(self):
+        """Генерация бывает короткой — блик ждать не должен."""
+        self._start_loading()
+        self.game._loading_progress = 0.42
+        self.game._loading_message = 'x'
+        self.game._loading_anim = 0.0
+        self.game.render()
+        bar = self._bar_geometry()
+        y = bar.centery
+        accent = Colors.UI_ACCENT
+        track = Colors.UI_BG_LIGHT
+        lit = 0
+        for x in range(bar.left + 2, bar.x + int(bar.w * 0.42)):
+            color = tuple(self.screen.get_at((x, y))[:3])
+            if color not in (accent, track):
+                lit += 1
+        self.assertGreater(lit, 20,
+                           'с первого кадра на заливке должен быть блик')
+
+    def test_sheen_sprite_alpha_is_visible(self):
+        sprite = self.game._loading_sheen_sprite(138, 22)
+        peak = max(sprite.get_at((x, sprite.get_height() // 2))[3]
+                   for x in range(sprite.get_width()))
+        self.assertGreaterEqual(peak, 90, 'блик должен быть ярким')
+        self.assertLess(peak, 160, 'блик не должен пересвечивать полосу')
 
     def test_sheen_stays_inside_the_rounded_bar_at_full_progress(self):
         """Полная полоса: блик не закрашивает углы скругления."""
