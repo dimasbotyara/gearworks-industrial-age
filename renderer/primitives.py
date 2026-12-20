@@ -44,18 +44,24 @@ def draw_gradient_circle(surface: pygame.Surface, center: Tuple[int, int],
     if radius <= 0:
         return
 
-    size = radius * 2
-    temp_surf = pygame.Surface((size, size), pygame.SRCALPHA)
+    # Store the exact original pixels, without quantizing colours or alpha.
+    # The shared cache is bounded by both entry count and surface memory.
+    key = ('gradient_circle', radius, tuple(color_center), tuple(color_edge), alpha)
 
-    for r in range(radius, 0, -1):
-        ratio = r / radius
-        red = int(color_center[0] * (1 - ratio) + color_edge[0] * ratio)
-        green = int(color_center[1] * (1 - ratio) + color_edge[1] * ratio)
-        blue = int(color_center[2] * (1 - ratio) + color_edge[2] * ratio)
-        pygame.draw.circle(temp_surf, (red, green, blue, alpha),
-                           (radius, radius), r)
+    def make_sprite():
+        size = radius * 2
+        sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+        for r in range(radius, 0, -1):
+            ratio = r / radius
+            red = int(color_center[0] * (1 - ratio) + color_edge[0] * ratio)
+            green = int(color_center[1] * (1 - ratio) + color_edge[1] * ratio)
+            blue = int(color_center[2] * (1 - ratio) + color_edge[2] * ratio)
+            pygame.draw.circle(sprite, (red, green, blue, alpha),
+                               (radius, radius), r)
+        return sprite
 
-    surface.blit(temp_surf, (center[0] - radius, center[1] - radius))
+    surface.blit(_cache_sprite(key, make_sprite),
+                 (center[0] - radius, center[1] - radius))
 
 
 # Кэш готовых SRCALPHA-спрайтов. Частицы, пар и свечение рисуются десятки раз
