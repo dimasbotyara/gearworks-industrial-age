@@ -573,7 +573,8 @@ def _cmd_mute(ctx: ConsoleContext, args: list):
 # СОХРАНЕНИЯ
 # ============================================================
 def _cmd_save(ctx: ConsoleContext, args: list):
-    name = _sanitize_save_name(args[0] if args else "savegame")
+    default_name = getattr(ctx.game, 'world_save_filename', 'savegame.json')
+    name = _sanitize_save_name(args[0] if args else default_name)
     from save.save_system import SaveSystem
     ok = SaveSystem().save(name, ctx.game)
     ctx.out("console_saved" if ok else "console_save_failed",
