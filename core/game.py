@@ -144,6 +144,13 @@ class Game:
         # или перестройка чанков, — вместо догадок.
         self._perf_update_ms = 0.0
         self._perf_render_ms = 0.0
+        # Z: тап выбрасывает один предмет, удержание — весь слот целиком.
+        # _drop_hold_target помнит, что именно было выброшено нажатием
+        # ('slot' — слот быстрого доступа, 'cursor' — стопка на курсоре).
+        self._drop_hold_time = 0.0
+        self._drop_hold_done = False
+        self._drop_hold_target = None
+        self._drop_hold_slot = -1
 
         # Внутриигровая консоль и читы.
         # Читы привязаны к миру/сохранению, а не к игре целиком.
@@ -694,9 +701,59 @@ class Game:
             return False
         self._spawn_world_drop(cursor.item_type, cursor.count)
         cursor.clear()
+        self._drop_hold_target = 'cursor'
         if self.sound:
             self.sound.play('ui_click')
         return True
+
+    def _drop_selected_stack(self, index=None) -> bool:
+        """Выбросить весь выбранный слот целиком (удержание клавиши Z)."""
+        if not self.player:
+            return False
+        if index is None:
+            index = getattr(self.player, 'selected_hotbar_slot', -1)
+        if not 0 <= index < min(HOTBAR_SLOTS, self.player.inventory.size):
+            return False
+        slot = self.player.inventory.slots[index]
+        if slot.is_empty():
+            self._sync_hotbar_selection()
+            return False
+        item_type, count = slot.item_type, slot.count
+        slot.clear()
+        self._sync_hotbar_selection()
+        self._spawn_world_drop(item_type, count)
+        if self.sound:
+            self.sound.play('ui_click')
+        return True
+
+    def _drop_hold_delay(self) -> float:
+        """Сколько держать Z, чтобы сработал сброс всего слота."""
+        return 0.3
+
+    def _update_drop_hold(self, dt: float):
+        """Удержание клавиши выброса: слот уходит целиком.
+
+        Одиночное нажатие по-прежнему выбрасывает один предмет — так
+        случайный тап не опустошает слот. Если клавишу держат, через
+        короткую паузу выбрасывается всё, что осталось в слоте.
+        """
+        if not self.input.is_action_held('drop_item'):
+            self._drop_hold_time = 0.0
+            self._drop_hold_done = False
+            self._drop_hold_target = None
+            self._drop_hold_slot = -1
+            return
+        if self._drop_hold_done:
+            return
+        self._drop_hold_time += dt
+        if self._drop_hold_time < self._drop_hold_delay():
+            return
+        self._drop_hold_done = True
+        # Досыпаем только тот слот, из которого уже улетел предмет. Стопку
+        # на курсоре нажатие выбрасывает целиком, повторять нечего.
+        if self._drop_hold_target == 'slot':
+            self._drop_selected_stack(self._drop_hold_slot)
+        self._drop_hold_target = None
 
     def _drop_selected_item(self) -> bool:
         """Drop one item from the selected physical quickbar stack."""
@@ -714,6 +771,8 @@ class Game:
             return False
         self._sync_hotbar_selection()
         self._spawn_world_drop(item_type, 1)
+        self._drop_hold_target = 'slot'
+        self._drop_hold_slot = index
         if self.sound:
             self.sound.play('ui_click')
         return True
@@ -1791,6 +1850,10 @@ class Game:
 
         if self.state in (GameState.PAUSED, GameState.VICTORY):
             return
+
+        # Z: тап выбрасывает один предмет, удержание — весь слот.
+        if self.state in (GameState.PLAYING, GameState.INVENTORY):
+            self._update_drop_hold(dt)
 
         if self.state == GameState.INVENTORY:
             self.crafting.update(dt, self.player.inventory)

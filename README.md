@@ -105,6 +105,7 @@ GPU, which makes hardware-specific bug reports much easier. Set `NO_COLOR=1` to 
 | **E** | Interact with a building or nearby vehicle; otherwise open inventory |
 | **Left click** | Place the selected building; select an inventory item or craft a recipe |
 | **Hold right click** | Mine / dismantle: axe for trees, stumps and parasite colony cores, pickaxe for ore and buildings; multiplayer workers combine speed |
+| **Z** (tap / hold) | Drop one item from the selected hotbar slot; keep it held for 0.3 s to dump the whole stack at once |
 | **R** / **Q** | Rotate the selected building / pick a building under the cursor |
 | **Mouse wheel** | Zoom in the world; scroll the recipe list in inventory |
 | **Space** | Shoot |
@@ -113,6 +114,10 @@ GPU, which makes hardware-specific bug reports much easier. Set `NO_COLOR=1` to 
 
 Most keyboard controls can be reassigned in **Settings → Controls**; Esc, Enter
 and the number row stay reserved for menus and the hotbar.
+
+⛏️ Mining progress is remembered Factorio-style: let go of a tree
+or an ore tile and come back to it later to keep the damage you already
+dealt. Hitting a different tree or ore tile in between resets the earlier one.
 
 🎒 In the inventory, hover over a recipe to see ingredients and crafting time.
 Click the filter to show craftable recipes; click a recipe to add it to the

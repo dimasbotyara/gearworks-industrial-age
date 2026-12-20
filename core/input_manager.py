@@ -51,6 +51,9 @@ SCAN_DOWN = pygame.KSCAN_DOWN
 SCAN_PAGEUP = pygame.KSCAN_PAGEUP
 SCAN_PAGEDOWN = pygame.KSCAN_PAGEDOWN
 
+# Событие потери фокуса окном (в старых сборках pygame может отсутствовать).
+_EVT_FOCUS_LOST = getattr(pygame, "WINDOWFOCUSLOST", -1)
+
 # Служебные клавиши, которые нельзя занять при переназначении:
 # меню и текстовый ввод зависят от них напрямую.
 RESERVED_SCANCODES = frozenset({
@@ -108,6 +111,10 @@ class InputManager:
 
         # Действия (одиночные события за кадр)
         self.actions = {}
+        # Действия, чья клавиша сейчас физически зажата. Нужны для
+        # «зажал — сделал больше» (например, Z: тап — один предмет,
+        # удержание — весь слот).
+        self.held_actions = set()
 
         # Строительство
         self.build_item = None
@@ -231,6 +238,13 @@ class InputManager:
                 self.mouse_wheel += event.y
                 if camera:
                     camera.handle_zoom(event)
+            elif event.type == _EVT_FOCUS_LOST:
+                # Окно потеряло фокус — KEYUP-ы могли не дойти. Отпускаем всё,
+                # иначе зажатая клавиша «залипнет» (например, удержание
+                # выброса выбросило бы весь слот после возврата в игру).
+                for key in self.keys:
+                    self.keys[key] = False
+                self.held_actions.clear()
             elif event.type == pygame.TEXTINPUT:
                 if self.text_input_active:
                     # «~» уже обработан как хоткей консоли — символ не вводим.
@@ -325,6 +339,7 @@ class InputManager:
         if action == 'rotate':
             self.build_rotation = Direction.rotate_cw(self.build_rotation)
         self.actions[action] = True
+        self.held_actions.add(action)
 
     def _handle_key_up(self, event):
         """Отпускание клавиши через СКАН-КОД."""
@@ -333,6 +348,8 @@ class InputManager:
         action = self._sc_action.get(event.scancode)
         if action in MOVEMENT_ACTIONS:
             self.keys[MOVEMENT_ACTIONS[action]] = False
+        if action is not None:
+            self.held_actions.discard(action)
 
     def _handle_mouse_down(self, event):
         if hasattr(event, 'pos'):
@@ -406,6 +423,7 @@ class InputManager:
         # Нажатые клавиши движения не должны «протекать» в игру.
         for key in self.keys:
             self.keys[key] = False
+        self.held_actions.clear()
         # Включаем повтор клавиш для удобного ввода
         pygame.key.set_repeat(500, 50)
         # Включаем IME / текстовый ввод
@@ -420,6 +438,10 @@ class InputManager:
     def is_action(self, name: str) -> bool:
         """Проверить, произошло ли действие в этом кадре."""
         return name in self.actions
+
+    def is_action_held(self, name: str) -> bool:
+        """Клавиша действия зажата прямо сейчас (не только в этом кадре)."""
+        return name in self.held_actions
 
     def get_action(self, name: str):
         """Получить значение действия."""
