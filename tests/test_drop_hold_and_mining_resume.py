@@ -62,6 +62,17 @@ class DropHoldTests(unittest.TestCase):
     def _drops(self):
         return self.game.dropped_items.items
 
+    def test_ctrl_a_clears_text_input_for_quick_replacement(self):
+        inp = self.game.input
+        inp.start_text_input('127.0.0.1')
+        event = pygame.event.Event(
+            pygame.KEYDOWN, scancode=pygame.KSCAN_A, key=pygame.K_a,
+            mod=pygame.KMOD_CTRL,
+        )
+        inp.update([event], None)
+        self.assertEqual(inp.text_buffer, '')
+        inp.stop_text_input()
+
     def test_tap_drops_one_item_and_keeps_the_slot(self):
         self.game.input.update([key_event(pygame.KEYDOWN, pygame.KSCAN_Z)], None)
         self.game._drop_selected_item()

@@ -83,6 +83,52 @@ class MenuNavigationTests(unittest.TestCase):
         self.assertEqual([button.action for button in self.menu.buttons_singleplayer],
                          ['new_world', 'load', 'open_saves', 'back'])
 
+    def test_multiplayer_address_and_port_use_the_same_input_overlay(self):
+        self.menu.screen = 'mp_join'
+        address_button = self.menu.buttons_mp_join[0]
+        address_input = FakeInput(address_button.rect.center, clicked=True)
+        self.menu.handle_input(address_input)
+        self.assertEqual(self.menu._mp_editing, 'join_address')
+        address_input.text_buffer = '10.0.0.42'
+        self.menu.handle_input(address_input)
+        self.menu.render(self.surface)
+        address_input.callback(address_input.text_buffer)
+        self.assertEqual(self.menu.mp_address, '10.0.0.42')
+        self.assertIsNone(self.menu._mp_editing)
+
+        port_button = self.menu.buttons_mp_join[1]
+        port_input = FakeInput(port_button.rect.center, clicked=True)
+        self.menu.handle_input(port_input)
+        self.assertEqual(self.menu._mp_editing, 'join_port')
+        port_input.text_buffer = '3456'
+        self.menu.handle_input(port_input)
+        port_input.callback(port_input.text_buffer)
+        self.assertEqual(self.menu.mp_port, '3456')
+
+    def test_host_port_uses_modal_input_overlay(self):
+        self.menu.screen = 'mp_host'
+        port_input = FakeInput(self.menu.buttons_mp_host[0].rect.center,
+                               clicked=True)
+        self.menu.handle_input(port_input)
+        self.assertEqual(self.menu._mp_editing, 'host_port')
+        port_input.text_buffer = '4567'
+        self.menu.handle_input(port_input)
+        self.menu.render(self.surface)
+        port_input.callback(port_input.text_buffer)
+        self.assertEqual(self.menu.mp_port, '4567')
+
+    def test_escape_cancels_ip_edit_without_leaving_join_screen(self):
+        self.menu.screen = 'mp_join'
+        old_address = self.menu.mp_address
+        inp = FakeInput(self.menu.buttons_mp_join[0].rect.center, clicked=True)
+        self.menu.handle_input(inp)
+        inp.text_buffer = '10.0.0.42'
+        self.menu.handle_input(inp)
+        self.menu.handle_input(FakeInput(text_cancel=True))
+        self.assertEqual(self.menu.mp_address, old_address)
+        self.assertIsNone(self.menu._mp_editing)
+        self.assertEqual(self.menu.screen, 'mp_join')
+
     def test_world_fields_open_a_modal_input_overlay(self):
         name_button = self.menu.buttons_new_world[0]
         inp = FakeInput(name_button.rect.center, clicked=True)
