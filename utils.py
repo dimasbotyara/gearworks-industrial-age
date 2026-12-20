@@ -3,16 +3,62 @@ utils.py — Общие утилиты: математика, хелперы, Б
 """
 import logging
 import math
+import os
+import platform
 import random
 import pygame
-import os
 from config import TILE_SIZE, CHUNK_SIZE
 from paths import resource_path
 
-try:  # Необязательное ускорение: без numpy игра работает как раньше.
-    import numpy as _np
-except Exception:  # pragma: no cover - окружение без numpy
+
+def _numpy_disabled_reason(env_value=None, machine=None, system=None,
+                           cpu_flags=None):
+    """Skip optional SIMD acceleration on CPUs too old for common wheels.
+
+    x86-64 Core 2 processors can run the game, but do not implement SSE4.2.
+    Some locally built scientific wheels dispatch instructions too eagerly on
+    such old CPUs; keeping NumPy out of the startup import path lets the
+    existing scalar world-generation fallback run instead.
+    """
+    if env_value is None:
+        env_value = os.environ.get('GEARWORKS_DISABLE_NUMPY', '')
+    if str(env_value).strip().lower() in {'1', 'true', 'yes', 'on'}:
+        return 'disabled by GEARWORKS_DISABLE_NUMPY'
+
+    system = system or platform.system()
+    machine = (machine or platform.machine()).lower()
+    x86_machines = {'x86_64', 'amd64', 'i386', 'i486', 'i586', 'i686'}
+    if system != 'Linux' or machine not in x86_machines:
+        return None
+
+    if cpu_flags is None:
+        try:
+            with open('/proc/cpuinfo', encoding='ascii', errors='ignore') as info:
+                for line in info:
+                    label, separator, value = line.partition(':')
+                    if separator and label.strip().lower() in ('flags', 'features'):
+                        cpu_flags = value.lower().replace('.', '_').split()
+                        break
+        except OSError:
+            return None
+    if cpu_flags is None:
+        return None
+    normalized_flags = {str(flag).lower().replace('.', '_')
+                        for flag in cpu_flags}
+    if 'sse4_2' not in normalized_flags:
+        return 'CPU has no SSE4.2; using the compatible scalar path'
+    return None
+
+
+NUMPY_DISABLED_REASON = _numpy_disabled_reason()
+if NUMPY_DISABLED_REASON:
     _np = None
+else:
+    try:  # Необязательное ускорение: без numpy игра работает как раньше.
+        import numpy as _np
+    except Exception as exc:  # pragma: no cover - окружение без numpy
+        _np = None
+        NUMPY_DISABLED_REASON = f'NumPy unavailable: {exc}'
 
 NUMPY_AVAILABLE = _np is not None
 NUMPY_VERSION = _np.__version__ if _np is not None else None
