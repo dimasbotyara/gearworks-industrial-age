@@ -19,9 +19,19 @@ class SaveSystem:
     def __init__(self):
         os.makedirs(SAVE_DIR, exist_ok=True)
 
+    @staticmethod
+    def _save_path(filename: str) -> str:
+        """Resolve a save filename while keeping it inside the save directory."""
+        if (not isinstance(filename, str) or not filename
+                or filename in ('.', '..') or os.path.isabs(filename)
+                or '/' in filename or '\\' in filename):
+            raise ValueError("save filename must be a simple filename")
+        return os.path.join(SAVE_DIR, filename)
+
     def save(self, filename: str, game) -> bool:
         """Сохранить всё состояние мира."""
         try:
+            filepath = self._save_path(filename)
             data = {
                 'version': 4,
                 'timestamp': time.time(),
@@ -52,7 +62,6 @@ class SaveSystem:
             if game.rocket_silo:
                 data['rocket_silo'] = game.rocket_silo.to_dict()
 
-            filepath = os.path.join(SAVE_DIR, filename)
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=None, ensure_ascii=False)
 
@@ -68,7 +77,11 @@ class SaveSystem:
 
     def load(self, filename: str, game) -> bool:
         """Загрузить состояние мира."""
-        filepath = os.path.join(SAVE_DIR, filename)
+        try:
+            filepath = self._save_path(filename)
+        except ValueError:
+            logger.warning("Rejected invalid save filename: %r.", filename)
+            return False
         if not os.path.exists(filepath):
             logger.warning("Save file not found: '%s'.", filepath)
             return False
@@ -203,6 +216,12 @@ class SaveSystem:
         return saves
 
     def delete_save(self, filename: str):
-        path = os.path.join(SAVE_DIR, filename)
+        try:
+            path = self._save_path(filename)
+        except ValueError:
+            logger.warning("Rejected invalid save filename: %r.", filename)
+            return False
         if os.path.exists(path):
             os.remove(path)
+            return True
+        return False
