@@ -52,6 +52,8 @@ class SettingsManager:
             try:
                 with open(self.filepath, 'r', encoding='utf-8') as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("settings root must be a JSON object")
 
                 # Автоопределение разрешения если не задано
                 if 'screen_width' not in data or 'screen_height' not in data:
@@ -66,7 +68,7 @@ class SettingsManager:
                 data['keybinds'] = _merge_keybinds(data.get('keybinds'))
                 logger.info("Loaded settings from '%s'.", self.filepath)
                 return data
-            except (json.JSONDecodeError, IOError) as e:
+            except (ValueError, IOError) as e:
                 logger.warning(
                     "Could not load settings from '%s' (%s); using defaults.",
                     self.filepath, e,
