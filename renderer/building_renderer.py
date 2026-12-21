@@ -19,6 +19,8 @@ from buildings.drill import DrillBurner, DrillElectric
 from buildings.furnace import FurnaceStone, FurnaceElectric
 from buildings.assembler import Assembler
 from buildings.storage import Storage
+from buildings.chest import Chest
+from buildings.sign import Sign
 from buildings.boiler import Boiler
 from buildings.steam_turbine import SteamTurbine
 from buildings.turrets import GunTurret, LaserTurret, FlameTurret
@@ -126,6 +128,8 @@ class BuildingRenderer:
             self._render_assembler(building, surface, camera, screen_rect)
         elif isinstance(building, Storage):
             self._render_storage(building, surface, camera, screen_rect)
+        elif isinstance(building, (Chest, Sign)):
+            building.render_building(surface, camera)
         elif isinstance(building, Boiler):
             self._render_boiler(building, surface, camera, screen_rect)
         elif isinstance(building, SteamTurbine):

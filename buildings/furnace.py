@@ -5,7 +5,7 @@ buildings/furnace.py — Печи: каменная (2x2, на угле) и эл
 import math
 import pygame
 from config import (
-    Colors, Direction, ItemType, TILE_SIZE,
+    Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE,
     FURNACE_STONE_SPEED, FURNACE_ELECTRIC_SPEED, FURNACE_ELECTRIC_POWER
 )
 from buildings.building_base import Building
@@ -39,11 +39,11 @@ class FurnaceStone(Building):
 
         # Буферы
         self.input_buffer = []      # Руда
-        self.input_max = 10
+        self.input_max = MAX_STACK_SIZE
         self.output_buffer = []     # Готовые пластины
-        self.output_max = 10
+        self.output_max = MAX_STACK_SIZE
         self.fuel = 0.0             # Остаток горящего топлива
-        self.fuel_max = 10.0
+        self.fuel_max = MAX_STACK_SIZE
         self.fuel_buffer = []        # Топливо, ожидающее подходящей плавки
         self.burning_fuel_type = None
         self.fuel_burn_rate = 0.15  # Единиц топлива в секунду
@@ -236,9 +236,9 @@ class FurnaceElectric(Building):
         self.pollution_rate = 0.5  # Гораздо меньше
 
         self.input_buffer = []
-        self.input_max = 20
+        self.input_max = MAX_STACK_SIZE
         self.output_buffer = []
-        self.output_max = 20
+        self.output_max = MAX_STACK_SIZE
 
         self.smelt_progress = 0.0
         self.current_recipe = None

@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pygame
 
-from config import Colors, ItemType, HOTBAR_SLOTS
+from config import Colors, ItemType, HOTBAR_SLOTS, MAX_STACK_SIZE
 from entities.inventory import ItemStack
 from entities.items import get_item_name, get_item_icon
 from renderer.lucide_icons import get_lucide_icon
@@ -322,7 +322,7 @@ class InventoryUI:
             if equipped is None:
                 return
             cursor.item_type, cursor.count = equipped, 1
-            cursor.max_stack = 100
+            cursor.max_stack = MAX_STACK_SIZE
             self._set_equipment(player, slot_name, None)
             return
 
@@ -345,7 +345,7 @@ class InventoryUI:
                 cursor.remove(1)
             else:
                 cursor.item_type, cursor.count = equipped, 1
-                cursor.max_stack = 100
+                cursor.max_stack = MAX_STACK_SIZE
 
     def _right_click_equipment(self, player, slot_name):
         cursor = self._cursor(player)

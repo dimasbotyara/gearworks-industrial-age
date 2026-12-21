@@ -5,7 +5,7 @@ buildings/drill.py — Буровые установки: твердотопли
 import math
 import pygame
 from config import (
-    Colors, Direction, ItemType, TileType, TILE_SIZE,
+    Colors, Direction, ItemType, TileType, TILE_SIZE, MAX_STACK_SIZE,
     DRILL_BURNER_SPEED, DRILL_ELECTRIC_SPEED, DRILL_POWER_CONSUMPTION
 )
 from buildings.building_base import Building
@@ -27,13 +27,13 @@ class DrillBurner(Building):
 
         # Внутренний буфер топлива
         self.fuel = 0.0          # Остаток горящего топлива
-        self.fuel_max = 10.0
+        self.fuel_max = MAX_STACK_SIZE
         self.fuel_buffer = []     # Уголь до начала сжигания
         self.fuel_burn_rate = 0.1  # Единиц топлива в секунду
 
         # Выходной буфер (добытый ресурс)
         self.output_buffer = []
-        self.output_max = 5
+        self.output_max = MAX_STACK_SIZE
 
         # Таймер добычи
         self.mine_timer = 0.0
@@ -181,7 +181,7 @@ class DrillBurner(Building):
         if s > 8:
             bar_w = s - 4
             bar_h = max(1, int(2 * camera.zoom))
-            fuel_frac = self.fuel / self.fuel_max if self.fuel_max > 0 else 0
+            fuel_frac = min(1.0, max(0.0, self.fuel))
             from utils import draw_progress_bar
             draw_progress_bar(surface, isx + 2, isy + s - bar_h - 2,
                               bar_w, bar_h, fuel_frac, Colors.ORANGE_GLOW)
@@ -218,7 +218,7 @@ class DrillElectric(Building):
         self.pollution_rate = 3.0  # Меньше чем у твердотопливного
 
         self.output_buffer = []
-        self.output_max = 10
+        self.output_max = MAX_STACK_SIZE
 
         self.mine_timer = 0.0
         self.mine_interval = 1.0 / self.speed

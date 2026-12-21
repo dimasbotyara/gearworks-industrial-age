@@ -2,13 +2,13 @@
 entities/inventory.py — Универсальный инвентарь.
 Используется игроком, сундуками, вагонами, транспортом.
 """
-from config import ItemType
+from config import ItemType, MAX_STACK_SIZE
 
 
 def max_stack_for(item_type: str) -> int:
     # Keep the existing universal stack rule for save compatibility. Equipment
     # transfers consume one item at a time from a stack.
-    return 100
+    return MAX_STACK_SIZE
 
 
 class ItemStack:
@@ -23,7 +23,7 @@ class ItemStack:
         self.count = count
         self.max_stack = (max_stack if max_stack is not None
                           else max_stack_for(item_type) if item_type
-                          else 100)
+                          else MAX_STACK_SIZE)
 
     def is_empty(self) -> bool:
         return self.item_type is None or self.count <= 0
@@ -66,7 +66,7 @@ class ItemStack:
     def clear(self):
         self.item_type = None
         self.count = 0
-        self.max_stack = 100
+        self.max_stack = MAX_STACK_SIZE
 
     def to_dict(self) -> dict:
         if self.is_empty():

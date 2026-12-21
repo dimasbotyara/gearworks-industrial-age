@@ -29,6 +29,8 @@ LUCIDE_ITEM_ICONS = {
     ItemType.FURNACE_ELECTRIC: "factory",
     ItemType.ASSEMBLER: "workflow",
     ItemType.STORAGE: "warehouse",
+    ItemType.CHEST: "box",
+    ItemType.SIGN: "map",
     ItemType.PIPE: "workflow",
     ItemType.WATER_PUMP: "droplets",
     ItemType.BOILER: "flame",

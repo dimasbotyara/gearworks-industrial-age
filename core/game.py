@@ -40,6 +40,8 @@ from buildings.drill import DrillBurner, DrillElectric
 from buildings.furnace import FurnaceStone, FurnaceElectric
 from buildings.assembler import Assembler
 from buildings.storage import Storage
+from buildings.chest import Chest
+from buildings.sign import Sign
 from buildings.pipes import Pipe
 from buildings.water_pump import WaterPump
 from buildings.boiler import Boiler
@@ -121,6 +123,8 @@ BUILDING_CLASSES = {
     ItemType.FURNACE_ELECTRIC: lambda tx, ty, r: FurnaceElectric(tx, ty, r),
     ItemType.ASSEMBLER: lambda tx, ty, r: Assembler(tx, ty, r),
     ItemType.STORAGE: lambda tx, ty, r: Storage(tx, ty, r),
+    ItemType.CHEST: lambda tx, ty, r: Chest(tx, ty, r),
+    ItemType.SIGN: lambda tx, ty, r: Sign(tx, ty, r),
     ItemType.PIPE: lambda tx, ty, r: Pipe(tx, ty, r),
     ItemType.WATER_PUMP: lambda tx, ty, r: WaterPump(tx, ty, r),
     ItemType.BOILER: lambda tx, ty, r: Boiler(tx, ty, r),
@@ -253,6 +257,7 @@ class Game:
         self._hud = None
         self._inventory_ui = None
         self._building_ui = None
+        self._sign_ui = None
         self._minimap = None
         self._chat = None
         self._world_renderer = None
@@ -360,6 +365,13 @@ class Game:
             from ui.game_console import GameConsole
             self._console = GameConsole(self)
         return self._console
+
+    @property
+    def sign_ui(self):
+        if self._sign_ui is None:
+            from ui.sign_ui import SignUI
+            self._sign_ui = SignUI(self)
+        return self._sign_ui
 
     # ================================================================
     # ЧИТЫ (per-world / per-save)
@@ -582,10 +594,12 @@ class Game:
     def handle_events(self, events) -> bool:
         """Обработка событий. Возвращает False для выхода."""
         console_open = self._console is not None and self._console.visible
+        sign_open = self._sign_ui is not None and self._sign_ui.visible
         self.input.update(
             events,
             self.camera if (self.state == GameState.PLAYING
                             and not console_open
+                            and not sign_open
                             and not (self._building_ui and self._building_ui.visible))
             else None
         )
@@ -604,6 +618,10 @@ class Game:
             return True
         if self.console.visible:
             self.console.handle_input()
+            return True
+
+        if self._sign_ui is not None and self._sign_ui.visible:
+            self._sign_ui.handle_input(self.input)
             return True
 
         # Обработка по состояниям
@@ -864,7 +882,10 @@ class Game:
                     building = self.grid.get_building_at(tx, ty)
                     if building:
                         if self._building_in_interaction_range(building):
-                            self.building_ui.open(building)
+                            if isinstance(building, Sign):
+                                self.sign_ui.open(building)
+                            else:
+                                self.building_ui.open(building)
                         else:
                             self.sound.play('ui_error')
                         return
@@ -878,7 +899,10 @@ class Game:
             building = self.grid.get_building_at(tx, ty)
             if building:
                 if self._building_in_interaction_range(building):
-                    self.building_ui.open(building)
+                    if isinstance(building, Sign):
+                        self.sign_ui.open(building)
+                    else:
+                        self.building_ui.open(building)
                 else:
                     self.sound.play('ui_error')
                 return
@@ -1426,7 +1450,13 @@ class Game:
 
             # Синхронизация
             if self.network_client:
+                if isinstance(building, Chest):
+                    building._authority_client = True
                 self.network_client.send_build(item_type, tx, ty, rotation)
+
+            # После установки таблички сразу открываем окно ввода текста
+            if isinstance(building, Sign) and not is_drag:
+                self.sign_ui.open(building)
 
     def _handle_right_click(self, is_drag=False):
         """RMB: use the required equipped tool on buildings or natural targets."""
@@ -1759,6 +1789,8 @@ class Game:
         self._invalidate_neighbors(removed.tx, removed.ty)
         if self._building_ui and self._building_ui.target_building is removed:
             self._building_ui.close()
+        if self._sign_ui and self._sign_ui.target_sign is removed:
+            self._sign_ui.close(save=False)
 
     def _finish_demolish(self, target, session: DemolitionSession | None = None):
         """Destroy one target and publish a completion event for clients."""
@@ -2103,6 +2135,7 @@ class Game:
             self._hud = None
             self._inventory_ui = None
             self._building_ui = None
+            self._sign_ui = None
             self._minimap = None
             self._reset_demolition_state()
             self.last_built_tile = None
@@ -2328,10 +2361,13 @@ class Game:
                     self._drop_building_contents(removed)
                     self._remove_building_from_systems(removed)
 
+        is_mp_client = self.network_client is not None
         for chunk in self.grid.active_chunks:
             for building in chunk.buildings[:]:
                 if not building.alive:
                     continue
+                if isinstance(building, Chest):
+                    building._authority_client = is_mp_client
                 building.update(dt, self.grid, self.power_grid)
 
                 # Лаборатории — синхронизируем с исследованием
@@ -2475,6 +2511,10 @@ class Game:
             # UI здания
             if self.building_ui.visible:
                 self.building_ui.render(self.screen)
+
+            # Оверлей ввода текста таблички
+            if self._sign_ui is not None and self._sign_ui.visible:
+                self._sign_ui.render(self.screen)
 
             # Плашка читов над инвентарём (5 секунд после активации)
             self._render_cheats_banner()

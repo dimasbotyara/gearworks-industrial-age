@@ -12,7 +12,8 @@ from network.protocol import (
     MessageType, encode, decode,
     make_player_update, make_build, make_demolish,
     make_demolish_start, make_demolish_heartbeat, make_demolish_stop,
-    make_shoot, make_chat, make_cheats_state
+    make_shoot, make_chat, make_cheats_state,
+    make_chest_transfer, make_sign_update,
 )
 
 
@@ -103,6 +104,8 @@ class GameClient:
         self.profile_id = profile_id
         self._inventory_sync_received = False
         self._last_inventory_payload = None
+        self._chest_req_counter = 0
+        self._pending_chest_requests = {}
         self.connected = False
         self.remote_players = {}  # id -> RemotePlayer
 
@@ -152,6 +155,7 @@ class GameClient:
         self.status = "connecting"
         self.connected = False
         self._inventory_sync_received = False
+        self._pending_chest_requests.clear()
         self._last_inventory_payload = None
         self.player_id = None
         self.remote_players.clear()
@@ -175,6 +179,7 @@ class GameClient:
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=3)
         self.connected = False
+        self._pending_chest_requests.clear()
 
     def _schedule_socket_close(self, loop):
         """Ask a client-loop-owned websocket to close without stopping its loop."""
@@ -418,6 +423,15 @@ class GameClient:
             if callable(apply_complete):
                 apply_complete(data)
 
+        elif msg_type == MessageType.CHEST_TRANSFER_RESULT:
+            self._apply_chest_transfer_result(data)
+
+        elif msg_type == MessageType.CHEST_SYNC:
+            self._apply_chest_sync(data)
+
+        elif msg_type == MessageType.SIGN_UPDATE:
+            self._apply_sign_update(data)
+
         elif msg_type == MessageType.SHOOT:
             self._apply_remote_shoot(data)
 
@@ -491,6 +505,103 @@ class GameClient:
         if self.player_id:
             self._send_queue.append(make_demolish_stop(self.player_id, key))
 
+    def has_pending_chest_slot(self, tx: int, ty: int, slot: int) -> bool:
+        """Есть ли неподтверждённая операция взятия/вставки по этому слоту."""
+        target = (int(tx), int(ty), int(slot))
+        for req in self._pending_chest_requests.values():
+            if (req['tx'], req['ty'], req['slot']) == target:
+                return True
+        return False
+
+    def request_chest_transfer(self, action: str, tx: int, ty: int,
+                               slot: int, item_type: str, amount: int) -> int | None:
+        """Отправить атомарный запрос хосту на вставку/изъятие из сундука."""
+        if not self.player_id or amount <= 0 or action not in ('insert', 'take'):
+            return None
+        self._chest_req_counter += 1
+        req_id = self._chest_req_counter
+        self._pending_chest_requests[req_id] = {
+            'action': action,
+            'tx': int(tx),
+            'ty': int(ty),
+            'slot': int(slot),
+            'item': str(item_type),
+            'requested': int(amount),
+        }
+        self._send_queue.append(make_chest_transfer(
+            req_id, action, tx, ty, slot, item_type, amount
+        ))
+        return req_id
+
+    def send_sign_update(self, tx: int, ty: int, text: str):
+        """Отправить обновлённый текст таблички на хост."""
+        if self.player_id:
+            self._send_queue.append(make_sign_update(tx, ty, text))
+
+    def _give_chest_items_to_player(self, item_type: str, amount: int):
+        """Выдать/вернуть предметы игроку без потери и без дюпа."""
+        player = getattr(self.game, 'player', None)
+        remaining = int(amount)
+        if not player or not item_type or remaining <= 0:
+            return
+        cursor = getattr(player, 'cursor_stack', None)
+        if cursor is not None and (cursor.is_empty() or cursor.item_type == item_type):
+            added = cursor.add(item_type, remaining)
+            remaining -= added
+        if remaining > 0 and getattr(player, 'inventory', None) is not None:
+            remaining = player.inventory.add_item(item_type, remaining)
+        if remaining > 0:
+            dropper = getattr(self.game, '_spawn_world_drop', None)
+            if callable(dropper):
+                dropper(item_type, remaining)
+        self._send_inventory_update()
+
+    def _apply_chest_sync(self, data: dict):
+        grid = getattr(self.game, 'grid', None)
+        if grid is None:
+            return
+        try:
+            tx = int(data.get('tx', 0))
+            ty = int(data.get('ty', 0))
+            rev = int(data.get('rev', 0))
+        except (TypeError, ValueError):
+            return
+        building = grid.get_building_at(tx, ty)
+        if building is not None and hasattr(building, 'apply_sync'):
+            building.apply_sync(data.get('slots', []), rev)
+
+    def _apply_chest_transfer_result(self, data: dict):
+        req_id = data.get('req_id')
+        req = self._pending_chest_requests.pop(req_id, None)
+        # Обновляем состояние сундука независимо от pending (по rev-защите)
+        self._apply_chest_sync(data)
+        if req is None:
+            return
+
+        requested = req['requested']
+        try:
+            accepted = max(0, min(requested, int(data.get('accepted', 0))))
+        except (TypeError, ValueError):
+            accepted = 0
+
+        if req['action'] == 'take' and accepted > 0:
+            self._give_chest_items_to_player(req['item'], accepted)
+        elif req['action'] == 'insert' and accepted < requested:
+            self._give_chest_items_to_player(req['item'], requested - accepted)
+
+    def _apply_sign_update(self, data: dict):
+        grid = getattr(self.game, 'grid', None)
+        if grid is None:
+            return
+        try:
+            tx = int(data.get('tx', 0))
+            ty = int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return
+        building = grid.get_building_at(tx, ty)
+        if building is not None and hasattr(building, 'set_text') and getattr(building, 'item_type', None) == 'sign':
+            building.set_text(data.get('text', ''))
+
     def send_shoot(self, x, y, angle, weapon):
         if self.player_id:
             msg = make_shoot(self.player_id, x, y, angle, weapon)
@@ -523,6 +634,8 @@ class GameClient:
             return
 
         building = BUILDING_CLASSES[item_type](tx, ty, rotation)
+        if hasattr(building, '_authority_client'):
+            building._authority_client = True
         if not self.game.grid.place_building(building, tx, ty):
             return
 
@@ -643,6 +756,9 @@ class GameClient:
 
             saver = SaveSystem()
             saver._load_buildings(data['buildings'], game)
+            for b in game.grid.all_buildings:
+                if hasattr(b, '_authority_client'):
+                    b._authority_client = True
 
             # Регистрируем столбы/шахту в подсистемах
             if game.power_grid:

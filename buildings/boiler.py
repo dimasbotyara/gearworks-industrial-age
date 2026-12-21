@@ -7,7 +7,7 @@ import math
 import random
 import pygame
 from config import (
-    Colors, Direction, ItemType, TILE_SIZE,
+    Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE,
     BOILER_WATER_CONSUMPTION, BOILER_COAL_CONSUMPTION, BOILER_STEAM_OUTPUT
 )
 from buildings.building_base import Building
@@ -32,7 +32,7 @@ class Boiler(Building):
         self.steam_amount = 0.0
         self.steam_capacity = 100.0
         self.fuel = 0.0
-        self.fuel_max = 10.0
+        self.fuel_max = MAX_STACK_SIZE
         self.fuel_buffer = []
         self.fuel_burn_rate = BOILER_COAL_CONSUMPTION
 
@@ -197,7 +197,7 @@ class Boiler(Building):
         if sw > 16:
             bar_w = sw // 3
             bar_h = max(2, int(3 * camera.zoom))
-            fuel_frac = self.fuel / self.fuel_max
+            fuel_frac = min(1.0, max(0.0, self.fuel))
             from utils import draw_progress_bar
             draw_progress_bar(surface, isx + 3, isy + 3,
                               bar_w, bar_h, fuel_frac, Colors.ORANGE_GLOW)

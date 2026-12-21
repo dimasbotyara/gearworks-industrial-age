@@ -10,8 +10,9 @@ import time
 import websockets
 from network.protocol import (
     MessageType, encode, decode,
-    make_player_update
+    make_player_update, make_chest_sync, make_sign_update,
 )
+from config import MAX_STACK_SIZE
 from network.discovery import LanBeacon
 
 
@@ -264,6 +265,17 @@ class GameServer:
             if callable(stop_worker):
                 stop_worker(client_id, data.get('key'))
 
+        elif msg_type == MessageType.CHEST_TRANSFER:
+            result, broadcast_msg = self._apply_chest_transfer(client_id, data)
+            await websocket.send(encode(MessageType.CHEST_TRANSFER_RESULT, result))
+            if broadcast_msg is not None:
+                await self._broadcast(broadcast_msg, exclude=websocket)
+
+        elif msg_type == MessageType.SIGN_UPDATE:
+            broadcast_msg = self._apply_sign_update(client_id, data)
+            if broadcast_msg is not None:
+                await self._broadcast(broadcast_msg, exclude=websocket)
+
         elif msg_type == MessageType.SHOOT:
             self._apply_shoot(data)
             await self._broadcast(raw, exclude=websocket)
@@ -339,6 +351,127 @@ class GameServer:
         if callable(touch):
             touch(client_id, key)
 
+    def _apply_chest_transfer(self, client_id: str, data: dict):
+        """Атомарно выполнить insert/take для сундука без дюпа предметов."""
+        from buildings.chest import Chest
+
+        req_id = data.get('req_id', 0)
+        action = str(data.get('action', ''))
+        item_type = str(data.get('item', ''))
+        try:
+            tx = int(data.get('tx', 0))
+            ty = int(data.get('ty', 0))
+            slot_idx = int(data.get('slot', -1))
+            amount = int(data.get('amount', 0))
+        except (TypeError, ValueError):
+            amount = 0
+            tx = ty = 0
+            slot_idx = -1
+
+        base_result = {
+            'req_id': req_id,
+            'ok': False,
+            'action': action,
+            'tx': tx,
+            'ty': ty,
+            'slot': slot_idx,
+            'item': item_type,
+            'requested': max(0, amount),
+            'accepted': 0,
+            'rev': 0,
+            'slots': [],
+        }
+
+        if (action not in ('insert', 'take') or not item_type or
+                amount <= 0 or amount > MAX_STACK_SIZE or
+                getattr(self.game, 'grid', None) is None):
+            return base_result, None
+
+        building = self.game.grid.get_building_at(tx, ty)
+        if not isinstance(building, Chest):
+            return base_result, None
+
+        if not self._remote_worker_in_range(client_id, building):
+            snap = building.snapshot()
+            base_result['rev'] = snap['rev']
+            base_result['slots'] = snap['slots']
+            return base_result, None
+
+        accepted = 0
+        with building._lock:
+            if 0 <= slot_idx < building.inventory.size:
+                slot = building.inventory.slots[slot_idx]
+                if action == 'insert':
+                    if slot.is_empty() or slot.item_type == item_type:
+                        accepted = slot.add(item_type, amount)
+                else:  # 'take'
+                    if not slot.is_empty() and slot.item_type == item_type:
+                        accepted = slot.remove(amount)
+            if accepted > 0:
+                building.inventory_rev += 1
+                building._sync_dirty = False
+            snap = {
+                'tx': int(building.tx),
+                'ty': int(building.ty),
+                'slots': building.inventory.to_dict(),
+                'rev': int(building.inventory_rev),
+            }
+
+        base_result.update({
+            'ok': accepted > 0,
+            'accepted': accepted,
+            'rev': snap['rev'],
+            'slots': snap['slots'],
+        })
+        broadcast = (
+            make_chest_sync(snap['tx'], snap['ty'], snap['slots'], snap['rev'])
+            if accepted > 0 else None
+        )
+        return base_result, broadcast
+
+    def _apply_sign_update(self, client_id: str, data: dict):
+        """Проверить и применить изменение текста таблички на хосте."""
+        from buildings.sign import Sign
+
+        if getattr(self.game, 'grid', None) is None:
+            return None
+        try:
+            tx = int(data.get('tx', 0))
+            ty = int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return None
+        building = self.game.grid.get_building_at(tx, ty)
+        if not isinstance(building, Sign):
+            return None
+        if not self._remote_worker_in_range(client_id, building):
+            return None
+        text = building.set_text(data.get('text', ''))
+        return make_sign_update(building.tx, building.ty, text)
+
+    def _broadcast_dirty_chests_messages(self) -> list:
+        """Собрать CHEST_SYNC для сундуков, изменённых буром/манипулятором/хостом."""
+        grid = getattr(self.game, 'grid', None)
+        if grid is None:
+            return []
+        chunks = (grid.chunks.values() if hasattr(grid, 'chunks') and isinstance(grid.chunks, dict)
+                  else getattr(grid, 'active_chunks', ()))
+        messages = []
+        seen = set()
+        for chunk in chunks:
+            for building in getattr(chunk, 'buildings', ()):
+                if not hasattr(building, 'consume_sync_dirty'):
+                    continue
+                bid = id(building)
+                if bid in seen:
+                    continue
+                seen.add(bid)
+                snap = building.consume_sync_dirty()
+                if snap is not None:
+                    messages.append(make_chest_sync(
+                        snap['tx'], snap['ty'], snap['slots'], snap['rev']
+                    ))
+        return messages
+
     def queue_broadcast(self, message: bytes):
         """Поставить сообщение от хоста в очередь рассылки (из главного потока)."""
         self._outbound.append(message)
@@ -411,6 +544,10 @@ class GameServer:
             # Сообщения, поставленные в очередь главным потоком (читы и т.п.)
             while self._outbound:
                 await self._broadcast(self._outbound.pop(0))
+
+            # Обновления сундуков от хоста, буров, конвейеров и манипуляторов
+            for chest_msg in self._broadcast_dirty_chests_messages():
+                await self._broadcast(chest_msg)
 
             # Позиция хоста
             if self.game.player:

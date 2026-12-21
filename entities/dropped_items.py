@@ -4,11 +4,11 @@ import math
 
 import pygame
 
-from config import ItemType
+from config import ItemType, MAX_STACK_SIZE
 from entities.items import get_item_icon
 
 
-MAX_WORLD_STACK = 100
+MAX_WORLD_STACK = MAX_STACK_SIZE
 PICKUP_RADIUS = 36.0
 
 
