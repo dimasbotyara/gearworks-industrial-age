@@ -1,6 +1,7 @@
 """
 systems/crafting.py — Система крафта: ручной и автоматический.
 """
+import math
 from config import RECIPES, ItemType
 from entities.inventory import Inventory
 
@@ -151,7 +152,9 @@ class CraftingSystem:
                 if not recipe or (recipe.get('building') not in ('hand', None) and not recipe.get('hand_craftable', False)):
                     continue
                 progress = craft.get('progress', 0)
-                if not isinstance(progress, (int, float)):
+                if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+                    progress = 0
+                elif not math.isfinite(progress):
                     progress = 0
                 duration = recipe.get('time', 1.0)
                 self.craft_queue.append({'item_type': item, 'progress': max(0, min(progress, duration)),

@@ -283,8 +283,16 @@ class HUD:
                       sw // 2 + 12, by + btn_h // 2,
                       self.font, Colors.UI_TEXT, anchor="center")
 
-            # Клик по кнопке
-            if self.game.input.mouse_left_pressed:
+            # Клик по кнопке (только когда поверх нет консоли/UI/чата)
+            console = getattr(self.game, '_console', None)
+            building_ui = getattr(self.game, '_building_ui', None)
+            chat = getattr(self.game, '_chat', None)
+            overlay_open = bool(
+                (console and console.visible) or
+                (building_ui and building_ui.visible) or
+                (chat and chat.is_open)
+            )
+            if not overlay_open and self.game.input.mouse_left_pressed:
                 mx, my = self.game.input.mouse_screen
                 if btn_rect.collidepoint(mx, my):
                     silo.launch_rocket()

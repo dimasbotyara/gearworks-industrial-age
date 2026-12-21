@@ -414,15 +414,23 @@ class Player:
                     self.mining_target = None
 
         if item_type and amount > 0:
-            self.inventory.add_item(item_type, amount)
-            from entities.items import get_item_name
-            name = get_item_name(item_type)
-            color = self._get_resource_color(item_type)
-            self.add_floating_text(
-                f"+{amount} {name}",
-                target_x, target_y - 20,
-                color
-            )
+            overflow = self.inventory.add_item(item_type, amount)
+            added = amount - overflow
+            if overflow > 0 and hasattr(target, 'tile_type'):
+                target.resource_amount += overflow
+                if grid is not None:
+                    chunk = grid.get_chunk_at_tile(target.tx, target.ty)
+                    if chunk is not None:
+                        chunk.mark_dirty()
+            if added > 0:
+                from entities.items import get_item_name
+                name = get_item_name(item_type)
+                color = self._get_resource_color(item_type)
+                self.add_floating_text(
+                    f"+{added} {name}",
+                    target_x, target_y - 20,
+                    color
+                )
 
         self.mining_progress = 0.0
         self.mining_total = 0.0

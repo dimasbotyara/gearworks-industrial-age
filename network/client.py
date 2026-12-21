@@ -34,10 +34,17 @@ class RemotePlayer:
         self._lerp_x = 0.0
         self._lerp_y = 0.0
         self._lerp_speed = 10.0
+        self._has_position = False
 
     def update_from_data(self, data: dict):
-        self._lerp_x = data.get('x', self.x)
-        self._lerp_y = data.get('y', self.y)
+        if 'x' in data:
+            self._lerp_x = data['x']
+        if 'y' in data:
+            self._lerp_y = data['y']
+        if not self._has_position and ('x' in data or 'y' in data):
+            self.x = self._lerp_x
+            self.y = self._lerp_y
+            self._has_position = True
         self.angle = data.get('a', self.angle)
         self.health = data.get('hp', self.health)
         self.in_vehicle = data.get('v', False)
@@ -527,6 +534,9 @@ class GameClient:
             self.game.fluid_system.mark_dirty()
         if isinstance(building, RocketSilo):
             self.game.rocket_silo = building
+        invalidate = getattr(self.game, '_invalidate_neighbors', None)
+        if callable(invalidate):
+            invalidate(tx, ty)
 
     def _apply_remote_demolish(self, data):
         import math
@@ -604,10 +614,17 @@ class GameClient:
         game = self.game
 
         # Если сид отличается — пересоздаём мир, чтобы совпадал с хостом.
+        # Сохраняем инвентарь, если INVENTORY_SYNC успел прийти раньше WORLD_SYNC.
         seed = data.get('seed')
         local_seed = (game.world_meta or {}).get('seed')
         if seed is not None and seed != local_seed and hasattr(game, '_generate_world_sync'):
+            saved_inv = (game.player.inventory.to_dict()
+                         if getattr(game, 'player', None) else None)
             game._generate_world_sync(seed=seed)
+            if saved_inv is not None and getattr(game, 'player', None):
+                game.player.inventory.load_from_dict(saved_inv)
+                if hasattr(game.player, 'sync_hotbar_selection'):
+                    game.player.sync_hotbar_selection()
 
         if game.grid is None:
             return
@@ -633,6 +650,8 @@ class GameClient:
                 for b in game.grid.all_buildings:
                     if isinstance(b, (SmallPowerPole, BigPowerPole, Substation)):
                         game.power_grid.poles.append(b)
+                if 'power' in data and hasattr(game.power_grid, 'load_connections'):
+                    game.power_grid.load_connections(data['power'])
                 rebuild = getattr(game.power_grid, 'rebuild_networks', None)
                 if not callable(rebuild):
                     rebuild = getattr(game.power_grid, 'rebuild', None)
@@ -650,6 +669,9 @@ class GameClient:
 
         if 'research' in data and game.research:
             game.research.load_from_dict(data['research'])
+
+        if 'pollution' in data and getattr(game, 'pollution', None):
+            game.pollution.load_from_dict(data['pollution'])
 
         # Terrain generation is deterministic from the seed. Synchronize the
         # sparse biomass state separately so a joining client sees both live

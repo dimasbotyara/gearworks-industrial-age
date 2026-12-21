@@ -159,26 +159,32 @@ class Vehicle:
     def _check_grid_collision(self, new_x, new_y, grid):
         """Проверка коллизий с сеткой."""
         r = self.collision_radius * 0.7
-        corners = [
-            (new_x - r, new_y - r),
-            (new_x + r, new_y - r),
-            (new_x - r, new_y + r),
-            (new_x + r, new_y + r),
+        x_corners = [
+            (new_x - r, self.y - r),
+            (new_x + r, self.y - r),
+            (new_x - r, self.y + r),
+            (new_x + r, self.y + r),
+        ]
+        y_corners = [
+            (self.x - r, new_y - r),
+            (self.x + r, new_y - r),
+            (self.x - r, new_y + r),
+            (self.x + r, new_y + r),
         ]
 
         can_move_x = True
         can_move_y = True
 
-        for cx, cy in corners:
+        for cx, cy in x_corners:
             tx = int(cx // TILE_SIZE)
-            ty = int(self.y // TILE_SIZE)  # Только X
+            ty = int(cy // TILE_SIZE)
             if not grid.is_passable(tx, ty):
                 can_move_x = False
                 break
 
-        for cx, cy in corners:
-            tx = int(self.x // TILE_SIZE)
-            ty = int(cy // TILE_SIZE)  # Только Y
+        for cx, cy in y_corners:
+            tx = int(cx // TILE_SIZE)
+            ty = int(cy // TILE_SIZE)
             if not grid.is_passable(tx, ty):
                 can_move_y = False
                 break
@@ -232,7 +238,7 @@ class Vehicle:
         if self.fuel < self.fuel_max:
             coal = self.inventory.remove_item(ItemType.COAL, 1)
             if coal > 0:
-                self.fuel += 1.0
+                self.fuel = min(self.fuel_max, self.fuel + 1.0)
 
     def take_damage(self, amount: float, source=None):
         """Получить урон."""
@@ -672,11 +678,13 @@ class VehicleManager:
         if vehicle in self.vehicles:
             self.vehicles.remove(vehicle)
 
-    def update(self, dt, grid=None):
+    def update(self, dt, grid=None, skip=None):
         dead = []
         for v in self.vehicles:
             if not v.alive:
                 dead.append(v)
+                continue
+            if v is skip:
                 continue
             keys = {}
             mouse_pos = None

@@ -126,7 +126,9 @@ class Pipe(Building):
             if neighbor is not None:
                 if isinstance(neighbor, Pipe):
                     self.connections.append((d, neighbor))
-                elif hasattr(neighbor, 'fluid_input') or hasattr(neighbor, 'fluid_output'):
+                elif (hasattr(neighbor, 'fluid_input') or
+                      hasattr(neighbor, 'fluid_output') or
+                      hasattr(neighbor, 'add_fluid')):
                     self.connections.append((d, neighbor))
 
     def _balance_fluid(self, dt):
@@ -152,6 +154,10 @@ class Pipe(Building):
                 if neighbor.can_accept_fluid(self.fluid_type):
                     actual = neighbor.add_fluid(self.fluid_type, transfer)
                     self.fluid_amount -= actual
+                    if self.fluid_amount <= 1e-9:
+                        self.fluid_amount = 0.0
+                        self.fluid_type = FluidType.NONE
+                        break
 
     def invalidate_cache(self):
         self._connections_valid = False

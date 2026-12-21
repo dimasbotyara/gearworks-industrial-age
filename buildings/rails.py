@@ -20,6 +20,10 @@ class Rail(Building):
         self.health = 80.0
         self.horizontal = rotation in (Direction.EAST, Direction.WEST)
 
+    def load_from_dict(self, data):
+        super().load_from_dict(data)
+        self.horizontal = self.rotation in (Direction.EAST, Direction.WEST)
+
     def render_building(self, surface, camera):
         px = self.tx * TILE_SIZE
         py = self.ty * TILE_SIZE

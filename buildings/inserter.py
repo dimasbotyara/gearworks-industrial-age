@@ -122,7 +122,8 @@ class Inserter(Building):
     def _try_pickup(self) -> str:
         """Попытаться взять предмет из источника."""
         source = self.source
-        if source is None:
+        if source is None or not getattr(source, 'alive', True):
+            self.source = None
             return None
 
         # Из конвейера
@@ -159,6 +160,9 @@ class Inserter(Building):
         """Попытаться положить предмет в цель."""
         target = self.target
         if target is None or self.held_item is None:
+            return False
+        if not getattr(target, 'alive', True):
+            self.target = None
             return False
 
         # На конвейер

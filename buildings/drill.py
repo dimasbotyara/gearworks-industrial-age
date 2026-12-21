@@ -75,24 +75,28 @@ class DrillBurner(Building):
                 self.warning = "Нет ресурсов"
                 return
 
-        # A full output must not pull fuel out of the recoverable queue.
+        # A full output must not pull fuel out of the recoverable queue,
+        # but still try to clear the output so the drill never deadlocks.
         if len(self.output_buffer) >= self.output_max:
-            self.is_working = False
-            self.warning = "Выход заблокирован"
-            return
+            self._try_output(grid)
+            if len(self.output_buffer) >= self.output_max:
+                self.is_working = False
+                self.warning = "Выход заблокирован"
+                return
 
         # Load queued fuel only when a valid resource and output slot exist.
         if self.fuel <= 0 and self.fuel_buffer:
             self.fuel_buffer.pop(0)
             self.fuel = 1.0
         if self.fuel <= 0:
+            self._try_output(grid)
             self.is_working = False
             self.warning = "Нет топлива"
             return
 
         # Работаем!
         self.is_working = True
-        self.fuel -= self.fuel_burn_rate * dt
+        self.fuel = max(0.0, self.fuel - self.fuel_burn_rate * dt)
 
         self.mine_timer += dt
         self._drill_angle += dt * 3.0  # Анимация
@@ -241,11 +245,13 @@ class DrillElectric(Building):
             self.warning = "Нет электричества"
             return
 
-        # Выход заполнен?
+        # Выход заполнен? Всё равно пробуем выгрузить, чтобы не было дедлока.
         if len(self.output_buffer) >= self.output_max:
-            self.is_working = False
-            self.warning = "Выход заблокирован"
-            return
+            self._try_output(grid)
+            if len(self.output_buffer) >= self.output_max:
+                self.is_working = False
+                self.warning = "Выход заблокирован"
+                return
 
         # Ищем ресурс в зоне добычи
         resource_tile = self._find_resource_tile(grid)

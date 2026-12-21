@@ -397,7 +397,7 @@ def can_craft(item_type: str, inventory) -> bool:
     recipe = get_recipe(item_type)
     if recipe is None:
         return False
-    if recipe.get('building') not in ('hand', None):
+    if recipe.get('building') not in ('hand', None) and not recipe.get('hand_craftable', False):
         return False  # Нужен автомат/печь
     return inventory.has_items(recipe['ingredients'])
 
@@ -410,14 +410,14 @@ def craft_item(item_type: str, inventory) -> bool:
     recipe = get_recipe(item_type)
     if recipe is None:
         return False
-    if recipe.get('building') not in ('hand', None):
+    if recipe.get('building') not in ('hand', None) and not recipe.get('hand_craftable', False):
         return False
     if not inventory.has_items(recipe['ingredients']):
         return False
 
     count = recipe.get('result_count', 1)
     # Не тратим ингредиенты, если результат не поместится.
-    if inventory.can_add(item_type, count) < count:
+    if not inventory.can_fit_items({item_type: count}):
         return False
 
     # Забираем ингредиенты
@@ -432,6 +432,6 @@ def get_hand_craftable() -> list:
     """Список item_type, которые крафтятся руками."""
     result = []
     for item_type, recipe in RECIPES.items():
-        if recipe.get('building') in ('hand', None):
+        if recipe.get('building') in ('hand', None) or recipe.get('hand_craftable', False):
             result.append(item_type)
     return result

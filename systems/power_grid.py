@@ -397,18 +397,21 @@ class PowerGrid:
             return
 
         # Рассчитываем баланс для каждой сети
+        best_satisfaction = {}
         for network in self.networks:
             total_prod = 0.0
             total_cons = 0.0
 
-            # Сканируем все здания в зоне покрытия
+            # Сканируем все здания в зоне покрытия (без двойного учёта многотайловых)
+            seen_buildings = set()
             powered_buildings = []
             for tile_pos in network['supply_tiles']:
                 building = self.grid.get_building_at(tile_pos[0], tile_pos[1])
                 if building is None:
                     continue
-                if building in powered_buildings:
+                if id(building) in seen_buildings:
                     continue
+                seen_buildings.add(id(building))
 
                 if building.power_production > 0:
                     # Производитель
@@ -429,27 +432,26 @@ class PowerGrid:
                 satisfaction = 1.0
             network['satisfaction'] = satisfaction
 
-            # Применяем к зданиям
+            # Применяем лучшую удовлетворённость при пересечении зон сетей
             for building in powered_buildings:
-                building.powered = True
-                building.power_satisfaction = satisfaction
+                prev = best_satisfaction.get(id(building))
+                if prev is None or satisfaction > prev[1]:
+                    best_satisfaction[id(building)] = (building, satisfaction)
 
-            # Здания вне сети — обесточены
-        all_powered_tiles = set()
-        for network in self.networks:
-            all_powered_tiles.update(network['supply_tiles'])
+        for building, satisfaction in best_satisfaction.values():
+            building.powered = True
+            building.power_satisfaction = satisfaction
 
+        # Здания вне сети — обесточены
         for building in self.grid.all_buildings:
-            if building.power_consumption > 0:
-                # Проверяем хотя бы один тайл здания в сети
-                tiles = building.get_tiles()
-                in_network = any(t in all_powered_tiles for t in tiles)
-                if not in_network:
-                    building.powered = False
-                    building.power_satisfaction = 0.0
+            if building.power_consumption > 0 and id(building) not in best_satisfaction:
+                building.powered = False
+                building.power_satisfaction = 0.0
 
     def is_powered(self, tx: int, ty: int) -> bool:
         """Запитана ли клетка."""
+        if self.infinite_power:
+            return True
         for network in self.networks:
             if (tx, ty) in network['supply_tiles']:
                 return True

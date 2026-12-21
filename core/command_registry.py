@@ -566,6 +566,8 @@ def _cmd_mute(ctx: ConsoleContext, args: list):
     elif muted:
         game._mute_restore_volume = game.settings.get('master_volume', 0.7)
     game.sound.update_volumes(game.settings)
+    if getattr(game, 'settings_manager', None) is not None:
+        game.settings_manager.save(game.settings)
     ctx.out("console_mute_on" if muted else "console_mute_off", "info")
 
 
@@ -584,7 +586,10 @@ def _cmd_save(ctx: ConsoleContext, args: list):
 def _cmd_load(ctx: ConsoleContext, args: list):
     name = _sanitize_save_name(args[0] if args else "savegame")
     before = ctx.game.cheats_enabled
-    ctx.game.load_game(name)
+    ok = ctx.game.load_game(name)
+    if not ok:
+        ctx.out("console_load_failed", "error", name=name)
+        return
     ctx.out("console_loaded", "success", name=name)
     # Плашка не показывается при загрузке — только индикатор в паузе.
     if before != ctx.game.cheats_enabled:
@@ -597,7 +602,9 @@ def _cmd_quicksave(ctx: ConsoleContext, args: list):
 
 
 def _cmd_quickload(ctx: ConsoleContext, args: list):
-    ctx.game.load_game("quicksave.json")
+    if not ctx.game.load_game("quicksave.json"):
+        ctx.out("console_load_failed", "error", name="quicksave.json")
+        return
     ctx.out("console_quickloaded", "success")
 
 
@@ -703,9 +710,11 @@ def _cmd_give(ctx: ConsoleContext, args: list):
                        default=1, lo=1, hi=100000)
     if count is None:
         return
-    added = ctx.game.player.inventory.add_item(item, count)
+    overflow = ctx.game.player.inventory.add_item(item, count)
+    added = count - overflow
     code, name = _item_label(item)
-    ctx.out("console_given", "success", name=name, code=code, count=added)
+    ctx.out("console_given", "success" if added > 0 else "warn",
+            name=name, code=code, count=added)
 
 
 def _cmd_take(ctx: ConsoleContext, args: list):
@@ -935,9 +944,12 @@ def _cmd_pollution(ctx: ConsoleContext, args: list):
     word = (args[0] if args else "").strip().lower()
     if word in ("clear", "clean", "очистить", "убрать", "0"):
         for chunk in game.grid.chunks.values():
+            for row in chunk.tiles:
+                for tile in row:
+                    tile.pollution = 0.0
             chunk.total_pollution = 0.0
-            if hasattr(chunk, 'pollution'):
-                chunk.pollution = {}
+            if hasattr(chunk, '_refresh_pollution_dirty'):
+                chunk._refresh_pollution_dirty()
         game.pollution.total_pollution = 0.0
         ctx.out("console_pollution_cleared", "success")
         return
@@ -1024,6 +1036,8 @@ def _cmd_tech(ctx: ConsoleContext, args: list):
             if state is not None:
                 state['completed'] = True
             research.unlocked_items.update(data.get('unlocks', []))
+        research.current_research = None
+        research.current_data = None
         research._update_availability()
         ctx.out("console_tech_all", "success")
         return
@@ -1044,6 +1058,9 @@ def _cmd_tech(ctx: ConsoleContext, args: list):
     if state is not None:
         state['completed'] = True
     research.unlocked_items.update(RESEARCH_TREE[key].get('unlocks', []))
+    if research.current_research == key:
+        research.current_research = None
+        research.current_data = None
     research._update_availability()
     ctx.out("console_tech_one", "success",
             name=RESEARCH_TREE[key].get('name', key))

@@ -397,7 +397,7 @@ class FlameTurret(TurretBase):
         self.pollution_rate = 6.0  # Много копоти
         self.turret_range = 6 * TILE_SIZE  # Короче чем у других
 
-        self.fire_cooldown = 0.05  # Практически непрерывный
+        self.fire_cooldown = 0.1  # Совпадает с длительностью FlameZone
         self.damage_per_tick = 15
         self.aoe_radius = 2 * TILE_SIZE
 
@@ -429,6 +429,9 @@ class FlameTurret(TurretBase):
         self.warning = ""
         self._flame_active = False
 
+        if self.fire_timer > 0:
+            self.fire_timer = max(0.0, self.fire_timer - dt)
+
         if self.power_satisfaction < 0.1:
             self.is_working = False
             self.warning = "Нет электричества"
@@ -450,14 +453,15 @@ class FlameTurret(TurretBase):
             self.aim_at_target(dt)
             self.is_working = True
             self._flame_active = True
-            self.fuel_fluid -= self.fuel_consumption * dt
+            self.fuel_fluid = max(0.0, self.fuel_fluid - self.fuel_consumption * dt)
 
     def try_fire(self) -> dict:
         """Огнемёт — возвращает данные пламени."""
         if not self._flame_active or self.target is None:
             return None
-        if self.fuel_fluid <= 0:
+        if self.fuel_fluid <= 0 or self.fire_timer > 0:
             return None
+        self.fire_timer = self.fire_cooldown
 
         cx, cy = self.get_center_world()
         return {
