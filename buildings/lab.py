@@ -207,7 +207,7 @@ class Lab(Building):
                               flask_w - 2, liquid_h))
 
             # Пузырьки
-            if random.random() < 0.3:
+            if flask_w > 4 and liquid_h > 2 and random.random() < 0.3:
                 bx = flask_x + random.randint(2, flask_w - 2)
                 by = flask_y + flask_h - random.randint(2, liquid_h)
                 pygame.draw.circle(surface, (255, 255, 255),

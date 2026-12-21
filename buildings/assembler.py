@@ -120,7 +120,8 @@ class Assembler(Building):
             self.warning = "Нет электричества"
             return
 
-        if len(self.output_buffer) >= self.output_max:
+        result_count = self.recipe_data.get('result_count', 1)
+        if len(self.output_buffer) + result_count > self.output_max:
             self.is_working = False
             self.warning = "Выход заполнен"
             return

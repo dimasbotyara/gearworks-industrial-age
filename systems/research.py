@@ -271,6 +271,11 @@ class ResearchSystem:
         }
 
     def load_from_dict(self, data: dict):
+        for s in self.research_state.values():
+            s['completed'] = False
+            s['progress'] = 0.0
+            s['packs_consumed'] = {}
+            s['unlocked'] = False
         for key, state_data in data.get('states', {}).items():
             if key in self.research_state:
                 s = self.research_state[key]

@@ -93,11 +93,12 @@ class Conveyor(Building):
 
     def _try_transfer(self, item: ConveyorItem, grid) -> bool:
         """Попытаться передать предмет на следующий конвейер/здание."""
-        if self.next_conveyor is None:
+        if self.next_conveyor is None or not getattr(self.next_conveyor, 'alive', True):
+            self.next_conveyor = None
             self._find_next(grid)
 
         if self.next_conveyor is not None:
-            if isinstance(self.next_conveyor, Conveyor):
+            if hasattr(self.next_conveyor, 'accept_item'):
                 return self.next_conveyor.accept_item(item.item_type)
             elif hasattr(self.next_conveyor, 'accept_input'):
                 # Здание, которое принимает ввод (печь, сборщик и т.д.)
@@ -310,7 +311,11 @@ class Splitter(Building):
 
         self.is_working = True
 
-        # Находим выходы если не найдены
+        # Находим выходы если не найдены или были уничтожены
+        if self.output_left is not None and not getattr(self.output_left, 'alive', True):
+            self.output_left = None
+        if self.output_right is not None and not getattr(self.output_right, 'alive', True):
+            self.output_right = None
         if self.output_left is None or self.output_right is None:
             self._find_outputs(grid)
 
@@ -364,6 +369,11 @@ class Splitter(Building):
             return False
         self.input_buffer.append(item_type)
         return True
+
+    def invalidate_cache(self):
+        """Сбросить кэш выходов (при постройке/сносе соседей)."""
+        self.output_left = None
+        self.output_right = None
 
     def render_building(self, surface, camera):
         rect = self.get_pixel_rect()

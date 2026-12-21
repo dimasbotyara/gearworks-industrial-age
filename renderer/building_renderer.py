@@ -177,7 +177,7 @@ class BuildingRenderer:
 
     def _render_pipe(self, building, surface, camera, rect):
         """Детализированная труба."""
-        pipe_width = max(3, int(rect.width * 0.6 * camera.zoom))
+        pipe_width = max(3, int(rect.width * 0.6))
         cx, cy = rect.center
 
         # Горизонтальная или вертикальная
@@ -191,12 +191,15 @@ class BuildingRenderer:
         # Жидкость внутри (если есть)
         fluid_color = None
         flow = 0.0
-        if hasattr(building, 'fluid') and building.fluid:
-            if 'water' in building.fluid.lower():
+        fluid_type = getattr(building, 'fluid_type', None)
+        fluid_amount = getattr(building, 'fluid_amount', 0.0)
+        if fluid_type and fluid_amount > 0 and fluid_type != 'none':
+            ft = str(fluid_type).lower()
+            if 'water' in ft:
                 fluid_color = Colors.WATER
-            elif 'steam' in building.fluid.lower():
+            elif 'steam' in ft:
                 fluid_color = Colors.STEAM
-            elif 'oil' in building.fluid.lower():
+            elif 'oil' in ft or 'gas' in ft:
                 fluid_color = Colors.CRUDE_OIL
 
             flow = (self._anim_time * 0.5) % 1.0 if building.is_working else 0

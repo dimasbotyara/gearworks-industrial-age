@@ -2182,7 +2182,11 @@ class ParasiteManager:
             self.sync_structures_from_data(data.get("structures", []))
         if isinstance(data.get("larvae"), list):
             self.sync_larvae_from_data(data.get("larvae", []))
-        self.siege_mode = bool(data.get("siege", False))
+        # Siege needs a live RocketSilo reference; Game._update_rocket_silo()
+        # re-activates siege with target & spawn multiplier once the silo is ready.
+        self.siege_mode = False
+        self.siege_target = None
+        self.siege_spawn_multiplier = 1.0
         for raw in data.get("reclaiming", []) if isinstance(data, dict) else []:
             if not isinstance(raw, dict):
                 continue

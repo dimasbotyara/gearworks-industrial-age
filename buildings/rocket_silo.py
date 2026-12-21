@@ -97,6 +97,8 @@ class RocketSilo(Building):
             if item_type == comp_key:
                 if self.components[comp_key] < comp_info['needed']:
                     self.components[comp_key] += 1
+                    if self._is_rocket_complete():
+                        self.phase = self.PHASE_READY
                     return True
         return False
 

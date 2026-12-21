@@ -346,7 +346,7 @@ class GameServer:
     async def _broadcast(self, message, exclude=None):
         """Отправить сообщение всем клиентам."""
         disconnected = []
-        for ws in self.clients:
+        for ws in list(self.clients):
             if ws == exclude:
                 continue
             try:
@@ -384,6 +384,10 @@ class GameServer:
             'grid': self.game.grid.to_dict(),
             'buildings': [b.to_dict() for b in self.game.grid.all_buildings],
             'pollution': self.game.pollution.to_dict(),
+            'power': (
+                self.game.power_grid.to_dict()
+                if getattr(self.game, 'power_grid', None) else {}
+            ),
             'research': self.game.research.to_dict(),
             'biters': self.game.biters.to_dict() if self.game.biters else {},
             'seed': (self.game.world_meta or {}).get('seed'),
@@ -504,6 +508,9 @@ class GameServer:
             self.game.fluid_system.mark_dirty()
         if isinstance(building, RocketSilo):
             self.game.rocket_silo = building
+        invalidate = getattr(self.game, '_invalidate_neighbors', None)
+        if callable(invalidate):
+            invalidate(tx, ty)
         return True
 
     def _apply_demolish(self, data):

@@ -73,32 +73,47 @@ class Boiler(Building):
         self._flame_timer += dt
         self._steam_timer += dt
 
-        # Нужны вода и уголь
+        # Нужны вода и уголь (при этом уже накопленный пар продолжаем отдавать)
         if self.water_amount <= 0:
+            self._push_steam(grid)
             self.is_working = False
             self.warning = "Нет воды"
             return
 
         if self.steam_amount >= self.steam_capacity:
-            self.is_working = False
-            self.warning = "Пар заполнен"
-            return
+            self._push_steam(grid)
+            if self.steam_amount >= self.steam_capacity:
+                self.is_working = False
+                self.warning = "Пар заполнен"
+                return
 
         if self.fuel <= 0 and self.fuel_buffer:
             self.fuel_buffer.pop(0)
             self.fuel = 1.0
         if self.fuel <= 0:
+            self._push_steam(grid)
             self.is_working = False
             self.warning = "Нет топлива"
             return
 
-        # Работаем!
+        # Работаем! Масштабируем выпуск по реально доступным воде/топливу/месту.
+        water_need = self.water_consumption * dt
+        fuel_need = self.fuel_burn_rate * dt
+        ratio = 1.0
+        if water_need > 0:
+            ratio = min(ratio, self.water_amount / water_need)
+        if fuel_need > 0:
+            ratio = min(ratio, self.fuel / fuel_need)
+        if ratio <= 0:
+            self._push_steam(grid)
+            self.is_working = False
+            return
+
         self.is_working = True
 
-        # Потребляем воду и уголь, производим пар
-        water_used = self.water_consumption * dt
-        fuel_used = self.fuel_burn_rate * dt
-        steam_produced = self.steam_output * dt
+        water_used = water_need * ratio
+        fuel_used = fuel_need * ratio
+        steam_produced = self.steam_output * dt * ratio
 
         self.water_amount = max(0, self.water_amount - water_used)
         self.fuel = max(0, self.fuel - fuel_used)

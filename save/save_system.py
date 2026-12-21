@@ -36,6 +36,8 @@ class SaveSystem:
                 'version': 4,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
+                'spawn_tx': game.world_meta.get('spawn_tx', 512) if game.world_meta else 512,
+                'spawn_ty': game.world_meta.get('spawn_ty', 512) if game.world_meta else 512,
                 'world_name': getattr(game, 'world_name', 'World'),
                 'player': game.player.to_dict(),
                 'craft_queue': game.crafting.to_dict(),
@@ -141,6 +143,12 @@ class SaveSystem:
 
             game.fluid_system = FluidSystem(game.grid)
             game.combat = CombatSystem()
+            combat_stats = data.get('combat_stats')
+            if isinstance(combat_stats, dict):
+                game.combat.total_kills = int(combat_stats.get('total_kills', 0))
+                game.combat.total_buildings_lost = int(
+                    combat_stats.get('buildings_lost', 0)
+                )
             game.biters = ParasiteManager(game.grid, game.pollution)
             game.biters.load_from_dict(data.get('biters', {}))
             game.research = ResearchSystem()
@@ -153,15 +161,20 @@ class SaveSystem:
             game.dropped_items = DroppedItemManager()
             game.dropped_items.load_from_dict(data.get('dropped_items', []))
 
-            # Ракетная шахта
+            # Ракетная шахта (сбрасываем старую ссылку перед сканом)
             from buildings.rocket_silo import RocketSilo
+            game.rocket_silo = None
             for b in game.grid.all_buildings:
                 if isinstance(b, RocketSilo):
                     game.rocket_silo = b
                     break
 
             game.camera.snap_to(game.player.x, game.player.y)
-            game.world_meta = {'seed': data.get('seed', 0)}
+            game.world_meta = {
+                'seed': data.get('seed', 0),
+                'spawn_tx': data.get('spawn_tx', 512),
+                'spawn_ty': data.get('spawn_ty', 512),
+            }
             game.world_name = str(data.get('world_name') or 'World')
             game.world_save_filename = filename
 
@@ -205,7 +218,10 @@ class SaveSystem:
         for f in os.listdir(SAVE_DIR):
             if f.endswith('.json'):
                 path = os.path.join(SAVE_DIR, f)
-                stat = os.stat(path)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
                 saves.append({
                     'filename': f,
                     'name': os.path.splitext(f)[0].replace('_', ' '),

@@ -57,6 +57,7 @@ class Pumpjack(Building):
                     break
 
         if not has_oil:
+            self._push_oil(grid)
             self.is_working = False
             self.warning = "Нет нефти"
             self._pump_speed *= 0.9
@@ -64,15 +65,18 @@ class Pumpjack(Building):
             return
 
         if self.oil_buffer >= self.oil_capacity:
-            self.is_working = False
-            self.warning = "Буфер полон"
-            self._pump_speed *= 0.95
-            self._pump_angle += self._pump_speed * dt
-            return
+            self._push_oil(grid)
+            if self.oil_buffer >= self.oil_capacity:
+                self.is_working = False
+                self.warning = "Буфер полон"
+                self._pump_speed *= 0.95
+                self._pump_angle += self._pump_speed * dt
+                return
 
         self.is_working = True
         effective = dt * self.power_satisfaction
-        self.oil_buffer += self.output_rate * effective
+        self.oil_buffer = min(self.oil_capacity,
+                              self.oil_buffer + self.output_rate * effective)
 
         # Истощаем тайлы
         if grid:
@@ -217,22 +221,28 @@ class Refinery(Building):
         self._smoke_timer += dt
 
         if self.power_satisfaction < 0.1:
+            self._push_outputs(grid)
             self.is_working = False
             self.warning = "Нет электричества"
             return
 
         if self.crude_oil <= 0:
+            self._push_outputs(grid)
             self.is_working = False
             self.warning = "Нет нефти"
             return
 
-        # Проверяем, есть ли место для продуктов
+        # Проверяем, есть ли место для продуктов (предварительно выталкивая накопленное)
         if (self.heavy_oil >= self.heavy_oil_capacity and
                 self.light_oil >= self.light_oil_capacity and
                 self.petro_gas >= self.petro_gas_capacity):
-            self.is_working = False
-            self.warning = "Выход заполнен"
-            return
+            self._push_outputs(grid)
+            if (self.heavy_oil >= self.heavy_oil_capacity and
+                    self.light_oil >= self.light_oil_capacity and
+                    self.petro_gas >= self.petro_gas_capacity):
+                self.is_working = False
+                self.warning = "Выход заполнен"
+                return
 
         self.is_working = True
         effective = dt * self.power_satisfaction
@@ -407,6 +417,10 @@ class ChemicalPlant(Building):
 
     def set_recipe(self, recipe_key: str) -> bool:
         if recipe_key not in self.CHEM_RECIPES:
+            return False
+        if recipe_key == self.selected_recipe_key:
+            return True
+        if self._is_crafting or self.fluid_buffer > 0 or self.solid_buffer or self.output_buffer:
             return False
         self.selected_recipe_key = recipe_key
         self.recipe = self.CHEM_RECIPES[recipe_key]

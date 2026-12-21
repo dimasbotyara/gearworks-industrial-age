@@ -330,8 +330,16 @@ class Grid:
             if tile and not tile.is_water:
                 return False, "Насос ставится только на воду"
         if item_type == ItemType.PUMPJACK:
-            tile = self.get_tile(tx, ty)
-            if tile and tile.tile_type != TileType.OIL:
+            has_oil = False
+            for dy in range(h):
+                for dx in range(w):
+                    tile = self.get_tile(tx + dx, ty + dy)
+                    if tile and tile.tile_type == TileType.OIL:
+                        has_oil = True
+                        break
+                if has_oil:
+                    break
+            if not has_oil:
                 return False, "Нефтевышка ставится только на нефть"
 
         return True, "OK"
@@ -678,8 +686,10 @@ class Grid:
         self._prefetch_cursor = 0
         self.buildings_map.clear()
         self.all_buildings.clear()
+        self.all_trees.clear()
         self.clear_parasite_structures()
         self.biomass_tiles.clear()
+        self._neighbor_dirty = True
         for key_str, chunk_data in data.get('chunks', {}).items():
             cx, cy = map(int, key_str.split(','))
             chunk = Chunk.from_dict(chunk_data)

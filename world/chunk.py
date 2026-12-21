@@ -890,6 +890,9 @@ class Chunk:
             ly = tile.ty - chunk.cy * CHUNK_SIZE
             if 0 <= lx < CHUNK_SIZE and 0 <= ly < CHUNK_SIZE:
                 chunk.tiles[ly][lx] = tile
+        chunk.total_pollution = sum(
+            tile.pollution for row in chunk.tiles for tile in row
+        )
         chunk.mark_dirty()
         return chunk
 

@@ -626,10 +626,12 @@ class Game:
                 if filename:
                     self.load_game(filename)
             elif result == 'host_game':
+                self.disconnect_network()
                 port = int(getattr(self, '_mp_port', self.settings.get('mp_port', 7777)))
                 self._pending_multiplayer = ('host', port)
                 self.start_new_game()
             elif result == 'join_game':
+                self.disconnect_network()
                 host = str(getattr(self, '_mp_address', self.settings.get('mp_address', '127.0.0.1')))
                 port = int(getattr(self, '_mp_port', self.settings.get('mp_port', 7777)))
                 self._pending_multiplayer = ('join', host, port)
@@ -1751,6 +1753,8 @@ class Game:
         if isinstance(removed, Pipe) and self.fluid_system:
             self.fluid_system.mark_dirty()
         if removed is self.rocket_silo:
+            if self.biters and self.biters.siege_mode:
+                self.biters.deactivate_siege()
             self.rocket_silo = None
         self._invalidate_neighbors(removed.tx, removed.ty)
         if self._building_ui and self._building_ui.target_building is removed:
@@ -2105,6 +2109,8 @@ class Game:
             self.last_demolished_tile = None
             self._build_drag_active = False
             self.state = GameState.PLAYING
+            return True
+        return False
 
     # ================================================================
     # МУЛЬТИПЛЕЕР
@@ -2242,7 +2248,10 @@ class Game:
                     if abs(v.velocity) > 50:
                         wood = tree.take_damage(abs(v.velocity) * dt * 0.5)
                         if wood > 0:
-                            self.player.inventory.add_item(ItemType.WOOD, int(max(1, wood)))
+                            amount = int(max(1, wood))
+                            overflow = self.player.inventory.add_item(ItemType.WOOD, amount)
+                            if overflow > 0 and self.dropped_items:
+                                self.dropped_items.drop(ItemType.WOOD, overflow, v.x, v.y)
                         v.velocity *= 0.95  # Замедление
                         v.take_damage(1 * dt)
 
@@ -2284,8 +2293,8 @@ class Game:
         # Ручной крафт
         self.crafting.update(dt, self.player.inventory)
 
-        # Транспорт (все)
-        self.vehicles.update(dt, self.grid)
+        # Транспорт (все — кроме того, которым уже управляет игрок в этом кадре)
+        self.vehicles.update(dt, self.grid, skip=self.player.in_vehicle)
 
         # Ракетная шахта
         self._update_rocket_silo(dt)
@@ -2398,14 +2407,12 @@ class Game:
                         # Мгновенный урон по цели
                         if building.target and building.target.alive:
                             building.target.take_damage(shot['damage'])
+                            if not building.target.alive:
+                                self.combat.total_kills += 1
                         self.sound.play('laser_shot')
                     elif shot_type == 'flame':
+                        # AoE урон и поджог обрабатывает CombatSystem (FlameZone)
                         self.combat.fire_flame(shot)
-                        # Огненный урон по цели (масштабируем dt)
-                        if building.target and building.target.alive:
-                            building.target.take_damage(
-                                shot.get('damage', 0) * dt
-                            )
                     else:
                         self.combat.fire_bullet(shot)
 
