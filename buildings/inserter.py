@@ -145,14 +145,25 @@ class Inserter(Building):
 
         # Из инвентаря здания
         if hasattr(source, 'inventory'):
-            items = source.inventory.get_all_items()
-            for item_type in items:
-                if self.is_filter and self.filter_item:
-                    if item_type != self.filter_item:
-                        continue
-                removed = source.inventory.remove_item(item_type, 1)
-                if removed > 0:
-                    return item_type
+            if getattr(source, '_authority_client', False):
+                return None
+            lock = getattr(source, '_lock', None)
+            def _take_from_inv():
+                items = source.inventory.get_all_items()
+                for item_type in items:
+                    if self.is_filter and self.filter_item:
+                        if item_type != self.filter_item:
+                            continue
+                    removed = source.inventory.remove_item(item_type, 1)
+                    if removed > 0:
+                        if hasattr(source, 'mark_inventory_changed'):
+                            source.mark_inventory_changed()
+                        return item_type
+                return None
+            if lock is not None:
+                with lock:
+                    return _take_from_inv()
+            return _take_from_inv()
 
         return None
 

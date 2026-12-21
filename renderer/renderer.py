@@ -111,6 +111,33 @@ class WorldRenderer:
         if self.game.biters:
             self.entity_renderer.render_health_bars(surface, camera)
 
+        # 12. Tooltip для деревянной таблички при наведении мыши
+        self._render_sign_tooltip(surface)
+
+    def _render_sign_tooltip(self, surface):
+        if self.game.grid is None or not getattr(self.game, 'input', None):
+            return
+        state = getattr(self.game, 'state', 'playing')
+        if state != 'playing':
+            return
+        if ((getattr(self.game, '_building_ui', None) and self.game._building_ui.visible) or
+                (getattr(self.game, '_sign_ui', None) and self.game._sign_ui.visible) or
+                (getattr(self.game, '_console', None) and self.game._console.visible)):
+            return
+        tx, ty = self.game.input.mouse_tile
+        building = self.game.grid.get_building_at(tx, ty)
+        if building is None or getattr(building, 'item_type', None) != 'sign':
+            return
+        if not getattr(building, 'text', ''):
+            return
+        from ui.sign_ui import render_sign_tooltip
+        from utils import create_font
+        font = getattr(self, '_sign_tooltip_font', None)
+        if font is None:
+            font = create_font(13)
+            self._sign_tooltip_font = font
+        render_sign_tooltip(surface, font, building, self.game.input.mouse_screen)
+
     def _render_tiles(self, surface, camera):
         """Отрисовка тайлов через чанковую систему + анимированные блики воды."""
         if self.game.grid is None:

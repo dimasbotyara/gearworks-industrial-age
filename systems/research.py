@@ -33,7 +33,8 @@ class ResearchSystem:
             ItemType.CONVEYOR, ItemType.DRILL_BURNER, ItemType.FURNACE_STONE,
             ItemType.PIPE, ItemType.WATER_PUMP, ItemType.BOILER,
             ItemType.STEAM_TURBINE, ItemType.POWER_POLE_SMALL,
-            ItemType.STORAGE, ItemType.PISTOL, ItemType.AMMO_NORMAL,
+            ItemType.STORAGE, ItemType.CHEST, ItemType.SIGN,
+            ItemType.PISTOL, ItemType.AMMO_NORMAL,
         }
         self.unlocked_items.update(self._initial_unlocks)
 

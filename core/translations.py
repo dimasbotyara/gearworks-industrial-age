@@ -443,6 +443,13 @@ TRANSLATIONS = {
         "build_on_player": "A player is standing here",
         "build_on_vehicle": "A vehicle is parked here",
         "stuck_rescued": "You were stuck — moved to a safe spot",
+
+        # ---- Sign overlay ----
+        "sign_title": "Sign text",
+        "sign_placeholder": "Enter text…",
+        "sign_hint": "Enter — save · Esc — cancel",
+        "sign_done": "Done",
+        "sign_cancel": "Cancel",
     },
     "ru": {
         "menu_play": "Играть",
@@ -886,6 +893,13 @@ TRANSLATIONS = {
         "build_on_player": "Здесь стоит игрок",
         "build_on_vehicle": "Здесь стоит транспорт",
         "stuck_rescued": "Вы застряли — перенесены на безопасное место",
+
+        # ---- Табличка ----
+        "sign_title": "Надпись на табличке",
+        "sign_placeholder": "Введите текст…",
+        "sign_hint": "Enter — сохранить · Esc — отмена",
+        "sign_done": "Готово",
+        "sign_cancel": "Отмена",
     }
 }
 

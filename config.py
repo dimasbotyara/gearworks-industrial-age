@@ -260,6 +260,8 @@ class ItemType:
     FURNACE_ELECTRIC = "furnace_electric"
     ASSEMBLER = "assembler"
     STORAGE = "storage"
+    CHEST = "chest"
+    SIGN = "sign"
     PIPE = "pipe"
     WATER_PUMP = "water_pump"
     BOILER = "boiler"
@@ -312,6 +314,8 @@ BUILDING_SIZES = {
     ItemType.FURNACE_ELECTRIC: (3, 3),
     ItemType.ASSEMBLER: (2, 2),
     ItemType.STORAGE: (2, 2),
+    ItemType.CHEST: (1, 1),
+    ItemType.SIGN: (1, 1),
     ItemType.PIPE: (1, 1),
     ItemType.WATER_PUMP: (1, 1),
     ItemType.BOILER: (3, 2),
@@ -428,6 +432,7 @@ BITER_STATS = PARASITE_STATS
 PLAYER_SPEED = 150
 PLAYER_HEALTH = 200
 PLAYER_INVENTORY_SIZE = 40
+MAX_STACK_SIZE = 100
 
 # Сколько первых слотов инвентаря показаны в панели быстрого доступа и
 # привязаны к клавишам 1–8. Девятой клавиши в хотбаре больше нет.
@@ -452,6 +457,8 @@ BUILDING_MINE_TIMES = {
     ItemType.FURNACE_ELECTRIC: 2.2,
     ItemType.ASSEMBLER: 1.8,
     ItemType.STORAGE: 1.0,
+    ItemType.CHEST: 0.6,
+    ItemType.SIGN: 0.3,
     ItemType.PIPE: 0.25,
     ItemType.WATER_PUMP: 0.8,
     ItemType.BOILER: 1.8,
@@ -966,6 +973,18 @@ RECIPES = {
         "ingredients": {ItemType.IRON_PLATE: 8, ItemType.WOOD: 4},
         "result_count": 1,
         "time": 1.0,
+        "building": "hand",
+    },
+    ItemType.CHEST: {
+        "ingredients": {ItemType.IRON_PLATE: 8},
+        "result_count": 1,
+        "time": 0.5,
+        "building": "hand",
+    },
+    ItemType.SIGN: {
+        "ingredients": {ItemType.WOOD: 3},
+        "result_count": 1,
+        "time": 0.5,
         "building": "hand",
     },
     ItemType.PIPE: {

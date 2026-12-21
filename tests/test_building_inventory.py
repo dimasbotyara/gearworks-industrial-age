@@ -407,6 +407,78 @@ class BuildingInventoryTests(unittest.TestCase):
     def test_rail_is_not_accidentally_treated_as_storage(self):
         self.assertEqual(BuildingInventoryAdapter(Rail()).sections(), [])
 
+    def test_slot_stack_limit_is_100_for_player_and_buildings(self):
+        from buildings.assembler import Assembler
+        from buildings.drill import DrillElectric
+        from buildings.furnace import FurnaceElectric
+        from buildings.lab import Lab
+        from buildings.oil_buildings import ChemicalPlant
+        from config import MAX_STACK_SIZE
+        from entities.inventory import ItemStack, max_stack_for
+
+        self.assertEqual(MAX_STACK_SIZE, 100)
+        self.assertEqual(max_stack_for(ItemType.IRON_PLATE), 100)
+        self.assertEqual(ItemStack().max_stack, 100)
+
+        player = Player(0, 0)
+        self.assertEqual(player.inventory.add_item(ItemType.IRON_PLATE, 100), 0)
+        self.assertEqual(player.inventory.slots[0].count, 100)
+
+        storage = Storage()
+        self.assertEqual(storage.inventory.add_item(ItemType.IRON_PLATE, 100), 0)
+        self.assertEqual(storage.inventory.slots[0].count, 100)
+        self.assertEqual(
+            BuildingInventoryAdapter(storage).sections()[0]['cells'][0].capacity,
+            100,
+        )
+
+        furnace = FurnaceStone()
+        self.assertEqual((furnace.input_max, furnace.output_max, furnace.fuel_max),
+                         (100, 100, 100))
+        for _ in range(100):
+            self.assertTrue(furnace.accept_input(ItemType.IRON_ORE))
+        self.assertFalse(furnace.accept_input(ItemType.IRON_ORE))
+
+        efurnace = FurnaceElectric()
+        self.assertEqual((efurnace.input_max, efurnace.output_max), (100, 100))
+
+        burner = DrillBurner()
+        self.assertEqual((burner.output_max, burner.fuel_max), (100, 100))
+
+        edrill = DrillElectric()
+        self.assertEqual(edrill.output_max, 100)
+
+        boiler = Boiler()
+        self.assertEqual(boiler.fuel_max, 100)
+
+        assembler = Assembler()
+        assembler.set_recipe(ItemType.IRON_GEAR)
+        self.assertEqual((assembler.input_max_per_type, assembler.output_max),
+                         (100, 100))
+        for _ in range(100):
+            self.assertTrue(assembler.accept_input(ItemType.IRON_PLATE))
+        self.assertFalse(assembler.accept_input(ItemType.IRON_PLATE))
+        asm_input = next(s for s in BuildingInventoryAdapter(assembler).sections()
+                         if s['key'] == 'input')['cells'][0]
+        self.assertEqual(asm_input.capacity, 100)
+
+        lab = Lab()
+        self.assertEqual(lab.pack_max, 100)
+        for _ in range(100):
+            self.assertTrue(lab.accept_input(ItemType.SCIENCE_PACK_RED))
+        self.assertFalse(lab.accept_input(ItemType.SCIENCE_PACK_RED))
+
+        chem = ChemicalPlant()
+        self.assertEqual((chem.solid_max, chem.output_max), (100, 100))
+
+        turret = GunTurret()
+        self.assertEqual(turret.ammo_max, 1000)
+        ammo_cell = BuildingInventoryAdapter(turret).sections()[0]['cells'][0]
+        self.assertEqual(ammo_cell.capacity, 100)
+        for _ in range(100):
+            self.assertTrue(turret.accept_input(ItemType.AMMO_NORMAL))
+        self.assertFalse(turret.accept_input(ItemType.AMMO_NORMAL))
+
 
 if __name__ == '__main__':
     unittest.main()

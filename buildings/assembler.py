@@ -5,7 +5,7 @@ buildings/assembler.py — Сборочный автомат (Assembling Machine
 import pygame
 import math
 from config import (
-    Colors, Direction, ItemType, TILE_SIZE,
+    Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE,
     ASSEMBLER_SPEED, ASSEMBLER_POWER, RECIPES
 )
 from buildings.building_base import Building
@@ -30,9 +30,9 @@ class Assembler(Building):
 
         # Буферы
         self.input_buffer = {}       # {item_type: count}
-        self.input_max_per_type = 20
+        self.input_max_per_type = MAX_STACK_SIZE
         self.output_buffer = []
-        self.output_max = 10
+        self.output_max = MAX_STACK_SIZE
 
         # Прогресс
         self.craft_progress = 0.0
@@ -96,8 +96,7 @@ class Assembler(Building):
             return False
 
         current = self.input_buffer.get(item_type, 0)
-        needed = ingredients[item_type]
-        if current >= needed * 3:  # Буфер на 3 цикла
+        if current >= self.input_max_per_type:
             return False
 
         self.input_buffer[item_type] = current + 1

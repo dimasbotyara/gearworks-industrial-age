@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import dataclass
 import math
 
-from config import ItemType
+from config import ItemType, MAX_STACK_SIZE
 from entities.inventory import Inventory
 from buildings.assembler import Assembler
 from buildings.boiler import Boiler
@@ -205,7 +205,7 @@ class BuildingInventoryAdapter:
                 'key': 'input',
                 'cells': self._buffer_cells(
                     'input', counts, allowed,
-                    max(1, building.input_max_per_type * 3), True, True,
+                    max(1, building.input_max_per_type), True, True,
                     building._is_crafting,
                     'Processing' if building._is_crafting else '',
                 ),
@@ -330,12 +330,12 @@ class BuildingInventoryAdapter:
                       else Counter({k: v for k, v in input_buffer.items() if v}))
             sections.append({
                 'key': 'input',
-                'cells': self._buffer_cells('input', counts, (), 20, True, True),
+                'cells': self._buffer_cells('input', counts, (), MAX_STACK_SIZE, True, True),
             })
         if isinstance(output_buffer, list):
             sections.append({
                 'key': 'output',
-                'cells': self._list_cells('output', output_buffer, 20,
+                'cells': self._list_cells('output', output_buffer, MAX_STACK_SIZE,
                                           can_take=True),
             })
         return sections
@@ -351,14 +351,23 @@ class BuildingInventoryAdapter:
 
         if cell.section == 'storage' and isinstance(
                 getattr(building, 'inventory', None), Inventory):
-            try:
-                index = int(cell.slot_id.rsplit(':', 1)[1])
-                slot = building.inventory.slots[index]
-            except (ValueError, IndexError):
-                return 0
-            if not slot.is_empty() and slot.item_type != item_type:
-                return 0
-            return slot.add(item_type, amount)
+            lock = getattr(building, '_lock', None)
+            def _do_insert():
+                try:
+                    index = int(cell.slot_id.rsplit(':', 1)[1])
+                    slot = building.inventory.slots[index]
+                except (ValueError, IndexError):
+                    return 0
+                if not slot.is_empty() and slot.item_type != item_type:
+                    return 0
+                added = slot.add(item_type, amount)
+                if added and hasattr(building, 'mark_inventory_changed'):
+                    building.mark_inventory_changed()
+                return added
+            if lock is not None:
+                with lock:
+                    return _do_insert()
+            return _do_insert()
 
         accepted = 0
         for _ in range(int(amount)):
@@ -402,14 +411,22 @@ class BuildingInventoryAdapter:
 
         if cell.section == 'storage' and isinstance(
                 getattr(building, 'inventory', None), Inventory):
-            try:
-                index = int(cell.slot_id.rsplit(':', 1)[1])
-                slot = building.inventory.slots[index]
-            except (ValueError, IndexError):
-                return None, 0
-            actual_type = slot.item_type
-            removed = slot.remove(requested)
-            return (actual_type, removed) if removed else (None, 0)
+            lock = getattr(building, '_lock', None)
+            def _do_take():
+                try:
+                    index = int(cell.slot_id.rsplit(':', 1)[1])
+                    slot = building.inventory.slots[index]
+                except (ValueError, IndexError):
+                    return None, 0
+                actual_type = slot.item_type
+                removed = slot.remove(requested)
+                if removed and hasattr(building, 'mark_inventory_changed'):
+                    building.mark_inventory_changed()
+                return (actual_type, removed) if removed else (None, 0)
+            if lock is not None:
+                with lock:
+                    return _do_take()
+            return _do_take()
 
         if cell.section in ('input', 'output', 'fuel', 'packs', 'component'):
             attr = {

@@ -5,7 +5,8 @@ buildings/oil_buildings.py — Нефтевышка (2x2), НПЗ (3x3), Хим�
 import math
 import pygame
 from config import (
-    Colors, Direction, ItemType, TileType, TILE_SIZE, PUMPJACK_OUTPUT
+    Colors, Direction, ItemType, TileType, TILE_SIZE, MAX_STACK_SIZE,
+    PUMPJACK_OUTPUT
 )
 from buildings.building_base import Building
 from buildings.pipes import FluidType
@@ -407,9 +408,9 @@ class ChemicalPlant(Building):
         self.fluid_type = FluidType.NONE
         self.fluid_capacity = 50.0
         self.solid_buffer = []
-        self.solid_max = 10
+        self.solid_max = MAX_STACK_SIZE
         self.output_buffer = []
-        self.output_max = 10
+        self.output_max = MAX_STACK_SIZE
 
         self.craft_progress = 0.0
         self._is_crafting = False

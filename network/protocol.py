@@ -34,6 +34,10 @@ class MessageType:
     CHUNK_UPDATE = 31       # Обновление чанка
     BITER_SYNC = 32         # Legacy ID: mycelid/colony synchronization
     DEMOLISH_SYNC = 33      # Progress/workers for cooperative demolition
+    CHEST_TRANSFER = 34     # Client -> Host atomic chest insert/take request
+    CHEST_TRANSFER_RESULT = 35  # Host -> Client result + authoritative rev
+    CHEST_SYNC = 36         # Host -> All authoritative chest snapshot
+    SIGN_UPDATE = 37        # Sign text update (client->host->all or host->all)
 
     # Чат
     CHAT = 40
@@ -132,4 +136,34 @@ def make_cheats_state(player_id: str, enabled: bool) -> bytes:
     """Уведомление о включении читов (показывается всем игрокам)."""
     return encode(MessageType.CHEATS_STATE, {
         'id': player_id, 'enabled': bool(enabled),
+    })
+
+
+def make_chest_transfer(req_id: int, action: str, tx: int, ty: int,
+                        slot: int, item_type: str, amount: int) -> bytes:
+    return encode(MessageType.CHEST_TRANSFER, {
+        'req_id': int(req_id),
+        'action': str(action),
+        'tx': int(tx),
+        'ty': int(ty),
+        'slot': int(slot),
+        'item': str(item_type or ''),
+        'amount': int(amount),
+    })
+
+
+def make_chest_sync(tx: int, ty: int, slots: list, rev: int) -> bytes:
+    return encode(MessageType.CHEST_SYNC, {
+        'tx': int(tx),
+        'ty': int(ty),
+        'slots': slots,
+        'rev': int(rev),
+    })
+
+
+def make_sign_update(tx: int, ty: int, text: str) -> bytes:
+    return encode(MessageType.SIGN_UPDATE, {
+        'tx': int(tx),
+        'ty': int(ty),
+        'text': str(text),
     })

@@ -3,7 +3,7 @@ import math
 
 import pygame
 
-from config import Colors, ItemType, RECIPES, HOTBAR_SLOTS
+from config import Colors, ItemType, RECIPES, HOTBAR_SLOTS, MAX_STACK_SIZE
 from entities.building_inventory import BuildingInventoryAdapter
 from entities.items import get_item_name, get_item_icon
 from renderer.lucide_icons import get_lucide_icon
@@ -437,6 +437,42 @@ class BuildingUI:
     def _handle_building_cell(self, cell, right_click=False):
         player = self.game.player
         cursor = player.cursor_stack
+        client = getattr(self.game, 'network_client', None)
+        if (client is not None and
+                getattr(self.target_building, 'item_type', None) == 'chest' and
+                hasattr(client, 'request_chest_transfer')):
+            try:
+                slot_idx = int(cell.slot_id.rsplit(':', 1)[1])
+            except (ValueError, IndexError):
+                return
+            chest = self.target_building
+            if cursor.is_empty():
+                if not cell.can_take or cell.count <= 0:
+                    return
+                if (hasattr(client, 'has_pending_chest_slot') and
+                        client.has_pending_chest_slot(chest.tx, chest.ty, slot_idx)):
+                    return
+                amount = max(1, (cell.count + 1) // 2) if right_click else cell.count
+                client.request_chest_transfer(
+                    'take', chest.tx, chest.ty, slot_idx, cell.item_type, amount
+                )
+                return
+
+            if not cell.can_insert:
+                return
+            if cell.item_type and cell.item_type != cursor.item_type:
+                return
+            amount = 1 if right_click else cursor.count
+            if amount <= 0:
+                return
+            item_type = cursor.item_type
+            req_id = client.request_chest_transfer(
+                'insert', chest.tx, chest.ty, slot_idx, item_type, amount
+            )
+            if req_id is not None:
+                cursor.remove(amount)
+            return
+
         adapter = BuildingInventoryAdapter(self.target_building)
         if cursor.is_empty():
             if not cell.can_take:
@@ -448,7 +484,7 @@ class BuildingUI:
             if count:
                 cursor.item_type = item_type
                 cursor.count = count
-                cursor.max_stack = 100
+                cursor.max_stack = MAX_STACK_SIZE
             return
 
         amount = 1 if right_click else cursor.count

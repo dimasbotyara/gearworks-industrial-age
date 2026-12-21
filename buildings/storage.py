@@ -3,7 +3,7 @@ buildings/storage.py — Склад (сундук) 2x2.
 Пассивное хранилище с большим инвентарём.
 """
 import pygame
-from config import Colors, Direction, ItemType, TILE_SIZE
+from config import Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE
 from buildings.building_base import Building
 from entities.inventory import Inventory
 
@@ -59,7 +59,7 @@ class Storage(Building):
         # Заполненность (визуальная)
         items = self.inventory.get_all_items()
         fill_count = sum(items.values()) if items else 0
-        max_capacity = self.inventory.size * 100
+        max_capacity = self.inventory.size * MAX_STACK_SIZE
         fill_frac = min(1.0, fill_count / max_capacity) if max_capacity > 0 else 0
 
         if fill_frac > 0 and sh > 12:

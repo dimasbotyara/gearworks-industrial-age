@@ -4,7 +4,7 @@ buildings/turrets.py — Турели: пулемётная (2x2), лазерн�
 import math
 import pygame
 from config import (
-    Colors, Direction, ItemType, TILE_SIZE, TURRET_RANGE,
+    Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE, TURRET_RANGE,
     GUN_TURRET_POWER, LASER_TURRET_POWER
 )
 from buildings.building_base import Building
@@ -91,7 +91,7 @@ class GunTurret(TurretBase):
         self.fire_cooldown = 0.2
         self.damage = 10
         self.ammo_buffer = 0
-        self.ammo_max = 50
+        self.ammo_max = MAX_STACK_SIZE * 10
         self.ammo_type = None
 
         self._muzzle_flash = 0.0

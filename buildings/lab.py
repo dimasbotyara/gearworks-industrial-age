@@ -5,7 +5,9 @@ buildings/lab.py — Лаборатория 2x2.
 import math
 import random
 import pygame
-from config import Colors, Direction, ItemType, TILE_SIZE, LAB_SPEED, LAB_POWER
+from config import (
+    Colors, Direction, ItemType, TILE_SIZE, MAX_STACK_SIZE, LAB_SPEED, LAB_POWER
+)
 from buildings.building_base import Building
 from utils import draw_progress_bar
 
@@ -33,7 +35,7 @@ class Lab(Building):
 
         # Буферы колб
         self.pack_buffer = {}  # {pack_type: count}
-        self.pack_max = 5
+        self.pack_max = MAX_STACK_SIZE
 
         # Исследование
         self.research_speed = LAB_SPEED
