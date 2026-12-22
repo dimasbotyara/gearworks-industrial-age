@@ -3,6 +3,7 @@ buildings/oil_buildings.py — Нефтевышка (2x2), НПЗ (3x3), Хим�
 Нефтяная цепочка: Нефть -> НПЗ -> Мазут/Дизель/Газ -> Химзавод -> Пластик/Кислота.
 """
 import math
+from collections import Counter
 import pygame
 from config import (
     Colors, Direction, ItemType, TileType, TILE_SIZE, MAX_STACK_SIZE,
@@ -428,6 +429,33 @@ class ChemicalPlant(Building):
         self.fluid_type = self.recipe['input_fluid']
         self.craft_progress = 0.0
         self._is_crafting = False
+        return True
+
+    def change_recipe(self, recipe_key, inventory):
+        """Сменить рецепт, вернув игроку твёрдое сырьё и продукцию."""
+        recipe = self.CHEM_RECIPES.get(recipe_key)
+        if recipe is None:
+            return False
+        if recipe_key == self.selected_recipe_key:
+            return True
+        returned = Counter(self.solid_buffer)
+        returned.update(self.output_buffer)
+        if self._is_crafting and self.recipe and self.recipe.get('input_solid'):
+            returned[self.recipe['input_solid']] += 1
+        if not inventory.can_fit_items(returned):
+            return False
+        for item, count in returned.items():
+            inventory.add_item(item, count)
+        # Жидкость пригодна новому рецепту, только если её тип совпадает.
+        fluid = (self.fluid_buffer
+                 if self.fluid_type == recipe['input_fluid'] else 0.0)
+        self.solid_buffer.clear()
+        self.output_buffer.clear()
+        self.fluid_buffer = 0.0
+        self._is_crafting = False
+        self.work_progress = 0.0
+        self.set_recipe(recipe_key)
+        self.fluid_buffer = fluid
         return True
 
     def add_fluid(self, fluid_type: str, amount: float) -> float:

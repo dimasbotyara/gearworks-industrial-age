@@ -243,10 +243,21 @@ class Parasite:
         dx, dy = goal_x - self.x, goal_y - self.y
         dist = math.hypot(dx, dy)
         target_radius = getattr(self.target, "radius", None) if self.target is not None else None
+        get_size = getattr(self.target, "get_size", None)
+        half_w = half_h = 0.0
         if target_radius is None:
             target_radius = TILE_SIZE * 0.8
+            if callable(get_size):
+                # Buildings are rectangles: measure to the wall, not to the
+                # centre, otherwise anything larger than 2x2 is unreachable.
+                size_w, size_h = get_size()
+                half_w = size_w * TILE_SIZE * 0.5
+                half_h = size_h * TILE_SIZE * 0.5
+                target_radius -= TILE_SIZE * 0.5
         attack_range = self.body_radius + float(target_radius) + 2.0
-        if dist < attack_range:
+        reach = math.hypot(max(0.0, abs(dx) - half_w),
+                           max(0.0, abs(dy) - half_h))
+        if reach < attack_range:
             self.vx = self.vy = 0.0
             self._clear_path()
             if not self.no_attack:
@@ -315,7 +326,8 @@ class Parasite:
             self._stuck_time += dt
             if self._stuck_time >= 0.30:
                 if self.path_timer <= 0.0:
-                    self._plan_path(grid, goal_x, goal_y, attack_range)
+                    self._plan_path(grid, goal_x, goal_y, attack_range,
+                                    half_w, half_h)
                     # Throttle expensive searches when a unit is trapped in
                     # an actually enclosed pocket, but keep retrying so newly
                     # opened terrain is noticed promptly.
@@ -325,8 +337,12 @@ class Parasite:
             self._stuck_time = 0.0
 
     def _plan_path(self, grid, goal_x: float, goal_y: float,
-                   approach_distance: float) -> bool:
-        """Find a passable route around water/buildings using bounded A*."""
+                   approach_distance: float,
+                   half_w: float = 0.0, half_h: float = 0.0) -> bool:
+        """Find a passable route around water/buildings using bounded A*.
+
+        ``half_w``/``half_h`` are the half extents of a rectangular target.
+        """
         start = (int(self.x // TILE_SIZE), int(self.y // TILE_SIZE))
         if not grid.is_valid_tile(*start):
             self._clear_path()
@@ -344,7 +360,8 @@ class Parasite:
 
         def distance_to_goal(cell):
             center_x, center_y = tile_center(cell)
-            return math.hypot(center_x - goal_x, center_y - goal_y)
+            return math.hypot(max(0.0, abs(center_x - goal_x) - half_w),
+                              max(0.0, abs(center_y - goal_y) - half_h))
 
         def heuristic(cell):
             return max(0.0, distance_to_goal(cell) - approach_distance) / TILE_SIZE
@@ -366,7 +383,8 @@ class Parasite:
         closed = set()
         sequence = 0
         best_partial = None
-        best_partial_score = None
+        # Without a full route, walk to the reachable cell nearest the goal.
+        best_partial_score = (start_h, 0.0)
         found_goal = None
         expansions = 0
         max_expansions = 8192
@@ -409,9 +427,8 @@ class Parasite:
                     open_nodes,
                     (tentative_g + neighbor_h, neighbor_h, sequence, neighbor),
                 )
-                partial_score = (tentative_g + neighbor_h, neighbor_h, tentative_g)
-                if (best_partial_score is None or
-                        partial_score < best_partial_score):
+                partial_score = (neighbor_h, tentative_g)
+                if partial_score < best_partial_score:
                     best_partial = neighbor
                     best_partial_score = partial_score
 

@@ -28,6 +28,7 @@ class MessageType:
     DEMOLISH_HEARTBEAT = 24 # Held RMB heartbeat
     DEMOLISH_STOP = 25      # Released RMB / target changed
     DEMOLISH_COMPLETE = 26  # Host-authoritative completed removal
+    BUILD_REJECTED = 27     # Host -> Client: placement refused, refund it
 
     # Мир
     WORLD_SYNC = 30         # Полная синхронизация мира (при подключении)

@@ -241,6 +241,9 @@ class InputManager:
                 for key in self.keys:
                     self.keys[key] = False
                 self.held_actions.clear()
+                # MOUSEBUTTONUP вне окна тоже теряется.
+                self.mouse_left = False
+                self.mouse_right = False
             elif event.type == pygame.TEXTINPUT:
                 if self.text_input_active:
                     # «~» уже обработан как хоткей консоли — символ не вводим.

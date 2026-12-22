@@ -341,27 +341,18 @@ class Splitter(Building):
                     break
 
     def _find_outputs(self, grid):
-        """Найти два выхода: перпендикулярно направлению."""
+        """Найти два выхода: по одному перед каждой клеткой разделителя."""
         if grid is None:
             return
 
         dx, dy = Direction.DELTA[self.rotation]
-
-        # Перпендикулярные направления
+        # Корпус занимает клетки (0, +1), а не (-1, +1) от tx/ty.
         if dx != 0:
-            # Горизонтальный — выходы вверх и вниз
-            self.output_left = grid.get_building_at(self.tx + dx, self.ty - 1)
+            self.output_left = grid.get_building_at(self.tx + dx, self.ty)
             self.output_right = grid.get_building_at(self.tx + dx, self.ty + 1)
         else:
-            # Вертикальный — выходы влево и вправо
-            self.output_left = grid.get_building_at(self.tx - 1, self.ty + dy)
+            self.output_left = grid.get_building_at(self.tx, self.ty + dy)
             self.output_right = grid.get_building_at(self.tx + 1, self.ty + dy)
-
-        # Если нет перпендикулярных — оба на прямой
-        if self.output_left is None and self.output_right is None:
-            fwd = grid.get_building_at(self.tx + dx, self.ty + dy)
-            self.output_left = fwd
-            self.output_right = fwd
 
     def accept_item(self, item_type: str) -> bool:
         """Принять предмет на вход."""

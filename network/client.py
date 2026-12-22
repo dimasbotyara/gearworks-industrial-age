@@ -311,10 +311,10 @@ class GameClient:
             )
             for task in pending:
                 task.cancel()
-                try:
-                    await task
-                except Exception:
-                    pass
+            # gather собирает и CancelledError отменённой задачи. Раньше она
+            # выходила наружу, и клиент принимал обрыв связи за остановку:
+            # автоматического переподключения не было.
+            await asyncio.gather(*done, *pending, return_exceptions=True)
 
     async def _receive_loop(self, ws):
         """Получение сообщений от сервера."""
@@ -408,6 +408,9 @@ class GameClient:
 
         elif msg_type == MessageType.BUILD:
             self._apply_remote_build(data)
+
+        elif msg_type == MessageType.BUILD_REJECTED:
+            self._apply_build_rejected(data)
 
         elif msg_type == MessageType.DEMOLISH:
             # Legacy host packets from older clients remove immediately.
@@ -650,6 +653,32 @@ class GameClient:
         invalidate = getattr(self.game, '_invalidate_neighbors', None)
         if callable(invalidate):
             invalidate(tx, ty)
+
+    def _apply_build_rejected(self, data):
+        """Хост отклонил постройку: убрать «призрак» и вернуть предмет."""
+        from entities.building_inventory import building_dismantle_contents
+
+        game = self.game
+        if game.grid is None:
+            return
+        try:
+            tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return
+        building = game.grid.get_building_at(tx, ty)
+        if (building is None or building.item_type != data.get('item')
+                or (building.tx, building.ty) != (tx, ty)):
+            return
+        contents = building_dismantle_contents(building)
+        position = game._building_drop_position(building)
+        removed = game.grid.remove_building(tx, ty)
+        if not removed:
+            return
+        game._remove_building_from_systems(removed)
+        game._spawn_building_drop_contents(contents, position)
+        overflow = game.player.inventory.add_item(removed.item_type, 1)
+        if overflow:
+            game._spawn_world_drop(removed.item_type, overflow)
 
     def _apply_remote_demolish(self, data):
         import math

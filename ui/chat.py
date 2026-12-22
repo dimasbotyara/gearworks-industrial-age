@@ -38,15 +38,26 @@ class Chat:
 
     def _on_submit(self, text):
         if text.strip():
-            nick = self.game.settings.get('nickname', 'Engineer')
-            self.add_message(nick, text.strip())
-            # Отправляем по сети
-            if hasattr(self.game, 'network_client') and self.game.network_client:
-                self.game.network_client.send_chat(text.strip())
+            self.send(text.strip())
         self.is_open = False
+
+    def send(self, text: str):
+        """Показать своё сообщение и отправить его остальным игрокам."""
+        nick = self.game.settings.get('nickname', 'Engineer')
+        self.add_message(nick, text)
+        client = getattr(self.game, 'network_client', None)
+        server = getattr(self.game, 'network_server', None)
+        if client:
+            client.send_chat(text)
+        elif server:
+            from network.protocol import make_chat
+            server.queue_broadcast(make_chat('host', nick, text))
 
     def update(self, dt):
         self.fade_timer += dt
+        # Esc закрывает текстовый ввод в InputManager без вызова _on_submit.
+        if self.is_open and not self.game.input.text_input_active:
+            self.is_open = False
 
     def render(self, surface: pygame.Surface):
         sw, sh = surface.get_size()

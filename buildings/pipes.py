@@ -109,9 +109,7 @@ class Pipe(Building):
         self._flow_offset += dt * 30
 
         # Балансировка жидкости с соседями
-        if not self._connections_valid and grid:
-            self._find_connections(grid)
-            self._connections_valid = True
+        self.ensure_connections(grid)
 
         if self.fluid_amount > 0:
             self._balance_fluid(dt)
@@ -141,9 +139,13 @@ class Pipe(Building):
         flow_rate = 10.0 * dt  # Единиц жидкости в секунду
 
         for direction, neighbor in self.connections:
-            if not isinstance(neighbor, Pipe):
-                continue
             if not neighbor.alive:
+                continue
+            if not isinstance(neighbor, Pipe):
+                # Потребители (бойлер, турбина, НПЗ, огнемёт...) сами жидкость
+                # не забирают — без этого вода и пар навсегда оставались в трубах.
+                if self._feed_consumer(neighbor, flow_rate):
+                    break
                 continue
 
             # Течёт от большего к меньшему
@@ -158,6 +160,26 @@ class Pipe(Building):
                         self.fluid_amount = 0.0
                         self.fluid_type = FluidType.NONE
                         break
+
+    def _feed_consumer(self, consumer, flow_rate) -> bool:
+        """Отдать жидкость зданию-потребителю. True — труба опустела."""
+        can_accept = getattr(consumer, 'can_accept_fluid', None)
+        if can_accept is None or not can_accept(self.fluid_type):
+            return False
+        accepted = consumer.add_fluid(self.fluid_type,
+                                      min(flow_rate, self.fluid_amount))
+        self.fluid_amount -= accepted
+        if self.fluid_amount > 1e-9:
+            return False
+        self.fluid_amount = 0.0
+        self.fluid_type = FluidType.NONE
+        return True
+
+    def ensure_connections(self, grid):
+        """Обновить список соседей, если кэш сброшен."""
+        if not self._connections_valid and grid:
+            self._find_connections(grid)
+            self._connections_valid = True
 
     def invalidate_cache(self):
         self._connections_valid = False

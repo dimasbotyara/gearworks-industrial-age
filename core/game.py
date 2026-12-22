@@ -463,7 +463,7 @@ class Game:
         self.font_small = create_font(14)
         self.font_tiny = create_font(11)
         for ui in (self._hud, self._inventory_ui, self._building_ui,
-                   self._minimap, self._chat, self._console):
+                   self._sign_ui, self._minimap, self._chat, self._console):
             refresh = getattr(ui, 'refresh_fonts', None)
             if callable(refresh):
                 refresh()
@@ -913,8 +913,10 @@ class Game:
 
         # Чат (Enter в мультиплеере)
         if inp.is_action('enter'):
-            if self.network_client and self.network_client.connected:
+            if self.network_server or (
+                    self.network_client and self.network_client.connected):
                 self.chat.open(inp)
+                return
 
         # Поворот R (уже обработан в InputManager, просто для звука)
         if inp.is_action('rotate') and inp.build_item:
@@ -1018,12 +1020,7 @@ class Game:
                     self.sound.play('tank_cannon')
                 else:
                     self.sound.play('pistol_shot')
-                # Синхронизация
-                if self.network_client:
-                    self.network_client.send_shoot(
-                        bullet_data['x'], bullet_data['y'],
-                        bullet_data['angle'], 'vehicle'
-                    )
+                self._sync_shot(bullet_data, 'vehicle')
         else:
             bullet_data = self.player.shoot()
             if bullet_data:
@@ -1039,12 +1036,17 @@ class Game:
                     bullet_data, bullet_data.get('angle', self.player.angle),
                     rifle=(weapon == ItemType.RIFLE)
                 )
-                # Синхронизация
-                if self.network_client:
-                    self.network_client.send_shoot(
-                        bullet_data['x'], bullet_data['y'],
-                        bullet_data['angle'], weapon or 'pistol'
-                    )
+                self._sync_shot(bullet_data, weapon or 'pistol')
+
+    def _sync_shot(self, bullet_data: dict, weapon: str):
+        """Показать выстрел остальным игрокам (и с клиента, и с хоста)."""
+        shot = (bullet_data['x'], bullet_data['y'],
+                bullet_data['angle'], weapon)
+        if self.network_client:
+            self.network_client.send_shoot(*shot)
+        elif self.network_server:
+            from network.protocol import make_shoot
+            self.network_server.queue_broadcast(make_shoot('host', *shot))
 
     def _handle_hotbar(self, slot: int):
         """Select or deselect one of the first eight physical inventory slots."""
@@ -1453,6 +1455,10 @@ class Game:
                 if isinstance(building, Chest):
                     building._authority_client = True
                 self.network_client.send_build(item_type, tx, ty, rotation)
+            elif self.network_server:
+                from network.protocol import make_build
+                self.network_server.queue_broadcast(
+                    make_build('host', item_type, tx, ty, rotation))
 
             # После установки таблички сразу открываем окно ввода текста
             if isinstance(building, Sign) and not is_drag:
@@ -1989,6 +1995,7 @@ class Game:
                 self._hud = None
                 self._inventory_ui = None
                 self._building_ui = None
+                self._sign_ui = None
                 self._minimap = None
                 self._reset_demolition_state()
                 self.reset_cheats_state()
@@ -2107,6 +2114,7 @@ class Game:
         self._hud = None
         self._inventory_ui = None
         self._building_ui = None
+        self._sign_ui = None
         self._minimap = None
         self._reset_demolition_state()
         self.reset_cheats_state()
@@ -2223,6 +2231,11 @@ class Game:
             self._update_loading(dt)
             return
 
+        # Сеть (мультиплеер). Обслуживается и на паузе, и в инвентаре: иначе
+        # сообщения копятся, а хост и остальные игроки видят «зависшего» клиента.
+        if self.network_client:
+            self.network_client.update(dt)
+
         if self.state in (GameState.PAUSED, GameState.VICTORY):
             return
 
@@ -2261,10 +2274,6 @@ class Game:
             self.camera.set_target(self.player.x, self.player.y)
         self.camera.update(dt)
 
-        # Сеть (мультиплеер)
-        if self.network_client:
-            self.network_client.update(dt)
-
         # Транспорт (если игрок внутри)
         if self.player.in_vehicle:
             v = self.player.in_vehicle
@@ -2300,8 +2309,10 @@ class Game:
 
         # Здания (с прореживанием для производительности)
         self._building_update_timer += dt
-        if self._building_update_timer >= self._building_update_interval:
-            self._building_update_timer = 0.0
+        # Остаток переносим на следующий кадр: при обнулении таймера заводы
+        # отставали от реального времени (около 15% при 60 FPS).
+        while self._building_update_timer >= self._building_update_interval:
+            self._building_update_timer -= self._building_update_interval
             self._update_buildings(self._building_update_interval)
 
         # Энергосеть
@@ -2467,8 +2478,14 @@ class Game:
         if silo.is_countdown_active() and not self.biters.siege_mode:
             self.biters.activate_siege(silo)
 
-        # Победа!
-        if silo.is_launched():
+        # У новой шахты pollution_rate == 0, поэтому при постройке она не
+        # попадает в источники; регистрируем на время отсчёта.
+        if silo.is_countdown_active() and self.pollution:
+            self.pollution.register_source(silo)
+
+        # Победа! Один раз — после неё Esc продолжает игру в песочнице.
+        if silo.is_launched() and not silo.victory_shown:
+            silo.victory_shown = True
             self.biters.deactivate_siege()
             self.state = GameState.VICTORY
             self.sound.play('research_complete')

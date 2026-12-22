@@ -321,17 +321,50 @@ class PowerGrid:
     def add_pole(self, pole: PowerPole):
         """Добавить столб и автоматически подключить к ближайшим."""
         self.poles.append(pole)
-        # Автоподключение
-        for other in self.poles:
-            if pole.can_connect(other):
-                pole.connect(other)
+        self._auto_connect(pole)
         self._dirty = True
+
+    def _auto_connect(self, pole: PowerPole):
+        """Подключить столб к ближайшему столбу каждой сети в радиусе.
+
+        Второй провод в ту же сеть ничего не даёт, но занимает разъём:
+        три столба рядом замыкались в треугольник, и четвёртый уже не
+        мог подключиться.
+        """
+        linked = self._component_ids(pole)
+        for other in sorted(self.poles, key=lambda p: (
+                (p.tx - pole.tx) ** 2 + (p.ty - pole.ty) ** 2)):
+            if id(other) not in linked and pole.connect(other):
+                linked = self._component_ids(pole)
+
+    @staticmethod
+    def _component_ids(pole: PowerPole) -> set:
+        """id всех столбов, связанных проводами с данным (включая его)."""
+        seen = {id(pole)}
+        stack = [pole]
+        while stack:
+            for other in stack.pop().connections:
+                if id(other) not in seen:
+                    seen.add(id(other))
+                    stack.append(other)
+        return seen
 
     def remove_pole(self, pole: PowerPole):
         """Удалить столб."""
+        # Grid.remove_building мог уже вызвать on_removed и оборвать провода,
+        # поэтому берём всех, до кого столб дотягивался.
+        neighbours = [
+            other for other in self.poles
+            if other is not pole and distance_tile(
+                pole.tx, pole.ty, other.tx, other.ty
+            ) <= min(pole.wire_reach, other.wire_reach)
+        ]
         pole.on_removed()
         if pole in self.poles:
             self.poles.remove(pole)
+        # Соседи, до которых хватает провода, соединяются напрямую.
+        for other in neighbours:
+            self._auto_connect(other)
         self._dirty = True
 
     def rebuild_networks(self):

@@ -176,12 +176,18 @@ class LanScanner:
         if not isinstance(port, int) or not (1 <= port <= 65535):
             return
 
+        # Чужой пакет с мусором не должен ронять поток поиска серверов.
+        try:
+            players = max(0, int(payload.get("players", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            players = 0
+
         ip = addr[0]
         entry = {
             "ip": ip,
             "port": port,
             "name": str(payload.get("name", "Host"))[:32],
-            "players": int(payload.get("players", 0) or 0),
+            "players": players,
             "last_seen": time.time(),
         }
         with self._lock:

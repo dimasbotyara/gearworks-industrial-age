@@ -107,7 +107,7 @@ class BuildingUI:
 
     @staticmethod
     def _has_settings(building):
-        return isinstance(building, Assembler) or (
+        return isinstance(building, (Assembler, ChemicalPlant)) or (
             isinstance(building, Inserter) and building.is_filter
         )
 
@@ -136,6 +136,18 @@ class BuildingUI:
     def _assembler_recipes():
         return [key for key, recipe in RECIPES.items()
                 if recipe.get('building') in ('assembler', 'hand', None)]
+
+    def _recipes(self):
+        """Рецепты, доступные открытому зданию."""
+        if isinstance(self.target_building, ChemicalPlant):
+            return list(ChemicalPlant.CHEM_RECIPES)
+        return self._assembler_recipes()
+
+    @staticmethod
+    def _selected_recipe(building):
+        if isinstance(building, ChemicalPlant):
+            return building.selected_recipe_key
+        return building.selected_recipe
 
     def _layout(self, surface=None):
         surface = surface or self.game.screen
@@ -272,7 +284,7 @@ class BuildingUI:
         row_h = max(22, scale_ui(28))
         start_y = content.y + scale_ui(32)
         visible = max(1, (content.bottom - start_y) // row_h)
-        recipes = self._assembler_recipes()
+        recipes = self._recipes()
         self.recipe_scroll = max(
             0, min(self.recipe_scroll, max(0, len(recipes) - visible))
         )
@@ -321,7 +333,8 @@ class BuildingUI:
                         0, min(self._building_scroll_max,
                                self.inventory_scroll - wheel * scale_ui(48)),
                     )
-                elif isinstance(self.target_building, Assembler):
+                elif isinstance(self.target_building,
+                                (Assembler, ChemicalPlant)):
                     self.recipe_scroll = max(
                         0, self.recipe_scroll - wheel * 2
                     )
@@ -494,7 +507,7 @@ class BuildingUI:
 
     def _handle_settings_click(self, mx, my, layout):
         building = self.target_building
-        if isinstance(building, Assembler):
+        if isinstance(building, (Assembler, ChemicalPlant)):
             recipes, rows, _ = self._recipe_layout(layout)
             for item_type, rect in rows:
                 if rect.collidepoint(mx, my):
@@ -744,15 +757,15 @@ class BuildingUI:
         content = layout['content']
         old_clip = surface.get_clip()
         surface.set_clip(content)
-        if isinstance(building, Assembler):
+        if isinstance(building, (Assembler, ChemicalPlant)):
             recipes, rows, _ = self._recipe_layout(layout)
-            selected_name = (get_item_name(building.selected_recipe)
-                             if building.selected_recipe else self.text('no_recipe'))
+            current = self._selected_recipe(building)
+            selected_name = (get_item_name(current) if current else self.text('no_recipe'))
             draw_text(surface, f"{self.text('current')}: {selected_name}",
                       content.x, content.y, self.font_small,
                       Colors.YELLOW_WARN)
             for item_type, rect in rows:
-                selected = item_type == building.selected_recipe
+                selected = item_type == current
                 pygame.draw.rect(
                     surface,
                     Colors.UI_BUTTON_HOVER if selected else Colors.UI_SLOT_EMPTY,

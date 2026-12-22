@@ -10,6 +10,7 @@ from paths import saves_path
 
 
 SAVE_DIR = saves_path()
+QUICKSAVE_FILENAME = 'quicksave.json'
 logger = logging.getLogger("gearworks.save")
 
 
@@ -39,6 +40,8 @@ class SaveSystem:
                 'spawn_tx': game.world_meta.get('spawn_tx', 512) if game.world_meta else 512,
                 'spawn_ty': game.world_meta.get('spawn_ty', 512) if game.world_meta else 512,
                 'world_name': getattr(game, 'world_name', 'World'),
+                'world_save_filename': getattr(
+                    game, 'world_save_filename', None),
                 'player': game.player.to_dict(),
                 'craft_queue': game.crafting.to_dict(),
                 'grid': game.grid.to_dict(),
@@ -64,8 +67,16 @@ class SaveSystem:
             if game.rocket_silo:
                 data['rocket_silo'] = game.rocket_silo.to_dict()
 
-            with open(filepath, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=None, ensure_ascii=False)
+            # Пишем во временный файл и подменяем целиком: сбой посреди записи
+            # не должен портить уже существующее сохранение.
+            temp_path = filepath + '.tmp'
+            try:
+                with open(temp_path, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, indent=None, ensure_ascii=False)
+                os.replace(temp_path, filepath)
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
 
             log_success(
                 logger,
@@ -176,7 +187,7 @@ class SaveSystem:
                 'spawn_ty': data.get('spawn_ty', 512),
             }
             game.world_name = str(data.get('world_name') or 'World')
-            game.world_save_filename = filename
+            game.world_save_filename = self._world_filename(filename, data)
 
             # Читы — свойство сохранения: если в мире их не включали,
             # индикатор и плашка не появляются.
@@ -192,6 +203,21 @@ class SaveSystem:
         except Exception:
             logger.exception("Failed to load game from '%s'.", filepath)
             return False
+
+    def _world_filename(self, filename: str, data: dict) -> str:
+        """Файл, в который мир сохраняется дальше.
+
+        Быстрое сохранение — общий для всех миров слот: после F9 обычное
+        сохранение должно идти в файл своего мира, а не в quicksave.json.
+        """
+        original = data.get('world_save_filename')
+        if filename != QUICKSAVE_FILENAME or not original:
+            return filename
+        try:
+            self._save_path(original)
+        except ValueError:
+            return filename
+        return original
 
     def _load_buildings(self, buildings_data: list, game):
         """Восстановить здания из сохранения."""

@@ -12,6 +12,15 @@ from buildings.pipes import FluidType
 from utils import distance_sq, angle_to
 
 
+# Боеприпас -> урон. PIERCING_AMMO — крафтовые бронебойные патроны;
+# AMMO_AP остаётся ради старых сохранений.
+GUN_TURRET_AMMO = {
+    ItemType.AMMO_NORMAL: 10,
+    ItemType.PIERCING_AMMO: 15,
+    ItemType.AMMO_AP: 15,
+}
+
+
 class TurretBase(Building):
     """Базовый класс турели."""
 
@@ -97,7 +106,7 @@ class GunTurret(TurretBase):
         self._muzzle_flash = 0.0
 
     def accept_input(self, item_type: str) -> bool:
-        if item_type not in (ItemType.AMMO_NORMAL, ItemType.AMMO_AP):
+        if item_type not in GUN_TURRET_AMMO:
             return False
         if self.ammo_buffer >= self.ammo_max:
             return False
@@ -105,7 +114,7 @@ class GunTurret(TurretBase):
             return False
         self.ammo_type = item_type
         self.ammo_buffer += min(10, self.ammo_max - self.ammo_buffer)
-        self.damage = 15 if item_type == ItemType.AMMO_AP else 10
+        self.damage = GUN_TURRET_AMMO[item_type]
         return True
 
     def update(self, dt, grid=None, power_grid=None):
@@ -140,7 +149,8 @@ class GunTurret(TurretBase):
 
         if self.target:
             self.aim_at_target(dt)
-            self.is_working = True
+        # Без цели турель простаивает и не загрязняет.
+        self.is_working = self.target is not None
 
     def try_fire(self) -> dict:
         """Попытка выстрела. Возвращает данные пули или None."""
@@ -173,6 +183,7 @@ class GunTurret(TurretBase):
             'damage': shot_damage,
             'speed': 700,
             'owner': 'turret',
+            'source': self,
         }
 
     def render_building(self, surface, camera):
@@ -287,7 +298,8 @@ class LaserTurret(TurretBase):
 
         if self.target:
             self.aim_at_target(dt)
-            self.is_working = True
+        # Без цели турель простаивает и не загрязняет.
+        self.is_working = self.target is not None
 
     def try_fire(self) -> dict:
         """Лазерный выстрел."""
@@ -451,9 +463,9 @@ class FlameTurret(TurretBase):
 
         if self.target:
             self.aim_at_target(dt)
-            self.is_working = True
             self._flame_active = True
             self.fuel_fluid = max(0.0, self.fuel_fluid - self.fuel_consumption * dt)
+        self.is_working = self._flame_active
 
     def try_fire(self) -> dict:
         """Огнемёт — возвращает данные пламени."""
