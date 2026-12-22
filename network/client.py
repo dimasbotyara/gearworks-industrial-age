@@ -12,7 +12,7 @@ from network.protocol import (
     MessageType, encode, decode,
     make_player_update, make_build, make_demolish,
     make_demolish_start, make_demolish_heartbeat, make_demolish_stop,
-    make_shoot, make_chat, make_cheats_state,
+    make_shoot, remote_shot, make_chat, make_cheats_state,
     make_chest_transfer, make_sign_update,
 )
 
@@ -65,16 +65,21 @@ class RemotePlayer:
         isx, isy = int(sx), int(sy)
         r = max(3, int(10 * camera.zoom))
 
-        # Тело (другой цвет)
-        pygame.draw.circle(surface, (60, 60, 180), (isx, isy), r)
-        pygame.draw.circle(surface, (80, 80, 220), (isx, isy), r, 2)
+        # За рулём самого игрока не видно: рисуется машина и ник над ней
+        if self.in_vehicle:
+            r = int(44 * camera.zoom)
+        else:
+            # Тело (другой цвет)
+            pygame.draw.circle(surface, (60, 60, 180), (isx, isy), r)
+            pygame.draw.circle(surface, (80, 80, 220), (isx, isy), r, 2)
 
-        # Направление
-        line_len = r + int(5 * camera.zoom)
-        end_x = int(isx + math.cos(self.angle) * line_len)
-        end_y = int(isy + math.sin(self.angle) * line_len)
-        pygame.draw.line(surface, Colors.YELLOW_WARN,
-                         (isx, isy), (end_x, end_y), max(1, int(2 * camera.zoom)))
+            # Направление
+            line_len = r + int(5 * camera.zoom)
+            end_x = int(isx + math.cos(self.angle) * line_len)
+            end_y = int(isy + math.sin(self.angle) * line_len)
+            pygame.draw.line(surface, Colors.YELLOW_WARN,
+                             (isx, isy), (end_x, end_y),
+                             max(1, int(2 * camera.zoom)))
 
         # Ник
         if camera.zoom > 0.4:
@@ -82,6 +87,18 @@ class RemotePlayer:
             font = create_font(max(8, int(10 * camera.zoom)))
             draw_text(surface, self.nickname, isx, isy - r - 14,
                       font, (150, 150, 255), anchor="center")
+
+
+def apply_vehicle_snapshot(game, vehicles: list):
+    """Машины хоста при подключении; свои локальные заменяются."""
+    manager = getattr(game, 'vehicles', None)
+    if manager is None:
+        return
+    if game.player is not None and game.player.in_vehicle:
+        game.player.exit_vehicle()
+    manager.vehicles.clear()
+    for data in vehicles:
+        manager.apply_net(data, data.get('driver'))
 
 
 class GameClient:
@@ -404,6 +421,8 @@ class GameClient:
         elif msg_type == MessageType.PLAYER_LEAVE:
             pid = data.get('id')
             self.remote_players.pop(pid, None)
+            if getattr(self.game, 'vehicles', None):
+                self.game.vehicles.release_driver(pid)
             logger.info("Remote player left: %s.", pid)
 
         elif msg_type == MessageType.BUILD:
@@ -434,6 +453,16 @@ class GameClient:
 
         elif msg_type == MessageType.SIGN_UPDATE:
             self._apply_sign_update(data)
+
+        elif msg_type == MessageType.VEHICLE_STATE:
+            if getattr(self.game, 'vehicles', None):
+                self.game.vehicles.apply_net(
+                    data['vehicle'],
+                    data.get('id') if data.get('driving') else None,
+                    gone=bool(data.get('gone')))
+
+        elif msg_type == MessageType.RESEARCH_SYNC:
+            self._apply_research_sync(data)
 
         elif msg_type == MessageType.SHOOT:
             self._apply_remote_shoot(data)
@@ -605,6 +634,27 @@ class GameClient:
         if building is not None and hasattr(building, 'set_text') and getattr(building, 'item_type', None) == 'sign':
             building.set_text(data.get('text', ''))
 
+    def send_vehicle(self, data: dict):
+        if self.player_id:
+            self._send_queue.append(encode(
+                MessageType.VEHICLE_STATE, dict(data, id=self.player_id)))
+
+    def send_research(self, key):
+        if self.player_id:
+            self._send_queue.append(
+                encode(MessageType.RESEARCH_SELECT, {'key': key}))
+
+    def _apply_research_sync(self, data: dict):
+        """Прогресс исследований общий, и считает его хост."""
+        research = getattr(self.game, 'research', None)
+        if research is None:
+            return
+        finished = set(research.get_completed_research())
+        research.load_from_dict(data)
+        for key in research.get_completed_research():
+            if key not in finished:
+                self.game._announce_research(key)
+
     def send_shoot(self, x, y, angle, weapon):
         if self.player_id:
             msg = make_shoot(self.player_id, x, y, angle, weapon)
@@ -741,14 +791,7 @@ class GameClient:
                 self.game._spawn_world_drop(data['item'], overflow)
 
     def _apply_remote_shoot(self, data):
-        import math
-        bullet_data = {
-            'x': data['x'], 'y': data['y'],
-            'angle': data['a'],
-            'damage': 8, 'speed': 600,
-            'owner': 'remote',
-        }
-        self.game.combat.fire_bullet(bullet_data)
+        self.game.combat.fire_bullet(remote_shot(data, 'remote'))
 
     def _apply_world_sync(self, data):
         """Применить полную синхронизацию мира."""
@@ -814,6 +857,9 @@ class GameClient:
 
         if 'research' in data and game.research:
             game.research.load_from_dict(data['research'])
+
+        if 'vehicles' in data:
+            apply_vehicle_snapshot(game, data['vehicles'])
 
         if 'pollution' in data and getattr(game, 'pollution', None):
             game.pollution.load_from_dict(data['pollution'])

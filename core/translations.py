@@ -442,6 +442,20 @@ TRANSLATIONS = {
         # ---- Building placement / rescue ----
         "build_on_player": "A player is standing here",
         "build_on_vehicle": "A vehicle is parked here",
+        "vehicle_placed": "E: get in | hold RMB: pick up",
+        "vehicle_no_fuel": "No fuel: carry coal and the vehicle refuels itself",
+        "vehicle_no_shells": "No tank shells (made in an assembler). Space: machine gun",
+        "vehicle_no_ammo": "No ammo for the machine gun",
+        "vehicle_fuel": "Fuel",
+        "vehicle_health": "Armour",
+        "vehicle_shells": "Shells",
+        "vehicle_ammo": "Ammo",
+        "vehicle_coal": "Coal",
+        "vehicle_car": "Car",
+        "vehicle_tank": "Tank",
+        "vehicle_keys_car": "WASD: drive | LMB / Space: machine gun | E: get out",
+        "vehicle_keys_tank": "WASD: drive | LMB: cannon | Space: machine gun | E: get out",
+        "research_done": "Research complete: {name}",
         "stuck_rescued": "You were stuck — moved to a safe spot",
 
         # ---- Sign overlay ----
@@ -892,6 +906,20 @@ TRANSLATIONS = {
         # ---- Установка зданий / спасение ----
         "build_on_player": "Здесь стоит игрок",
         "build_on_vehicle": "Здесь стоит транспорт",
+        "vehicle_placed": "E: сесть | удерживать ПКМ: забрать",
+        "vehicle_no_fuel": "Нет топлива: возьмите уголь, машина заправится сама",
+        "vehicle_no_shells": "Нет танковых снарядов (делает сборочный автомат). Пробел: пулемёт",
+        "vehicle_no_ammo": "Нет патронов для пулемёта",
+        "vehicle_fuel": "Топливо",
+        "vehicle_health": "Прочность",
+        "vehicle_shells": "Снаряды",
+        "vehicle_ammo": "Патроны",
+        "vehicle_coal": "Уголь",
+        "vehicle_car": "Автомобиль",
+        "vehicle_tank": "Танк",
+        "vehicle_keys_car": "WASD: ехать | ЛКМ / Пробел: пулемёт | E: выйти",
+        "vehicle_keys_tank": "WASD: ехать | ЛКМ: пушка | Пробел: пулемёт | E: выйти",
+        "research_done": "Исследование завершено: {name}",
         "stuck_rescued": "Вы застряли — перенесены на безопасное место",
 
         # ---- Табличка ----
@@ -912,3 +940,45 @@ def set_language(lang):
 
 def t(key):
     return TRANSLATIONS.get(CURRENT_LANG, {}).get(key, key)
+
+
+# Названия технологий на русском хранятся в RESEARCH_TREE.
+RESEARCH_NAMES_EN = {
+    "automation": "Automation",
+    "logistics_1": "Logistics",
+    "military_1": "Firearms",
+    "armor_1": "Light armour",
+    "stone_walls": "Stone walls",
+    "logistics_2": "Fast conveyors",
+    "electric_energy": "Electricity",
+    "advanced_smelting": "Advanced smelting",
+    "automobiles": "Automobiles",
+    "engine_tech": "Engines",
+    "oil_processing": "Oil processing",
+    "plastics": "Plastics",
+    "advanced_circuits": "Red circuits",
+    "substation_tech": "Substations",
+    "electric_engines": "Electric engines",
+    "military_2": "Piercing ammo",
+    "grenades": "Grenades",
+    "armor_2": "Heavy armour",
+    "tank_tech": "Tanks",
+    "flamethrower_tech": "Flamethrower",
+    "railway": "Railways",
+    "modules": "Modules",
+    "advanced_material": "Advanced materials",
+    "processing_units": "Blue circuits",
+    "laser_defense": "Laser defence",
+    "robotics": "Robotics",
+    "rocket_control_tech": "Rocket control",
+    "rocket_silo_tech": "Rocket silo",
+}
+
+
+def research_name(key):
+    """Название технологии на языке интерфейса."""
+    from config import RESEARCH_TREE
+    russian = RESEARCH_TREE.get(key, {}).get("name", key)
+    if CURRENT_LANG == "ru":
+        return russian
+    return RESEARCH_NAMES_EN.get(key, russian)

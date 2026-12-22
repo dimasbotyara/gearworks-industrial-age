@@ -2,11 +2,12 @@
 world/chunk.py — Чанк: блок из CHUNK_SIZE x CHUNK_SIZE тайлов.
 Основная единица загрузки/выгрузки и обработки мира.
 """
+import math
 import random
 from collections import OrderedDict
 import pygame
 from config import (
-    CHUNK_SIZE, TILE_SIZE, CHUNK_PIXEL_SIZE, TileType, Colors,
+    CHUNK_SIZE, TILE_SIZE, CHUNK_PIXEL_SIZE, TileType, Colors, SOLID_ORES,
     POLLUTION_DIFFUSION_RATE, POLLUTION_DECAY_RATE
 )
 from world.tile import TILE_BASE_COLORS, Tile
@@ -368,8 +369,7 @@ class Chunk:
                     continue
                 # Цвет основы тот же, что у рельефа: у руды это её мягкий
                 # вариативный оттенок, у остальных тайлов — базовый цвет.
-                if tile.tile_type in (TileType.COAL, TileType.IRON,
-                                      TileType.COPPER):
+                if tile.tile_type in SOLID_ORES:
                     color = self._ore_surface_color(tile)
                 else:
                     color = tile.color
@@ -407,9 +407,7 @@ class Chunk:
                 py = ly * TILE_SIZE
 
                 color = tile.color
-                is_ore = tile.tile_type in (
-                    TileType.COAL, TileType.IRON, TileType.COPPER
-                )
+                is_ore = tile.tile_type in SOLID_ORES
                 is_oil = tile.tile_type == TileType.OIL
                 is_water = tile.tile_type == TileType.WATER
 
@@ -496,8 +494,7 @@ class Chunk:
         )
         for dx, dy, start, end, inside_x, inside_y in edges:
             neighbor = self._neighbor_tile(lx, ly, dx, dy, grid)
-            if neighbor is not None and neighbor.tile_type in (
-                    TileType.COAL, TileType.IRON, TileType.COPPER):
+            if neighbor is not None and neighbor.tile_type in SOLID_ORES:
                 continue
             target = getattr(neighbor, 'color', Colors.GROUND)
             for distance in range(1, fade + 1):
@@ -805,6 +802,40 @@ class Chunk:
                 gy = py + rng.randint(4, ts - 5)
                 pygame.draw.circle(surf, (95, 165, 105), (gx, gy), 2)
                 pygame.draw.circle(surf, (130, 195, 140), (gx, gy), 1)
+
+        elif tile.tile_type == TileType.STONE:
+            rng = random.Random(lx * 61 + ly * 79 + self.cx * 13 + self.cy * 37)
+            stone_bg = tuple(max(0, min(255, int(channel * 0.70)))
+                             for channel in tile.color)
+            pygame.draw.rect(surf, stone_bg,
+                             (px + 2, py + 2, ts - 4, ts - 4))
+            # Мелкая щебёнка под крупными валунами
+            for _ in range(5):
+                gx = px + rng.randint(3, ts - 4)
+                gy = py + rng.randint(3, ts - 4)
+                pygame.draw.circle(surf, (128, 118, 92), (gx, gy), 1)
+            for _ in range(max(1, round(4 * frac))):
+                size = rng.randint(4, 6)
+                bx = px + rng.randint(size + 1, ts - size - 2)
+                by = py + rng.randint(size + 1, ts - size - 2)
+                turn = rng.uniform(0.0, math.tau)
+                boulder = [
+                    (round(bx + math.cos(turn + math.tau * i / 7)
+                           * size * rng.uniform(0.75, 1.0)),
+                     round(by + math.sin(turn + math.tau * i / 7)
+                           * size * rng.uniform(0.75, 1.0)))
+                    for i in range(7)
+                ]
+                shade = rng.randint(-10, 10)
+                body = tuple(channel + shade for channel in (168, 157, 126))
+                pygame.draw.polygon(surf, (62, 55, 42),
+                                    [(x + 1, y + 2) for x, y in boulder])
+                pygame.draw.polygon(surf, body, boulder)
+                pygame.draw.polygon(surf, (98, 89, 68), boulder, 1)
+                # Освещённая грань сверху слева
+                pygame.draw.line(surf, Colors.STONE_SHINE,
+                                 (bx - size // 2, by - size // 3),
+                                 (bx, by - size // 2), 2)
 
         elif tile.tile_type == TileType.OIL:
             rng = random.Random(lx * 67 + ly * 59 + self.cx * 29 + self.cy * 31)

@@ -8,7 +8,8 @@ import random
 import time
 from config import (
     TileType, BiomeType, CHUNK_SIZE, WORLD_SIZE_TILES, WORLD_SIZE_CHUNKS,
-    WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE, COLONY_LEVELS
+    WORLD_GEN, Colors, TILE_SIZE, TREE_WORLD_STUMP_CHANCE, COLONY_LEVELS,
+    SOLID_ORES
 )
 from core.console import log_success
 from world.grid import Grid
@@ -29,6 +30,8 @@ class WorldGenerator:
         self.spawn_x = center
         self.spawn_y = center
         self.spawn_clear_radius = 30
+        # Клетки, куда залежам нельзя (деревья, ядра колоний).
+        self._blocked_tiles = frozenset()
 
         # Один маленький редкий зелёный оазис на карту. Центр и размер
         # зависят от seed, поэтому мультиплеер и сохранения видят ту же
@@ -201,6 +204,14 @@ class WorldGenerator:
 
         progress(0.9, "Adding starting resources", "Генерация стартовых месторождений...")
         self._generate_start_resources(grid)
+
+        progress(0.95, "Generating stone deposits", "Генерация залежей камня...")
+        self.generate_stone(
+            grid,
+            [(int(tree['wx'] // TILE_SIZE), int(tree['wy'] // TILE_SIZE))
+             for tree in trees_data],
+            [(colony['tx'], colony['ty']) for colony in colonies_data],
+        )
 
         progress(1.0, "World generation complete", "Мир готов!")
         log_success(
@@ -523,6 +534,33 @@ class WorldGenerator:
     # РЕСУРСНЫЕ ЖИЛЫ (через шум Перлина)
     # ================================================================
 
+    def generate_stone(self, grid: Grid, tree_tiles=(), colony_tiles=()) -> int:
+        """Разложить залежи камня поверх уже готового мира.
+
+        Камень кладётся последним и своим генератором случайных чисел, поэтому
+        остальной мир для того же сида не меняется ни на один тайл. Это же
+        позволяет добавить камень в мир из старого сохранения: деревья, ядра
+        колоний и всё, что построил игрок, остаются на месте.
+        """
+        blocked = set(tree_tiles)
+        for tx, ty in colony_tiles:
+            blocked.update((tx + dx, ty + dy)
+                           for dy in range(-3, 4) for dx in range(-3, 4))
+        main_rng = self.rng
+        self.rng = random.Random(f'stone-{self.seed}')
+        self._blocked_tiles = blocked
+        try:
+            placed = self._place_vein(
+                grid, self.spawn_x + 12, self.spawn_y - 14, TileType.STONE,
+                radius=5, amount=2000)
+            self._generate_resource_veins(
+                grid, TileType.STONE, WORLD_GEN['stone_clusters'],
+                scale=0.08, threshold=0.61)
+        finally:
+            self.rng = main_rng
+            self._blocked_tiles = frozenset()
+        return placed
+
     def _place_resource_patch(self, grid: Grid, cx: int, cy: int,
                               tile_type: int, radius: float, amount: int,
                               scale: float = 0.08,
@@ -561,6 +599,8 @@ class WorldGenerator:
                 tile = row[tx - chunk_cx * CHUNK_SIZE]
                 if (tile.is_water or
                         tile.biome == BiomeType.GREEN or
+                        tile.building is not None or
+                        (tx, ty) in self._blocked_tiles or
                         tile.tile_type not in (TileType.GROUND, tile_type)):
                     continue
 
@@ -612,7 +652,7 @@ class WorldGenerator:
         profile is deliberately restricted to solid ores: oil fields always
         use the rounded-patch generator.
         """
-        if tile_type not in (TileType.COAL, TileType.IRON, TileType.COPPER):
+        if tile_type not in SOLID_ORES:
             return 0
 
         amount_min = WORLD_GEN['resource_min_amount']

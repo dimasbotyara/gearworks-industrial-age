@@ -7,6 +7,7 @@ from config import Colors, ItemType, HOTBAR_SLOTS, MAX_STACK_SIZE
 from entities.inventory import ItemStack
 from entities.items import get_item_name, get_item_icon
 from renderer.lucide_icons import get_lucide_icon
+from ui.research_panel import ResearchPanel
 from utils import create_font, draw_text, draw_progress_bar
 
 
@@ -25,7 +26,7 @@ TEXT = {
         'hint': 'ЛКМ: взять / положить • ПКМ: половина • 1–8: выбрать / снять выбор • Z: выбросить • I / Esc: закрыть',
         'scroll': 'Колесо: прокрутка', 'no_recipes': 'Нет доступных рецептов',
         'equip_failed': 'Нет места для прежней экипировки',
-        'trash': 'Удалить', 'drop': 'Выбросить',
+        'research': 'Исследования', 'trash': 'Удалить', 'drop': 'Выбросить',
     },
     'en': {
         'inventory': 'INVENTORY', 'craft': 'HAND CRAFTING',
@@ -41,7 +42,7 @@ TEXT = {
         'hint': 'Left click: move • Right click: half • 1–8: select / deselect • Z: drop • I / Esc: close',
         'scroll': 'Mouse wheel: scroll', 'no_recipes': 'No craftable recipes',
         'equip_failed': 'No room for previous equipment',
-        'trash': 'Delete', 'drop': 'Drop',
+        'research': 'Research', 'trash': 'Delete', 'drop': 'Drop',
     },
 }
 
@@ -60,6 +61,7 @@ EQUIPMENT_ICONS = {
 class InventoryUI:
     def __init__(self, game):
         self.game = game
+        self.research = ResearchPanel(game)
         self.refresh_fonts()
         self.recipe_scroll = 0
         self.only_craftable = False
@@ -75,6 +77,7 @@ class InventoryUI:
         self.font_small_bold = create_font(12, bold=True)
         self.font_tiny = create_font(10)
         self.font_title = create_font(18, bold=True)
+        self.research.refresh_fonts()
 
     def text(self, key):
         return TEXT.get(self.game.settings.get('language', 'en'), TEXT['en'])[key]
@@ -133,6 +136,13 @@ class InventoryUI:
         else:
             craft_y = top + 78
             detail_h, queue_h = 112, 62
+        # Кнопка исследований занимает пустой угол заголовка крафта. На узком
+        # окне от неё остаётся одна иконка.
+        title_w = self.font_title.size(self.text('craft'))[0]
+        research_w = min(self.font_small.size(self.text('research'))[0] + 40,
+                         right_w - title_w - 36)
+        if research_w < 70:
+            research_w = 28
         list_h = max(28, bottom - craft_y - detail_h - queue_h - 18)
         row_h = 30
         per_page = max(1, list_h // row_h)
@@ -147,6 +157,8 @@ class InventoryUI:
                                  (left.w - 30) // 2, 32),
             'drop': pygame.Rect(left.centerx + 3, button_y,
                                 (left.w - 30) // 2, 32),
+            'research': pygame.Rect(right.right - 12 - research_w, top + 7,
+                                    research_w, 26),
             'filter': pygame.Rect(right_x + 12, top + 38,
                                   min(150, right_w - 24), 27),
             'list': pygame.Rect(right_x + 12, craft_y,
@@ -209,6 +221,9 @@ class InventoryUI:
         return True
 
     def handle_input(self, inp, player):
+        if self.research.visible:
+            self.research.handle_input(inp)
+            return
         layout = self._layout()
         recipes = self._recipes(player)
         self._clamp_scroll(recipes, layout)
@@ -231,6 +246,8 @@ class InventoryUI:
             elif layout['drop'].collidepoint(pos):
                 if not cursor.is_empty():
                     self._drop_cursor_stack(player)
+            elif layout['research'].collidepoint(pos):
+                self.research.open()
             elif layout['filter'].collidepoint(pos):
                 self.only_craftable = not self.only_craftable
                 self.recipe_scroll = 0
@@ -271,7 +288,9 @@ class InventoryUI:
             # Режим строительства следует за выбранным стеком: перенос
             # предметов в инвентаре не должен оставлять «залипший» призрак
             # или терять его, когда стек снова наполнен.
-            sync_build(getattr(player, 'selected_item', None))
+            driving = getattr(player, 'in_vehicle', None) is not None
+            sync_build(None if driving
+                       else getattr(player, 'selected_item', None))
 
     def _left_click_inventory(self, player, index):
         cursor = self._cursor(player)
@@ -393,7 +412,32 @@ class InventoryUI:
         self._set_equipment(player, attr, item_type)
         self.message = ''
 
+    def _render_research_button(self, surface, rect):
+        hovered = rect.collidepoint(self.game.input.mouse_screen)
+        research = getattr(self.game, 'research', None)
+        active = bool(research and research.current_research)
+        pygame.draw.rect(surface, Colors.UI_BUTTON_HOVER if hovered
+                         else Colors.UI_SLOT_EMPTY, rect, border_radius=4)
+        pygame.draw.rect(surface, Colors.UI_HIGHLIGHT if hovered or active
+                         else Colors.UI_BORDER, rect, 1, border_radius=4)
+        icon = get_lucide_icon('flask-conical', 16, Colors.UI_HIGHLIGHT)
+        if icon is not None:
+            surface.blit(icon, (rect.x + 6, rect.centery - 8))
+        if rect.w > 40:
+            draw_text(surface, self.text('research'), rect.x + 28,
+                      rect.centery, self.font_small, Colors.UI_TEXT,
+                      anchor='midleft')
+        if active:
+            # Тонкая полоска: сколько уже изучено
+            width = round((rect.w - 8)
+                          * research.get_progress_fraction())
+            pygame.draw.rect(surface, Colors.UI_HIGHLIGHT,
+                             (rect.x + 4, rect.bottom - 3, width, 2))
+
     def render(self, surface, player):
+        if self.research.visible:
+            self.research.render(surface)
+            return
         sw, sh = surface.get_size()
         layout = self._layout()
         recipes = self._recipes(player)
@@ -416,6 +460,7 @@ class InventoryUI:
                   self.font_title, Colors.UI_HIGHLIGHT)
         draw_text(surface, self.text('craft'), right.x + 12, right.y + 10,
                   self.font_title, Colors.UI_HIGHLIGHT)
+        self._render_research_button(surface, layout['research'])
 
         selected_hotbar = getattr(player, 'selected_hotbar_slot', -1)
         for i, stack in enumerate(player.inventory.slots):

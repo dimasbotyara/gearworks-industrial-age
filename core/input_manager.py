@@ -9,7 +9,7 @@ Backspace, Tab, цифры быстрого доступа, F10) остаютс�
 """
 import pygame
 from config import (
-    Direction, ItemType, TILE_SIZE, BUILDING_SIZES, DEFAULT_KEYBINDS
+    Direction, ItemType, TILE_SIZE, PLACEABLE_SIZES, DEFAULT_KEYBINDS
 )
 
 # ============================================================
@@ -376,7 +376,7 @@ class InputManager:
 
     def _update_build_ghost(self):
         """Обновить позицию призрака строительства."""
-        size = BUILDING_SIZES.get(self.build_item, (1, 1))
+        size = PLACEABLE_SIZES.get(self.build_item, (1, 1))
         w, h = size
         if self.build_rotation in (Direction.EAST, Direction.WEST):
             w, h = h, w
@@ -403,7 +403,7 @@ class InputManager:
         включает призрак: раньше после сноса «залипший» флаг отмены
         не давал ему вернуться.
         """
-        buildable = bool(item_type) and item_type in BUILDING_SIZES
+        buildable = bool(item_type) and item_type in PLACEABLE_SIZES
         self.build_item = item_type if buildable else None
 
     def start_text_input(self, initial_text: str = "",

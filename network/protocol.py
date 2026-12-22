@@ -38,6 +38,7 @@ class MessageType:
     CHEST_TRANSFER = 34     # Client -> Host atomic chest insert/take request
     CHEST_TRANSFER_RESULT = 35  # Host -> Client result + authoritative rev
     CHEST_SYNC = 36         # Host -> All authoritative chest snapshot
+    VEHICLE_STATE = 38      # Машина: поставлена, едет, стоит или убрана
     SIGN_UPDATE = 37        # Sign text update (client->host->all or host->all)
 
     # Чат
@@ -47,6 +48,8 @@ class MessageType:
     RESEARCH_COMPLETE = 50
     ROCKET_LAUNCH = 51
     GAME_OVER = 52
+    RESEARCH_SELECT = 54    # Клиент -> хост: выбрано исследование
+    RESEARCH_SYNC = 55      # Хост -> все: прогресс исследований
     CHEATS_STATE = 53       # Читы включены (уведомление для всех игроков)
 
     # Пинг
@@ -125,6 +128,18 @@ def make_shoot(player_id: str, x: float, y: float,
         'x': round(x, 1), 'y': round(y, 1),
         'a': round(angle, 3), 'w': weapon,
     })
+
+
+def remote_shot(data: dict, owner: str) -> dict:
+    """Параметры пули по сообщению SHOOT от другого игрока."""
+    from config import (TANK_CANNON_DAMAGE, TANK_SHELL_RADIUS,
+                        TANK_SHELL_SPEED)
+    shot = {'x': data['x'], 'y': data['y'], 'angle': data['a'],
+            'damage': 8, 'speed': 600, 'owner': owner}
+    if data.get('w') == 'tank_cannon':
+        shot.update(damage=TANK_CANNON_DAMAGE, speed=TANK_SHELL_SPEED,
+                    explosive=True, explosion_radius=TANK_SHELL_RADIUS)
+    return shot
 
 
 def make_chat(player_id: str, nickname: str, text: str) -> bytes:

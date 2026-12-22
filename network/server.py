@@ -11,6 +11,7 @@ import websockets
 from network.protocol import (
     MessageType, encode, decode,
     make_build, make_chat, make_chest_sync, make_sign_update,
+    remote_shot,
 )
 from config import MAX_STACK_SIZE
 from network.discovery import LanBeacon
@@ -33,6 +34,7 @@ class GameServer:
         self.clients = {}       # websocket -> {'id': str, 'nickname': str, ...}
         self.player_states = {} # player_id -> {x, y, angle, hp, ...}
         self._render_players = {}
+        self._last_research = None  # последний разосланный прогресс
         self._outbound = []     # байтовые сообщения хоста -> рассылка клиентам
         if not hasattr(game, 'multiplayer_inventories'):
             game.multiplayer_inventories = {}
@@ -180,6 +182,8 @@ class GameServer:
             stop_worker = getattr(self.game, 'stop_remote_demolition', None)
             if callable(stop_worker):
                 stop_worker(client_id)
+            if getattr(self.game, 'vehicles', None):
+                self.game.vehicles.release_driver(client_id)
             leave_msg = encode(MessageType.PLAYER_LEAVE, {'id': client_id})
             await self._broadcast(leave_msg, exclude=websocket)
             self.clients.pop(websocket, None)
@@ -279,6 +283,21 @@ class GameServer:
             broadcast_msg = self._apply_sign_update(client_id, data)
             if broadcast_msg is not None:
                 await self._broadcast(broadcast_msg, exclude=websocket)
+
+        elif msg_type == MessageType.VEHICLE_STATE:
+            if self._apply_vehicle_state(client_id, data):
+                await self._broadcast(
+                    encode(MessageType.VEHICLE_STATE, dict(data, id=client_id)),
+                    exclude=websocket)
+
+        elif msg_type == MessageType.RESEARCH_SELECT:
+            research = getattr(self.game, 'research', None)
+            if research is not None:
+                key = data.get('key')
+                if key is None:
+                    research.cancel_research()
+                else:
+                    research.select_research(str(key))
 
         elif msg_type == MessageType.SHOOT:
             self._apply_shoot(data)
@@ -531,6 +550,7 @@ class GameServer:
                 if getattr(self.game, 'power_grid', None) else {}
             ),
             'research': self.game.research.to_dict(),
+            'vehicles': self._vehicle_snapshot(),
             'biters': self.game.biters.to_dict() if self.game.biters else {},
             'seed': (self.game.world_meta or {}).get('seed'),
             'cheats_enabled': bool(
@@ -573,6 +593,12 @@ class GameServer:
 
             if biter_timer >= 1.0:
                 biter_timer = 0.0
+                if getattr(self.game, 'research', None):
+                    research = self.game.research.to_dict()
+                    if research != self._last_research:
+                        self._last_research = research
+                        await self._broadcast(
+                            encode(MessageType.RESEARCH_SYNC, research))
                 if self.game.biters:
                     biter_data = {
                         # Keep the legacy key for older clients, while the
@@ -727,15 +753,34 @@ class GameServer:
         })
         return True
 
+    def _apply_vehicle_state(self, client_id: str, data: dict) -> bool:
+        vehicles = getattr(self.game, 'vehicles', None)
+        if vehicles is None:
+            return False
+        try:
+            vehicles.apply_net(data['vehicle'],
+                               client_id if data.get('driving') else None,
+                               gone=bool(data.get('gone')))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            logger.warning("Ignored a malformed vehicle update from %s.",
+                           client_id)
+            return False
+        return True
+
+    def _vehicle_snapshot(self) -> list:
+        """Все машины мира и кто за рулём — для нового игрока."""
+        vehicles = getattr(self.game, 'vehicles', None)
+        return [
+            dict(vehicle.to_net(with_inventory=True),
+                 driver=('host' if vehicle.driver is not None
+                         else vehicle.remote_driver))
+            for vehicle in (vehicles.vehicles if vehicles else ())
+            if vehicle.alive
+        ]
+
     def _apply_shoot(self, data):
-        import math
-        bullet_data = {
-            'x': data['x'], 'y': data['y'],
-            'angle': data['a'],
-            'damage': 8, 'speed': 600,
-            'owner': data.get('id', 'remote'),
-        }
-        self.game.combat.fire_bullet(bullet_data)
+        self.game.combat.fire_bullet(
+            remote_shot(data, data.get('id', 'remote')))
 
     def get_player_count(self) -> int:
         return len(self.clients)

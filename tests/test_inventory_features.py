@@ -331,7 +331,7 @@ class InventoryFeatureTests(unittest.TestCase):
                 'save.save_system.SAVE_DIR', Path(temp)):
             self.assertTrue(SaveSystem().save('drop-test.json', game))
             data = json.loads((Path(temp) / 'drop-test.json').read_text())
-        self.assertEqual(data['version'], 4)
+        self.assertEqual(data['version'], 5)
         self.assertEqual(data['dropped_items'][0]['type'], ItemType.COAL)
         self.assertEqual(data['dropped_items'][0]['count'], 3)
         self.assertEqual(data['player']['axe'], ItemType.AXE)

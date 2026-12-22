@@ -1182,21 +1182,32 @@ def _cmd_victory(ctx: ConsoleContext, args: list):
 
 
 def _cmd_car(ctx: ConsoleContext, args: list):
+    from entities.items import get_item_name
     from entities.vehicles import Car
     game = ctx.game
     x, y = game.camera.screen_to_world(*game.input.mouse_screen)
-    game.vehicles.add_vehicle(Car(x, y))
+    vehicle = Car(x, y)
+    vehicle.add_fuel(vehicle.fuel_max)
+    vehicle.inventory.add_item(ItemType.AMMO_NORMAL, 100)
+    game.vehicles.add_vehicle(vehicle)
+    game._sync_vehicle(vehicle)
     ctx.out("console_vehicle_spawned", "success",
-            name=ItemType.CAR)
+            name=get_item_name(ItemType.CAR))
 
 
 def _cmd_tank(ctx: ConsoleContext, args: list):
+    from entities.items import get_item_name
     from entities.vehicles import Tank
     game = ctx.game
     x, y = game.camera.screen_to_world(*game.input.mouse_screen)
-    game.vehicles.add_vehicle(Tank(x, y))
+    vehicle = Tank(x, y)
+    vehicle.add_fuel(vehicle.fuel_max)
+    vehicle.inventory.add_item(ItemType.TANK_SHELL, 25)
+    vehicle.inventory.add_item(ItemType.AMMO_NORMAL, 100)
+    game.vehicles.add_vehicle(vehicle)
+    game._sync_vehicle(vehicle)
     ctx.out("console_vehicle_spawned", "success",
-            name=ItemType.TANK)
+            name=get_item_name(ItemType.TANK))
 
 
 # ============================================================

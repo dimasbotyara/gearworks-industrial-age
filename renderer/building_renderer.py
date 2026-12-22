@@ -7,7 +7,8 @@ renderer/building_renderer.py — УЛУЧШЕННЫЙ централизова�
 import pygame
 import math
 from config import (
-    Colors, TILE_SIZE, Direction, BUILDING_SIZES, ItemType
+    Colors, TILE_SIZE, Direction, PLACEABLE_SIZES, VEHICLE_SIZES,
+    ItemType
 )
 from renderer.primitives import *
 from buildings.conveyor import Conveyor, Splitter
@@ -24,6 +25,7 @@ from buildings.sign import Sign
 from buildings.boiler import Boiler
 from buildings.steam_turbine import SteamTurbine
 from buildings.turrets import GunTurret, LaserTurret, FlameTurret
+from entities.vehicle_sprites import draw_vehicle
 from entities.items import get_item_name, ITEM_ICON_COLORS
 from utils import draw_text, create_font, draw_progress_bar
 
@@ -441,7 +443,7 @@ class BuildingRenderer:
         - Зона покрытия (для ЛЭП)
         - Радиус добычи (для буров)
         """
-        size = BUILDING_SIZES.get(item_type, (1, 1))
+        size = PLACEABLE_SIZES.get(item_type, (1, 1))
         w, h = size
         if rotation in (Direction.EAST, Direction.WEST):
             w, h = h, w
@@ -485,12 +487,20 @@ class BuildingRenderer:
         ghost_surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
         ghost_surf.fill(ghost_color)
 
-        # Рисуем упрощённый силуэт здания
-        icon_color = ITEM_ICON_COLORS.get(item_type, Colors.STEEL)
-        inner_color = (*icon_color, ghost_alpha + 40)
-        margin = max(2, sw // 8)
-        pygame.draw.rect(ghost_surf, inner_color,
-                         (margin, margin, sw - margin * 2, sh - margin * 2))
+        if item_type in VEHICLE_SIZES:
+            # Машина видна целиком: понятно, куда она встанет носом
+            ddx, ddy = Direction.DELTA[rotation]
+            heading = math.atan2(ddy, ddx)
+            draw_vehicle(ghost_surf, item_type, sw / 2, sh / 2,
+                         heading, heading, camera.zoom)
+            ghost_surf.set_alpha(190 if can_place else 110)
+        else:
+            # Рисуем упрощённый силуэт здания
+            icon_color = ITEM_ICON_COLORS.get(item_type, Colors.STEEL)
+            inner_color = (*icon_color, ghost_alpha + 40)
+            margin = max(2, sw // 8)
+            pygame.draw.rect(ghost_surf, inner_color,
+                             (margin, margin, sw - margin * 2, sh - margin * 2))
 
         surface.blit(ghost_surf, (isx, isy))
 

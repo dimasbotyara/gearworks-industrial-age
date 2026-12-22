@@ -13,7 +13,8 @@ Gearworks is a work-in-progress, top-down factory game written in Python with
 - ⛏️ A generated world with resources, water, forests and mycelid colonies.
 - 🏗️ Buildings, conveyors, inserters, furnaces and assemblers for production.
 - ⚡ Power networks and fluid systems, including boilers, pipes and oil buildings.
-- 🧪 Research, science packs and rocket-related recipes.
+- 🧪 Research, science packs and rocket-related recipes: the **Research** button in the inventory opens the technology list, laboratories do the rest.
+- 🚗 A drivable car and tank with fuel, ammo and their own gauges.
 - 🧬 Mycelids: physical organic cores, settlement levels, distinct defenders, and pink biomass that claims terrain cells.
 - 🎒 An inventory, hand-crafting queue, equipment and world saves.
 - ⚙️ A tabbed settings screen: graphics quality and particle presets, display and audio options, interface scale, silent auto-saving, per-tab reset — and fully rebindable controls shown with key caps.
@@ -118,7 +119,7 @@ GPU, which makes hardware-specific bug reports much easier. Set `NO_COLOR=1` to 
 | **Z** (tap / hold) | Drop one item from the selected hotbar slot; keep it held for 0.3 s to dump the whole stack at once |
 | **R** / **Q** | Rotate the selected building / pick a building under the cursor |
 | **Mouse wheel** | Zoom in the world; scroll the recipe list in inventory |
-| **Space** | Shoot |
+| **Space** | Shoot; machine gun in a car or tank |
 | **F5** / **F9** | Quick save / quick load |
 | **F11** / **Esc** | Toggle fullscreen / pause or close a panel |
 
@@ -130,6 +131,13 @@ slot holds a building. Esc only pauses, and right click dismantles
 instead of leaving build mode — you leave it by picking another item or
 slot. Pick a building up into the selected slot and the ghost arms
 itself, with no slot switching needed.
+
+🚗 A car or tank is placed from the hotbar like a building. **E** gets in and
+out, **WASD** drives, the **left button** fires the main weapon (tank: cannon,
+car: machine gun). It burns coal and uses ammo from your inventory, so carry
+both. Hold the right button over an empty vehicle to pick it up again.
+
+🧱 Turrets fire over your walls, so defences can stand behind them.
 
 ⛏️ Mining progress is remembered Factorio-style: let go of a tree
 or an ore tile and come back to it later to keep the damage you already

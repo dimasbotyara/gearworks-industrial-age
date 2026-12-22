@@ -72,6 +72,11 @@ class ResearchSystem:
         self.current_data = RESEARCH_TREE[key]
         return True
 
+    def cancel_research(self):
+        """Отложить текущее исследование; потраченные колбы не пропадают."""
+        self.current_research = None
+        self.current_data = None
+
     def get_current_research(self) -> dict:
         """Получить данные текущего исследования (для лабораторий)."""
         if self.current_research is None:

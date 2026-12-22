@@ -3,7 +3,7 @@ world/tile.py — Тайл: одна клетка сетки мира.
 Хранит тип поверхности, количество ресурса, глубину воды.
 """
 import math
-from config import TileType, BiomeType, Colors
+from config import TileType, BiomeType, Colors, SOLID_ORES
 
 
 # Kept for resource backgrounds: unlike ground, ore color variation is
@@ -47,6 +47,7 @@ TILE_BASE_COLORS = {
     TileType.COAL:    Colors.COAL,
     TileType.IRON:    Colors.IRON_ORE,
     TileType.COPPER:  Colors.COPPER_ORE,
+    TileType.STONE:   Colors.STONE_ORE,
     TileType.OIL:     Colors.OIL,
     TileType.TREE:    Colors.GROUND,
 }
@@ -293,9 +294,8 @@ class Tile:
         return self.resource_max > 0 and self.resource_amount <= 0
 
     def is_resource(self) -> bool:
-        return self.tile_type in (
-            TileType.COAL, TileType.IRON, TileType.COPPER, TileType.OIL
-        )
+        return (self.tile_type in SOLID_ORES
+                or self.tile_type == TileType.OIL)
 
     def is_passable(self) -> bool:
         return not self.is_water and self.building is None

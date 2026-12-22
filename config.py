@@ -63,6 +63,8 @@ class Colors:
     IRON_SHINE = (170, 165, 160)
     COPPER_ORE = (140, 85, 45)
     COPPER_SHINE = (165, 105, 55)
+    STONE_ORE = (150, 137, 104)
+    STONE_SHINE = (196, 184, 150)
     WATER = (36, 88, 122)
     WATER_LIGHT = (70, 140, 165)
     WATER_POLLUTED = (45, 95, 80)
@@ -191,6 +193,7 @@ class TileType:
     COPPER = 4
     OIL = 5
     TREE = 6
+    STONE = 7
 
 
 class BiomeType:
@@ -300,6 +303,17 @@ class ItemType:
 
 
 # ============================================================
+# ТВЁРДЫЕ РУДЫ: тайл → предмет, который даёт кирка или бур
+# ============================================================
+ORE_ITEMS = {
+    TileType.COAL: ItemType.COAL,
+    TileType.IRON: ItemType.IRON_ORE,
+    TileType.COPPER: ItemType.COPPER_ORE,
+    TileType.STONE: ItemType.STONE,
+}
+SOLID_ORES = tuple(ORE_ITEMS)
+
+# ============================================================
 # РАЗМЕРЫ ЗДАНИЙ (в тайлах: (ширина, высота))
 # ============================================================
 BUILDING_SIZES = {
@@ -335,6 +349,14 @@ BUILDING_SIZES = {
     ItemType.TRAIN_STATION: (3, 2),
     ItemType.ROCKET_SILO: (5, 5),
 }
+
+# Транспорт ставится как здание, но в сетку не попадает: после установки
+# это свободно движущееся тело.
+VEHICLE_SIZES = {
+    ItemType.CAR: (2, 2),
+    ItemType.TANK: (3, 3),
+}
+PLACEABLE_SIZES = {**BUILDING_SIZES, **VEHICLE_SIZES}
 
 # ============================================================
 # ПАРАМЕТРЫ ЭНЕРГОСЕТИ
@@ -498,6 +520,13 @@ TANK_HEALTH = 1000
 TANK_FUEL_CONSUMPTION = 1.0
 TANK_CANNON_DAMAGE = 100
 TANK_CRUSH_DAMAGE = 30
+TANK_SHELL_SPEED = 500
+TANK_SHELL_RADIUS = 3 * TILE_SIZE
+
+# Сколько единиц топлива даёт один уголь.
+VEHICLE_FUEL_PER_COAL = 5.0
+# Сколько секунд держать ПКМ, чтобы забрать пустой транспорт в инвентарь.
+VEHICLE_PICKUP_SECONDS = 1.0
 
 TRAIN_SPEED = 300
 TRAIN_HEALTH = 500
@@ -1444,6 +1473,7 @@ WORLD_GEN = {
     "iron_clusters": 35,
     "copper_clusters": 25,
     "oil_clusters": 8,
+    "stone_clusters": 24,
     # Вода теперь заметно реже; отдельные зелёные биомы получают
     # собственный более низкий порог и остаются «влажными».
     "water_lakes": 10,
