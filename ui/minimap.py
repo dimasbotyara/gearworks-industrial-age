@@ -133,8 +133,7 @@ class Minimap:
                     tile = chunk.tiles[ly][lx]
                     if tile.tile_type == TileType.WATER:
                         has_water = True
-                    elif tile.tile_type in (TileType.COAL, TileType.IRON,
-                                            TileType.COPPER, TileType.OIL):
+                    elif tile.is_resource():
                         has_resource = True
 
             px = int(cx * CHUNK_SIZE * scale)

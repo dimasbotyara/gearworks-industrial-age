@@ -7,7 +7,7 @@ import pygame
 from config import (
     Colors, TILE_SIZE, PLAYER_SPEED, PLAYER_HEALTH,
     PLAYER_INVENTORY_SIZE, PLAYER_MINING_SPEED, PLAYER_MINING_RANGE,
-    ItemType, Direction, STARTING_ITEMS, TileType, HOTBAR_SLOTS
+    ItemType, Direction, STARTING_ITEMS, ORE_ITEMS, HOTBAR_SLOTS
 )
 from entities.inventory import Inventory, ItemStack
 from utils import normalize, clamp, world_to_tile, distance
@@ -170,6 +170,10 @@ class Player:
         if self.in_vehicle:
             self.x = self.in_vehicle.x
             self.y = self.in_vehicle.y
+            self.angle = self.in_vehicle.turret_angle
+            # Остальная логика ходьбы не нужна, но таймеры идти обязаны
+            self.invincible_timer = max(0.0, self.invincible_timer - dt)
+            self.shoot_timer = max(0.0, self.shoot_timer - dt)
             return
 
         # Направление к мыши
@@ -395,12 +399,7 @@ class Player:
             amount = random.randint(1, max(1, target.radius // 5))
         elif hasattr(target, 'tile_type'):
             tile = target
-            item_map = {
-                TileType.COAL: ItemType.COAL,
-                TileType.IRON: ItemType.IRON_ORE,
-                TileType.COPPER: ItemType.COPPER_ORE,
-            }
-            item_type = item_map.get(tile.tile_type)
+            item_type = ORE_ITEMS.get(tile.tile_type)
             if item_type:
                 amount = random.randint(1, 3)
                 amount = min(amount, tile.resource_amount)
@@ -526,6 +525,10 @@ class Player:
 
     def take_damage(self, amount: float, source=None):
         if self.god_mode:
+            return
+        if self.in_vehicle and self.in_vehicle.alive:
+            # Кабина закрыта: удар принимает машина, пока она цела
+            self.in_vehicle.take_damage(amount, source)
             return
         if self.invincible_timer > 0:
             return
@@ -718,7 +721,8 @@ class Player:
     def exit_vehicle(self):
         if self.in_vehicle:
             self.in_vehicle.driver = None
-            self.x = self.in_vehicle.x + 40
+            self.x = (self.in_vehicle.x + self.in_vehicle.collision_radius
+                      + self.radius + 4)
             self.y = self.in_vehicle.y
             self.in_vehicle = None
 

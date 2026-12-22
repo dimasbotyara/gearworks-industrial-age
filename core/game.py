@@ -9,9 +9,9 @@ import time
 import pygame
 from config import (
     TILE_SIZE, Direction, ItemType,
-    BUILDING_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
+    PLACEABLE_SIZES, Colors, BUILDING_MINE_TIMES, PLAYER_BUILD_RANGE,
     PLAYER_MINING_RANGE, COLONY_MANUAL_MINE_SECONDS, HOTBAR_SLOTS,
-    GAME_VERSION_LABEL
+    GAME_VERSION_LABEL, VEHICLE_FUEL_PER_COAL, VEHICLE_PICKUP_SECONDS
 )
 from core.system_info import collect_system_info, format_overlay_lines
 from core.camera import Camera
@@ -20,7 +20,7 @@ from core.sound_manager import SoundManager
 from entities.player import Player
 from entities.dropped_items import DroppedItemManager, PICKUP_RADIUS
 from entities.building_inventory import building_dismantle_contents
-from entities.vehicles import VehicleManager, Car, Tank
+from entities.vehicles import VEHICLE_CLASSES, VehicleManager, Tank
 from world.grid import Grid
 from world.world_gen import WorldGenerator
 from world.trees import TreeManager
@@ -54,7 +54,7 @@ from buildings.rails import Rail, TrainStation
 from buildings.rocket_silo import RocketSilo
 from renderer.lucide_icons import get_lucide_icon
 from utils import draw_text, create_font, draw_progress_bar, scale_ui, distance_tile
-from core.translations import t
+from core.translations import research_name, t
 
 
 logger = logging.getLogger("gearworks.game")
@@ -88,6 +88,8 @@ UNSTICK_DELAY_SECONDS = 2.0
 # Насколько далеко может «выбросить» спасение. Жёсткий предел: никаких
 # телепортов на сотни клеток — только соседняя свободная земля.
 UNSTICK_SEARCH_TILES = 6
+# До борта машины не дальше стольких пикселей, чтобы сесть.
+VEHICLE_REACH = 44
 # Пауза после спасения, чтобы перенос нельзя было спамить.
 UNSTICK_COOLDOWN_SECONDS = 3.0
 # Если вокруг игрока есть хотя бы столько проходимых клеток подряд, он не
@@ -194,6 +196,15 @@ class Game:
         # а update() сохраняет их с небольшой задержкой (дебаунс).
         self._settings_save_pending = False
         self._settings_save_timer = 0.0
+
+        # Короткое сообщение поверх мира: «нет снарядов», «изучено» и т.п.
+        self.notice_text = ''
+        self.notice_color = Colors.YELLOW_WARN
+        self.notice_timer = 0.0
+        # Пустая машина, которую игрок забирает правой кнопкой
+        self._vehicle_pickup_target = None
+        self._vehicle_sync_timer = 0.0
+        self._vehicle_trigger_held = False
 
         # Ввод (привязки клавиш читаются из settings["keybinds"])
         self.input = InputManager(settings)
@@ -681,7 +692,11 @@ class Game:
             if self.input.is_action('drop_item'):
                 if not self._drop_cursor_item(self.player):
                     self._drop_selected_item()
-            if self.input.is_action('escape') or self.input.is_action('inventory'):
+            if (self.input.is_action('escape')
+                    and self.inventory_ui.research.visible):
+                self.inventory_ui.research.close()
+            elif self.input.is_action('escape') or self.input.is_action('inventory'):
+                self.inventory_ui.research.close()
                 self._close_inventory()
             else:
                 self.inventory_ui.handle_input(self.input, self.player)
@@ -743,7 +758,9 @@ class Game:
         # Режим строительства всегда следует за выбранным стеком: опустевший
         # стек убирает призрак, а снова наполненный — возвращает его, без
         # повторного переключения слота (раньше выбор «залипал» без постройки).
-        self.input.sync_build_selection(item_type)
+        # Из машины не строят: иначе ЛКМ ставила бы здание вместо выстрела.
+        self.input.sync_build_selection(
+            None if self.player.in_vehicle else item_type)
         return item_type
 
     def _drop_cursor_item(self, player=None) -> bool:
@@ -864,19 +881,18 @@ class Game:
 
         # Инвентарь (I) или взаимодействие (E)
         if inp.is_action('inventory'):
-            if not self.player.in_vehicle:
-                self.state = GameState.INVENTORY
-                return
+            self.state = GameState.INVENTORY
+            return
 
         if inp.is_action('interact'):
             if self.player.in_vehicle:
-                self.player.exit_vehicle()
+                self._leave_vehicle()
             else:
-                vehicle = self.vehicles.get_vehicle_at(
-                    self.player.x, self.player.y, 50
+                vehicle = self.vehicles.get_reachable(
+                    self.player.x, self.player.y, VEHICLE_REACH
                 )
                 if vehicle:
-                    self.player.enter_vehicle(vehicle)
+                    self._enter_vehicle(vehicle)
                 else:
                     tx, ty = inp.mouse_tile
                     building = self.grid.get_building_at(tx, ty)
@@ -940,15 +956,13 @@ class Game:
             self._handle_hotbar(hotbar)
 
         selected = self.player.selected_item
-        if inp.is_action('shoot') and (
-                self.player.in_vehicle or
+        if self.player.in_vehicle:
+            self._handle_vehicle_weapons(hotbar_clicked)
+        elif (inp.is_action('shoot') and
                 self.player.weapon in (ItemType.PISTOL, ItemType.RIFLE)):
-            self._handle_shooting(temporary=not bool(self.player.in_vehicle))
+            self._handle_shooting(temporary=True)
         elif inp.mouse_left and not inp.build_item and not hotbar_clicked:
-            if self.player.in_vehicle:
-                if inp.mouse_left_pressed:
-                    self._handle_shooting()
-            elif selected in (ItemType.PISTOL, ItemType.RIFLE):
+            if selected in (ItemType.PISTOL, ItemType.RIFLE):
                 # Pistols fire once per click; rifles keep firing while held.
                 if inp.mouse_left_pressed or selected == ItemType.RIFLE:
                     self._handle_shooting()
@@ -971,6 +985,7 @@ class Game:
             self.last_built_tile = None
             self._build_drag_active = False
 
+        self._vehicle_pickup_target = None
         # ПКМ — снос / добыча; ЛКМ с выбранным инструментом добывает природу.
         if inp.mouse_right:
             is_drag = not inp.mouse_right_pressed
@@ -1011,16 +1026,7 @@ class Game:
     def _handle_shooting(self, temporary=False):
         """Fire a weapon, optionally drawing it only for the brief space-shot window."""
         if self.player.in_vehicle:
-            vehicle = self.player.in_vehicle
-            wx, wy = self.input.mouse_world
-            bullet_data = vehicle.shoot(wx, wy)
-            if bullet_data:
-                self.combat.fire_bullet(bullet_data)
-                if isinstance(vehicle, Tank):
-                    self.sound.play('tank_cannon')
-                else:
-                    self.sound.play('pistol_shot')
-                self._sync_shot(bullet_data, 'vehicle')
+            self._fire_vehicle_weapon()
         else:
             bullet_data = self.player.shoot()
             if bullet_data:
@@ -1037,6 +1043,162 @@ class Game:
                     rifle=(weapon == ItemType.RIFLE)
                 )
                 self._sync_shot(bullet_data, weapon or 'pistol')
+
+    def _handle_vehicle_weapons(self, hotbar_clicked: bool):
+        """ЛКМ — главное оружие машины, пробел — пулемёт. Можно удерживать."""
+        inp = self.input
+        if inp.mouse_left_pressed:
+            # Зажатая на хотбаре кнопка не должна стрелять после увода мыши.
+            self._vehicle_trigger_held = not hotbar_clicked
+        elif not inp.mouse_left:
+            self._vehicle_trigger_held = False
+        if self._vehicle_trigger_held:
+            self._fire_vehicle_weapon(warn=inp.mouse_left_pressed)
+        if inp.is_action('shoot') or inp.is_action_held('shoot'):
+            self._fire_vehicle_weapon(secondary=True,
+                                      warn=inp.is_action('shoot'))
+
+    def _fire_vehicle_weapon(self, secondary=False, warn=True):
+        vehicle = self.player.in_vehicle
+        cannon = isinstance(vehicle, Tank) and not secondary
+        ammo = ItemType.TANK_SHELL if cannon else ItemType.AMMO_NORMAL
+        if vehicle.count_supply(ammo) <= 0:
+            if warn:
+                self.show_notice(
+                    t('vehicle_no_shells' if cannon else 'vehicle_no_ammo'),
+                    Colors.RED_WARN)
+                self.sound.play('ui_error')
+            return
+        fire = vehicle.shoot_secondary if secondary else vehicle.shoot
+        bullet_data = fire(*self.input.mouse_world)
+        if not bullet_data:
+            return
+        self.combat.fire_bullet(bullet_data)
+        self.sound.play('tank_cannon' if cannon else 'pistol_shot')
+        self._emit_shot_particles(bullet_data, bullet_data['angle'],
+                                  rifle=cannon)
+        self._sync_shot(bullet_data, 'tank_cannon' if cannon else 'vehicle')
+
+    def show_notice(self, text: str, color=Colors.YELLOW_WARN,
+                    duration: float = 2.5):
+        """Показать короткое сообщение в верхней части экрана."""
+        self.notice_text = text
+        self.notice_color = color
+        self.notice_timer = duration
+
+    # ---- Транспорт ----
+    def _enter_vehicle(self, vehicle):
+        self.player.stop_mining()
+        self.player.clear_active_tool()
+        self.player.clear_temporary_weapon()
+        self._cancel_demolish()
+        self.input.cancel_building()
+        self._vehicle_trigger_held = False
+        self.player.enter_vehicle(vehicle)
+        self._sync_vehicle(vehicle)
+        if vehicle.fuel <= 0 and vehicle.count_supply(ItemType.COAL) <= 0:
+            self.show_notice(t('vehicle_no_fuel'), Colors.RED_WARN)
+
+    def _leave_vehicle(self):
+        """Выйти рядом с бортом, но не в воду и не внутрь здания."""
+        player = self.player
+        vehicle = player.in_vehicle
+        player.exit_vehicle()
+        if (self.grid is not None and
+                self._body_is_blocked(player.x, player.y, player.radius)):
+            spot = self.find_safe_tile(vehicle.x, vehicle.y, player.radius,
+                                       ignore=player)
+            player.x, player.y = spot or (vehicle.x, vehicle.y)
+        self._sync_vehicle(vehicle)
+
+    def _place_vehicle(self, item_type, tx, ty, rotation):
+        """Поставить машину из инвентаря носом по направлению призрака."""
+        width, height = PLACEABLE_SIZES[item_type]
+        vehicle = VEHICLE_CLASSES[item_type](
+            (tx + width / 2) * TILE_SIZE, (ty + height / 2) * TILE_SIZE)
+        vehicle.face(rotation)
+        self.vehicles.add_vehicle(vehicle)
+        self.player.inventory.remove_item(item_type, 1)
+        self._sync_hotbar_selection()
+        self.sound.play('build_place')
+        self._sync_vehicle(vehicle)
+        self.show_notice(t('vehicle_placed'), Colors.UI_HIGHLIGHT)
+
+    def _find_vehicle_to_pick_up(self):
+        """Пустая машина под курсором, до которой игрок дотягивается."""
+        if self.player.in_vehicle or not self.vehicles:
+            return None
+        vehicle = self.vehicles.get_reachable(*self.input.mouse_world, 0)
+        if vehicle is None or math.hypot(
+                vehicle.x - self.player.x, vehicle.y - self.player.y) > (
+                PLAYER_MINING_RANGE * TILE_SIZE + vehicle.collision_radius):
+            return None
+        return vehicle
+
+    def _update_vehicle_pickup(self, dt):
+        """Удерживаемая ПКМ складывает пустую машину обратно в инвентарь."""
+        target = self._vehicle_pickup_target
+        for vehicle in self.vehicles.vehicles:
+            if vehicle is not target:
+                vehicle.pickup_progress = 0.0
+        if target is None:
+            return
+        target.pickup_progress += dt / VEHICLE_PICKUP_SECONDS
+        if target.pickup_progress < 1.0:
+            return
+        self._vehicle_pickup_target = None
+        self.vehicles.remove_vehicle(target)
+        contents = [(target.item_type, 1),
+                    (ItemType.COAL, int(target.fuel // VEHICLE_FUEL_PER_COAL))]
+        contents += [(stack.item_type, stack.count)
+                     for stack in target.inventory.slots
+                     if not stack.is_empty()]
+        for item_type, count in contents:
+            overflow = (self.player.inventory.add_item(item_type, count)
+                        if count > 0 else 0)
+            if overflow:
+                self._spawn_world_drop(item_type, overflow)
+        self._sync_hotbar_selection()
+        self._sync_vehicle(target, gone=True)
+
+    def _sync_vehicle(self, vehicle, gone=False):
+        """Рассказать остальным игрокам, где машина и кто за рулём."""
+        if not (self.network_client or self.network_server):
+            return
+        driving = vehicle.driver is not None
+        data = {'vehicle': vehicle.to_net(with_inventory=not driving),
+                'driving': driving, 'gone': gone}
+        if self.network_client:
+            self.network_client.send_vehicle(data)
+        else:
+            from network.protocol import MessageType, encode
+            self.network_server.queue_broadcast(
+                encode(MessageType.VEHICLE_STATE, dict(data, id='host')))
+
+    def _update_vehicle_sync(self, dt):
+        vehicle = self.player.in_vehicle
+        self._vehicle_sync_timer += dt
+        if vehicle is None or self._vehicle_sync_timer < 0.1:
+            return
+        self._vehicle_sync_timer = 0.0
+        self._sync_vehicle(vehicle)
+
+    # ---- Исследования ----
+    def choose_research(self, key) -> bool:
+        """Начать исследование; None — поставить текущее на паузу."""
+        if key is None:
+            self.research.cancel_research()
+        elif not self.research.select_research(key):
+            return False
+        if self.network_client:
+            self.network_client.send_research(key)
+        return True
+
+    def _announce_research(self, key):
+        self.sound.play('research_complete')
+        self.show_notice(
+            t('research_done').format(name=research_name(key)),
+            Colors.UI_HIGHLIGHT, 5.0)
 
     def _sync_shot(self, bullet_data: dict, weapon: str):
         """Показать выстрел остальным игрокам (и с клиента, и с хоста)."""
@@ -1071,7 +1233,7 @@ class Game:
         stack = player.inventory.slots[slot]
         item_type = None if stack.is_empty() else stack.item_type
         player.selected_item = item_type
-        if item_type in BUILDING_CLASSES:
+        if item_type in PLACEABLE_SIZES and not player.in_vehicle:
             self.input.select_building(item_type)
         return item_type is not None
 
@@ -1127,7 +1289,7 @@ class Game:
 
     def _footprint_rect(self, tx, ty, item_type, rotation=0):
         """Прямоугольник здания в мировых пикселях."""
-        w, h = BUILDING_SIZES.get(item_type, (1, 1))
+        w, h = PLACEABLE_SIZES.get(item_type, (1, 1))
         if rotation in (Direction.EAST, Direction.WEST):
             w, h = h, w
         left = tx * TILE_SIZE
@@ -1390,7 +1552,7 @@ class Game:
 
         rotation = inp.build_rotation
 
-        if item_type not in BUILDING_CLASSES:
+        if item_type not in PLACEABLE_SIZES:
             return
 
         # Проверяем наличие в инвентаре
@@ -1417,6 +1579,12 @@ class Game:
         if self.building_body_blocker(tx, ty, item_type, rotation):
             if not is_drag:
                 self.sound.play('ui_error')
+            return
+
+        if item_type in VEHICLE_CLASSES:
+            # Протянутая мышь не должна выставить колонну машин.
+            if not is_drag:
+                self._place_vehicle(item_type, tx, ty, rotation)
             return
 
         # Создаём здание
@@ -1467,6 +1635,14 @@ class Game:
     def _handle_right_click(self, is_drag=False):
         """RMB: use the required equipped tool on buildings or natural targets."""
         tx, ty = self.input.mouse_tile
+
+        vehicle = self._find_vehicle_to_pick_up()
+        if vehicle is not None:
+            self._cancel_demolish()
+            self.player.stop_mining()
+            self.player.clear_active_tool()
+            self._vehicle_pickup_target = vehicle
+            return
 
         # Colony cores and their structures require the axe; player-built
         # structures require the pickaxe. An unequipped tool cannot be
@@ -1553,7 +1729,7 @@ class Game:
     def _in_build_range(self, tx, ty, item_type=None, rotation=0) -> bool:
         """Distance from player to a building's nearest tile is bounded."""
         ptx, pty = self.player.get_tile_pos()
-        w, h = BUILDING_SIZES.get(item_type, (1, 1)) if item_type else (1, 1)
+        w, h = PLACEABLE_SIZES.get(item_type, (1, 1)) if item_type else (1, 1)
         if rotation in (Direction.EAST, Direction.WEST):
             w, h = h, w
         nx = max(tx, min(ptx, tx + w - 1))
@@ -2243,6 +2419,8 @@ class Game:
         if self.state in (GameState.PLAYING, GameState.INVENTORY):
             self._update_drop_hold(dt)
 
+        self.notice_timer = max(0.0, self.notice_timer - dt)
+
         if self.state == GameState.INVENTORY:
             self.crafting.update(dt, self.player.inventory)
             self._sync_hotbar_selection()
@@ -2265,6 +2443,7 @@ class Game:
 
         # Медленный снос зданий (добыча зданий)
         self._update_demolish(dt)
+        self._update_vehicle_pickup(dt)
 
         # Камера
         if self.player.in_vehicle:
@@ -2338,7 +2517,10 @@ class Game:
         self.crafting.update(dt, self.player.inventory)
 
         # Транспорт (все — кроме того, которым уже управляет игрок в этом кадре)
-        self.vehicles.update(dt, self.grid, skip=self.player.in_vehicle)
+        for wreck in self.vehicles.update(dt, self.grid,
+                                          skip=self.player.in_vehicle):
+            self._sync_vehicle(wreck, gone=True)
+        self._update_vehicle_sync(dt)
 
         # Ракетная шахта
         self._update_rocket_silo(dt)
@@ -2411,9 +2593,13 @@ class Game:
                         if (building.is_researching
                                 and self.research.current_research is not None
                                 and needed_types
-                                and building.consume_packs(needed_types)):
+                                and building.consume_packs(needed_types)
+                                # Общий прогресс считает хост и рассылает его
+                                and not is_mp_client):
                             for pack_type in needed_types:
                                 self.research.consume_pack(pack_type)
+                            if self.research.current_research is None:
+                                self._announce_research(current['key'])
                     else:
                         if building.current_research is not None:
                             building.set_research(None)

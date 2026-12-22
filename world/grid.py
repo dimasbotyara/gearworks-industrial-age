@@ -9,7 +9,7 @@ from collections import OrderedDict
 import pygame
 from config import (
     TILE_SIZE, CHUNK_SIZE, CHUNK_PIXEL_SIZE, WORLD_SIZE_CHUNKS,
-    WORLD_SIZE_TILES, TileType, Colors, BUILDING_SIZES
+    WORLD_SIZE_TILES, TileType, Colors, PLACEABLE_SIZES
 )
 from world.chunk import Chunk
 from world.tile import Tile
@@ -299,7 +299,7 @@ class Grid:
         Проверить, можно ли поставить здание с данным типом.
         Возвращает (can_place: bool, reason: str)
         """
-        size = BUILDING_SIZES.get(item_type, (1, 1))
+        size = PLACEABLE_SIZES.get(item_type, (1, 1))
         w, h = size
         # Учитываем поворот
         if rotation in (1, 3):

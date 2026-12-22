@@ -5,7 +5,7 @@ systems/combat.py — Боевая система: пули, трассеры, �
 import math
 import random
 import pygame
-from config import Colors, TILE_SIZE
+from config import Colors, ItemType, TILE_SIZE
 from utils import distance_sq, normalize, ObjectPool
 
 
@@ -296,7 +296,8 @@ class CombatSystem:
                 ty = int(bullet.y // TILE_SIZE)
                 building = grid.get_building_at(tx, ty)
                 if (building and building is not bullet.source
-                        and not hasattr(building, 'accept_item')):
+                        and not hasattr(building, 'accept_item')
+                        and not self._flies_over(bullet, building)):
                     # Попали в здание-преграду
                     if bullet.explosive:
                         self._do_explosion(
@@ -328,6 +329,16 @@ class CombatSystem:
             exp.update(dt)
             if not exp.alive:
                 self.explosions.remove(exp)
+
+    @staticmethod
+    def _flies_over(bullet, building) -> bool:
+        """Турель стоит выше стены и стреляет поверх неё.
+
+        Иначе оборона за собственной стеной бесполезна: пули гаснут в
+        кладке, не долетев до врага.
+        """
+        return (bullet.owner == 'turret'
+                and building.item_type == ItemType.WALL)
 
     def _record_impact(self, x: float, y: float):
         """Поставить визуальный эффект попадания в очередь рендера."""

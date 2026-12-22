@@ -7,6 +7,7 @@ from config import Colors, ItemType, TILE_SIZE, HOTBAR_SLOTS
 from utils import draw_text, create_font, draw_progress_bar
 from entities.items import get_item_name, get_item_icon, ITEM_ICON_COLORS
 from renderer.lucide_icons import get_lucide_icon
+from core.translations import research_name, t
 from utils import scale_ui
 
 
@@ -32,8 +33,12 @@ class HUD:
         # Полоска здоровья игрока (верх-лево)
         self._render_health(surface, 10, 10, player)
 
-        # Оружие и патроны
-        self._render_weapon_info(surface, 10, 50, player)
+        # Оружие и патроны; за рулём — приборы машины
+        if player.in_vehicle:
+            self._render_vehicle_info(surface, 10, 50, player.in_vehicle)
+        else:
+            self._render_weapon_info(surface, 10, 50, player)
+        self._render_notice(surface, sw, sh)
 
         # Панель быстрого доступа (низ-центр)
         self._render_hotbar(surface, sw, sh, player)
@@ -97,6 +102,65 @@ class HUD:
                       self.font_small, Colors.YELLOW_WARN)
             draw_text(surface, f"Патроны: {ammo_count}", x,
                       y + 18, self.font_small, Colors.UI_TEXT_DIM)
+
+    def _render_vehicle_info(self, surface, x, y, vehicle):
+        """Топливо, прочность, боезапас и управление текущей машиной."""
+        is_tank = vehicle.item_type == ItemType.TANK
+        keys = t('vehicle_keys_tank' if is_tank else 'vehicle_keys_car')
+        line = self.font_small.get_linesize() + 3
+        bars = [
+            (t('vehicle_fuel'), vehicle.fuel / vehicle.fuel_max,
+             Colors.ORANGE_GLOW),
+            (t('vehicle_health'), vehicle.health / vehicle.max_health,
+             Colors.UI_HEALTH_GREEN),
+        ]
+        supplies = [(t('vehicle_coal'), ItemType.COAL),
+                    (t('vehicle_ammo'), ItemType.AMMO_NORMAL)]
+        if is_tank:
+            supplies.append((t('vehicle_shells'), ItemType.TANK_SHELL))
+        label_w = max(self.font_small.size(label)[0] for label, _, _ in bars)
+        bar_w = scale_ui(110)
+        key_lines = keys.split(' | ')
+        width = max(label_w + bar_w + 24,
+                    max(self.font_small.size(text)[0] for text in key_lines) + 16)
+        height = line * (3 + len(supplies) + len(key_lines)) + 18
+        panel = pygame.Surface((width, height), pygame.SRCALPHA)
+        panel.fill((*Colors.UI_BG[:3], 205))
+        surface.blit(panel, (x, y))
+        pygame.draw.rect(surface, Colors.UI_BORDER, (x, y, width, height), 1)
+
+        x, y = x + 8, y + 6
+        draw_text(surface, t('vehicle_tank' if is_tank else 'vehicle_car'),
+                  x, y, self.font_small, Colors.UI_HIGHLIGHT)
+        y += line
+        for label, fraction, color in bars:
+            draw_text(surface, label, x, y, self.font_small, Colors.UI_TEXT)
+            draw_progress_bar(surface, x + label_w + 8, y + 2, bar_w,
+                              line - 6, max(0, min(1, fraction)), color)
+            y += line
+        for label, item_type in supplies:
+            count = vehicle.count_supply(item_type)
+            draw_text(surface, f'{label}: {count}', x, y, self.font_small,
+                      Colors.UI_TEXT if count else Colors.RED_WARN)
+            y += line
+        y += 4
+        for text in key_lines:
+            draw_text(surface, text, x, y, self.font_small,
+                      Colors.UI_TEXT_DIM)
+            y += line
+
+    def _render_notice(self, surface, sw, sh):
+        """Короткое сообщение по центру, гаснет само."""
+        if self.game.notice_timer <= 0:
+            return
+        width, height = self.font.size(self.game.notice_text)
+        rect = pygame.Rect(0, 0, width + 24, height + 12)
+        rect.center = (sw // 2, max(100, sh // 5))
+        pygame.draw.rect(surface, Colors.UI_BG, rect, border_radius=5)
+        pygame.draw.rect(surface, self.game.notice_color, rect, 1,
+                         border_radius=5)
+        draw_text(surface, self.game.notice_text, *rect.center, self.font,
+                  self.game.notice_color, anchor='center')
 
     def _hotbar_layout(self, sw, sh, player=None):
         gap = scale_ui(4)
@@ -235,8 +299,8 @@ class HUD:
                          (x - 5, y - 5, bar_w + 10, 50))
 
         # Название
-        name = current['name']
-        draw_text(surface, f"🔬 {name}", x, y,
+        name = research_name(current['key'])
+        draw_text(surface, name, x, y,
                   self.font_small, Colors.UI_TEXT)
 
         # Прогресс

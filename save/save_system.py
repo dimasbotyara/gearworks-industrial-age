@@ -34,7 +34,7 @@ class SaveSystem:
         try:
             filepath = self._save_path(filename)
             data = {
-                'version': 4,
+                'version': 5,
                 'timestamp': time.time(),
                 'seed': game.world_meta.get('seed', 0) if game.world_meta else 0,
                 'spawn_tx': game.world_meta.get('spawn_tx', 512) if game.world_meta else 512,
@@ -169,6 +169,9 @@ class SaveSystem:
             game.vehicles = VehicleManager()
             game.vehicles.load_from_dict(data.get('vehicles', []))
 
+            if int(data.get('version', 0) or 0) < 5:
+                self._add_stone_to_old_world(data, game)
+
             game.dropped_items = DroppedItemManager()
             game.dropped_items.load_from_dict(data.get('dropped_items', []))
 
@@ -203,6 +206,23 @@ class SaveSystem:
         except Exception:
             logger.exception("Failed to load game from '%s'.", filepath)
             return False
+
+    @staticmethod
+    def _add_stone_to_old_world(data: dict, game):
+        """Миры до пятой версии созданы без камня — разложить его сейчас."""
+        from config import TILE_SIZE
+        from world.world_gen import WorldGenerator
+
+        generator = WorldGenerator(seed=data.get('seed', 0))
+        generator.spawn_x = int(data.get('spawn_tx', 512))
+        generator.spawn_y = int(data.get('spawn_ty', 512))
+        generator.generate_stone(
+            game.grid,
+            [(int(tree.wx // TILE_SIZE), int(tree.wy // TILE_SIZE))
+             for tree in game.tree_manager.trees],
+            [(colony.tx, colony.ty) for colony in game.biters.colonies],
+        )
+        logger.info("Added stone deposits to a world saved before version 5.")
 
     def _world_filename(self, filename: str, data: dict) -> str:
         """Файл, в который мир сохраняется дальше.

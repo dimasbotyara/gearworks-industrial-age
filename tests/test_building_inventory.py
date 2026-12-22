@@ -23,6 +23,7 @@ from core.input_manager import InputManager
 from entities.building_inventory import (
     BuildingInventoryAdapter, building_dismantle_contents,
 )
+from entities.vehicles import VehicleManager
 from entities.player import Player
 from network.client import GameClient
 from network.protocol import MessageType, decode, encode
@@ -61,7 +62,7 @@ def make_game():
     game.power_grid = PowerGrid(game.grid)
     game.fluid_system = FluidSystem(game.grid)
     game.combat = CombatSystem()
-    game.vehicles = SimpleNamespace(get_vehicle_at=lambda *args: None)
+    game.vehicles = VehicleManager()
     game.biters = ParasiteManager(game.grid, game.pollution)
     game.state = GameState.PLAYING
     return game

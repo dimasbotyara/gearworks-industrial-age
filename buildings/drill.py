@@ -5,7 +5,7 @@ buildings/drill.py — Буровые установки: твердотопли
 import math
 import pygame
 from config import (
-    Colors, Direction, ItemType, TileType, TILE_SIZE, MAX_STACK_SIZE,
+    Colors, Direction, ItemType, ORE_ITEMS, TILE_SIZE, MAX_STACK_SIZE,
     DRILL_BURNER_SPEED, DRILL_ELECTRIC_SPEED, DRILL_POWER_CONSUMPTION
 )
 from buildings.building_base import Building
@@ -63,12 +63,7 @@ class DrillBurner(Building):
         if grid:
             tile = grid.get_tile(self.tx, self.ty)
             if tile and tile.is_resource() and tile.resource_amount > 0:
-                resource_map = {
-                    TileType.COAL: ItemType.COAL,
-                    TileType.IRON: ItemType.IRON_ORE,
-                    TileType.COPPER: ItemType.COPPER_ORE,
-                }
-                self.mining_resource = resource_map.get(tile.tile_type)
+                self.mining_resource = ORE_ITEMS.get(tile.tile_type)
             else:
                 self.mining_resource = None
                 self.is_working = False
@@ -269,12 +264,7 @@ class DrillElectric(Building):
             self.mine_timer -= self.mine_interval
             mined = resource_tile.deplete(1)
             if mined > 0:
-                resource_map = {
-                    TileType.COAL: ItemType.COAL,
-                    TileType.IRON: ItemType.IRON_ORE,
-                    TileType.COPPER: ItemType.COPPER_ORE,
-                }
-                item = resource_map.get(resource_tile.tile_type)
+                item = ORE_ITEMS.get(resource_tile.tile_type)
                 if item:
                     self.output_buffer.append(item)
 
