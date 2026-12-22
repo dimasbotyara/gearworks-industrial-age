@@ -39,6 +39,10 @@ class FluidSystem:
                     continue
                 visited.add(id(current))
                 network_pipes.append(current)
+                # Связи труба ищет в своём update; до первого тика (или в
+                # неактивном чанке) они пусты, и сеть распалась бы на куски.
+                if not current.connections:
+                    current.ensure_connections(self.grid)
                 for _, neighbor in current.connections:
                     if isinstance(neighbor, Pipe) and id(neighbor) not in visited:
                         queue.append(neighbor)

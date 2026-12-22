@@ -327,10 +327,9 @@ def _cmd_say(ctx: ConsoleContext, args: list):
         ctx.out("console_bad_args", "error", usage="say <message>")
         return
     text = " ".join(args)
-    if game.network_client and game.network_client.connected:
-        nick = game.settings.get('nickname', 'Engineer')
-        game.chat.add_message(nick, text)
-        game.network_client.send_chat(text)
+    if game.network_server or (
+            game.network_client and game.network_client.connected):
+        game.chat.send(text)
     else:
         ctx.out("console_say_none", "warn")
 

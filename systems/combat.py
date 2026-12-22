@@ -17,7 +17,7 @@ class Bullet:
         'x', 'y', 'vx', 'vy', 'damage', 'speed',
         'alive', 'lifetime', 'max_lifetime',
         'explosive', 'explosion_radius', 'owner',
-        'trail',
+        'source', 'trail',
     )
 
     def __init__(self):
@@ -36,6 +36,7 @@ class Bullet:
         self.explosive = False
         self.explosion_radius = 0.0
         self.owner = None
+        self.source = None
         self.trail = []
 
     def init(self, data: dict):
@@ -53,6 +54,8 @@ class Bullet:
         self.explosive = data.get('explosive', False)
         self.explosion_radius = data.get('explosion_radius', 0)
         self.owner = data.get('owner', 'player')
+        # Здание-стрелок: дуло может оказаться внутри его же корпуса.
+        self.source = data.get('source')
         self.trail.clear()
 
     def update(self, dt: float):
@@ -149,6 +152,15 @@ class FlameZone:
             self.x + math.cos(self.angle) * self.range * 0.8,
             self.y + math.sin(self.angle) * self.range * 0.8,
         )
+
+    def covers(self, x: float, y: float) -> bool:
+        """Попадает ли точка в струю, расширяющуюся от сопла к концу."""
+        length = self.range * 0.8
+        dx, dy = x - self.x, y - self.y
+        dir_x, dir_y = math.cos(self.angle), math.sin(self.angle)
+        along = max(0.0, min(length, dx * dir_x + dy * dir_y))
+        width = self.aoe_radius * (0.35 + 0.65 * along / length if length else 1.0)
+        return distance_sq(dx, dy, dir_x * along, dir_y * along) < width * width
 
 
 class Explosion:
@@ -283,7 +295,8 @@ class CombatSystem:
                 tx = int(bullet.x // TILE_SIZE)
                 ty = int(bullet.y // TILE_SIZE)
                 building = grid.get_building_at(tx, ty)
-                if building and not hasattr(building, 'accept_item'):
+                if (building and building is not bullet.source
+                        and not hasattr(building, 'accept_item')):
                     # Попали в здание-преграду
                     if bullet.explosive:
                         self._do_explosion(
@@ -308,12 +321,7 @@ class CombatSystem:
                 self.flames.remove(flame)
                 continue
             # AoE урон от пламени
-            hit_point = flame.get_hit_point()
-            self._do_flame_damage(
-                hit_point[0], hit_point[1],
-                flame.aoe_radius, flame.damage * dt,
-                targets, tree_manager, grid, pollution_system
-            )
+            self._do_flame_damage(flame, dt, targets, tree_manager, grid)
 
         # Обновляем взрывы
         for exp in self.explosions[:]:
@@ -396,32 +404,33 @@ class CombatSystem:
             ty = int(y // TILE_SIZE)
             grid.add_pollution(tx, ty, 20)
 
-    def _do_flame_damage(self, x, y, radius, damage, targets,
-                         tree_manager, grid, pollution_system):
-        """AoE урон от пламени."""
-        r_sq = radius ** 2
-
+    def _do_flame_damage(self, flame, dt, targets, tree_manager, grid):
+        """Урон по всей струе огня, поджог и копоть в точке попадания."""
+        damage = flame.damage * dt
         for target in targets:
             if not getattr(target, 'alive', False):
                 continue
-            d = distance_sq(x, y, target.x, target.y)
-            if d < r_sq:
+            if flame.covers(target.x, target.y):
                 target.take_damage(damage)
                 if not target.alive:
                     self.total_kills += 1
 
+        x, y = flame.get_hit_point()
+        # Нормировка на 60 кадров/с: эффект не должен зависеть от FPS.
+        ticks = dt * 60.0
+
         # Поджигаем деревья
         if tree_manager:
-            trees = tree_manager.get_trees_in_radius(x, y, radius)
-            for tree in trees:
-                if random.random() < 0.1:
+            ignite_chance = 1.0 - 0.9 ** ticks
+            for tree in tree_manager.get_trees_in_radius(x, y, flame.aoe_radius):
+                if random.random() < ignite_chance:
                     tree.ignite()
 
         # Загрязнение
         if grid:
             tx = int(x // TILE_SIZE)
             ty = int(y // TILE_SIZE)
-            grid.add_pollution(tx, ty, 3)
+            grid.add_pollution(tx, ty, 3 * ticks)
 
     def render(self, surface: pygame.Surface, camera):
         """Отрисовка всех снарядов и эффектов."""

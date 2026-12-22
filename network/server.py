@@ -10,7 +10,7 @@ import time
 import websockets
 from network.protocol import (
     MessageType, encode, decode,
-    make_player_update, make_chest_sync, make_sign_update,
+    make_build, make_chat, make_chest_sync, make_sign_update,
 )
 from config import MAX_STACK_SIZE
 from network.discovery import LanBeacon
@@ -241,6 +241,10 @@ class GameServer:
             # Применяем постройку на сервере; отклонённую не разносим всем
             if self._apply_build(data):
                 await self._broadcast(raw, exclude=websocket)
+            else:
+                # Клиент уже поставил здание у себя и списал предмет.
+                for message in self._build_rejection_messages(data):
+                    await websocket.send(message)
 
         elif msg_type == MessageType.DEMOLISH:
             # Legacy packet from an older client. New clients use the three
@@ -281,9 +285,14 @@ class GameServer:
             await self._broadcast(raw, exclude=websocket)
 
         elif msg_type == MessageType.CHAT:
-            data['nick'] = client.get('nickname', 'Unknown')
-            chat_msg = encode(MessageType.CHAT, data)
-            await self._broadcast(chat_msg)
+            nick = client.get('nickname', 'Unknown')
+            text = str(data.get('text', ''))[:500]
+            chat = getattr(self.game, 'chat', None)
+            if chat is not None:
+                chat.add_message(nick, text)
+            # Отправитель уже показал сообщение у себя.
+            await self._broadcast(make_chat(client_id, nick, text),
+                                  exclude=websocket)
 
         elif msg_type == MessageType.CHEATS_STATE:
             # Клиент включил читы: хост тоже показывает плашку и
@@ -612,6 +621,35 @@ class GameServer:
                 for event in consume():
                     await self._broadcast(encode(MessageType.DEMOLISH_COMPLETE, event))
 
+    def _build_rejection_messages(self, data) -> list:
+        """Отказ в постройке плюс здания хоста, занимающие это место."""
+        from config import BUILDING_SIZES, Direction
+
+        item_type = data.get('item')
+        messages = [encode(MessageType.BUILD_REJECTED, {
+            'item': item_type, 'tx': data.get('tx', 0), 'ty': data.get('ty', 0),
+        })]
+        grid = self.game.grid
+        if grid is None or item_type not in BUILDING_SIZES:
+            return messages
+        try:
+            tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return messages
+        width, height = BUILDING_SIZES[item_type]
+        if data.get('r', 0) in (Direction.EAST, Direction.WEST):
+            width, height = height, width
+        occupants = {}
+        for y in range(ty, ty + height):
+            for x in range(tx, tx + width):
+                building = grid.get_building_at(x, y)
+                if building is not None:
+                    occupants[id(building)] = building
+        for building in occupants.values():
+            messages.append(make_build('host', building.item_type, building.tx,
+                                       building.ty, building.rotation))
+        return messages
+
     def _apply_build(self, data):
         """Применить постройку от клиента."""
         from core.game import BUILDING_CLASSES
@@ -622,10 +660,13 @@ class GameServer:
         if self.game.grid is None:
             return False
         item_type = data.get('item')
-        tx, ty = data.get('tx', 0), data.get('ty', 0)
+        try:
+            tx, ty = int(data.get('tx', 0)), int(data.get('ty', 0))
+        except (TypeError, ValueError):
+            return False
         rotation = data.get('r', 0)
 
-        if item_type not in BUILDING_CLASSES:
+        if item_type not in BUILDING_CLASSES or rotation not in range(4):
             return False
 
         # Нельзя строить на игроке или на транспорте — иначе тело замуровано.

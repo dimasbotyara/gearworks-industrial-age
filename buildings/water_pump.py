@@ -18,7 +18,10 @@ class WaterPump(Building):
         super().__init__(ItemType.WATER_PUMP, tx, ty, rotation)
         self.max_health = 120.0
         self.health = 120.0
-        self.power_consumption = 30.0  # kW
+        # Насос работает без электричества: единственный источник энергии —
+        # паровая турбина, а ей самой нужна вода. С потреблением 30 кВт
+        # первую электростанцию запустить было невозможно.
+        self.power_consumption = 0.0
         self.pollution_rate = 0.0      # Чистый
 
         self.output_rate = WATER_PUMP_OUTPUT  # Воды в секунду
@@ -41,14 +44,9 @@ class WaterPump(Building):
                 self.warning = "Нет воды"
                 return
 
-        if self.power_satisfaction < 0.1:
-            self.is_working = False
-            self.warning = "Нет электричества"
-            return
-
         self.is_working = True
         self._pump_anim += dt * 4
-        self._pump_timer += dt * self.power_satisfaction
+        self._pump_timer += dt
 
         # Каждый тик качаем воду в трубу
         if self._pump_timer >= 1.0 / self.output_rate:

@@ -25,6 +25,19 @@ FURNACE_INPUT_COUNTS = {
 }
 
 
+def _next_smelt_input(input_buffer):
+    """Первый вид сырья, которого уже хватает на плавку (или None).
+
+    Неполная порция в начале очереди (например, 1 из 5 железных пластин
+    на сталь) не должна блокировать руду, лежащую за ней.
+    """
+    for item_type in dict.fromkeys(input_buffer):
+        if (item_type in FURNACE_RECIPES and input_buffer.count(item_type)
+                >= FURNACE_INPUT_COUNTS.get(item_type, 1)):
+            return item_type
+    return None
+
+
 class FurnaceStone(Building):
     """
     Каменная печь 2x2. Потребляет уголь как топливо.
@@ -85,11 +98,10 @@ class FurnaceStone(Building):
                 self.warning = "Нет руды"
                 return
 
-            input_type = self.input_buffer[0]
+            input_type = _next_smelt_input(self.input_buffer)
             output_type = FURNACE_RECIPES.get(input_type)
             needed = FURNACE_INPUT_COUNTS.get(input_type, 1)
-            count = sum(1 for item in self.input_buffer if item == input_type)
-            if not output_type or count < needed:
+            if not output_type:
                 self.is_working = False
                 self.warning = "Нет руды"
                 return
@@ -275,16 +287,13 @@ class FurnaceElectric(Building):
             return
 
         if self.current_recipe is None and self.input_buffer:
-            input_type = self.input_buffer[0]
+            input_type = _next_smelt_input(self.input_buffer)
             output_type = FURNACE_RECIPES.get(input_type)
             if output_type:
-                needed = FURNACE_INPUT_COUNTS.get(input_type, 1)
-                count = sum(1 for x in self.input_buffer if x == input_type)
-                if count >= needed:
-                    for _ in range(needed):
-                        self.input_buffer.remove(input_type)
-                    self.current_recipe = (input_type, output_type)
-                    self.smelt_progress = 0.0
+                for _ in range(FURNACE_INPUT_COUNTS.get(input_type, 1)):
+                    self.input_buffer.remove(input_type)
+                self.current_recipe = (input_type, output_type)
+                self.smelt_progress = 0.0
 
         if self.current_recipe:
             self.is_working = True

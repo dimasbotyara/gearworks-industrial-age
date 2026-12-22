@@ -23,7 +23,7 @@ from buildings.lab import Lab
 from buildings.oil_buildings import ChemicalPlant
 from buildings.rocket_silo import RocketSilo, ROCKET_COMPONENTS
 from buildings.storage import Storage
-from buildings.turrets import GunTurret
+from buildings.turrets import GUN_TURRET_AMMO, GunTurret
 
 
 @dataclass(frozen=True)
@@ -314,7 +314,7 @@ class BuildingInventoryAdapter:
                     'ammo:main', 'ammo', ammo_type,
                     math.ceil(building.ammo_buffer / 10),
                     max(1, math.ceil(building.ammo_max / 10)),
-                    (ItemType.AMMO_NORMAL, ItemType.AMMO_AP),
+                    tuple(GUN_TURRET_AMMO),
                     True, building.ammo_buffer > 0,
                     False,
                     f"{building.ammo_buffer} rounds",

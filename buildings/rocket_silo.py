@@ -80,6 +80,7 @@ class RocketSilo(Building):
         # Обратный отсчёт
         self.countdown_timer = self.COUNTDOWN_DURATION
         self.siege_active = False
+        self.victory_shown = False  # экран победы показывается один раз
 
         # Анимация
         self._build_anim = 0.0
@@ -324,6 +325,7 @@ class RocketSilo(Building):
         d['components'] = dict(self.components)
         d['phase'] = self.phase
         d['countdown'] = round(self.countdown_timer, 1)
+        d['victory_shown'] = self.victory_shown
         return d
 
     def load_from_dict(self, data):
@@ -335,6 +337,7 @@ class RocketSilo(Building):
         })
         self.phase = data.get('phase', self.PHASE_BUILDING)
         self.countdown_timer = data.get('countdown', self.COUNTDOWN_DURATION)
+        self.victory_shown = bool(data.get('victory_shown', False))
         if self.phase == self.PHASE_COUNTDOWN:
             self.siege_active = True
             self.pollution_rate = 1000.0
