@@ -29,7 +29,15 @@ class ConveyorItem:
 
     @classmethod
     def from_dict(cls, data):
-        return cls(data['type'], data.get('progress', 0.0))
+        """Собрать предмет с ленты; битая запись даёт ``None`` (пропустить)."""
+        if not isinstance(data, dict):
+            return None
+        item_type = data.get('type')
+        if not isinstance(item_type, str) or not item_type:
+            return None
+        from utils import safe_float
+        progress = max(0.0, safe_float(data.get('progress', 0.0), 0.0))
+        return cls(item_type, progress)
 
 
 class Conveyor(Building):
@@ -267,10 +275,15 @@ class Conveyor(Building):
 
     def load_from_dict(self, data):
         super().load_from_dict(data)
-        self.fast = data.get('fast', False)
+        if not isinstance(data, dict):
+            return
+        self.fast = bool(data.get('fast', False))
         self.speed = CONVEYOR_FAST_SPEED if self.fast else CONVEYOR_SPEED
-        self.items = [ConveyorItem.from_dict(d)
-                      for d in data.get('items', [])]
+        raw_items = data.get('items', [])
+        self.items = [item for item in (
+            ConveyorItem.from_dict(d)
+            for d in (raw_items if isinstance(raw_items, list) else [])
+        ) if item is not None][:self.MAX_ITEMS]
 
 
 class Splitter(Building):
@@ -412,4 +425,11 @@ class Splitter(Building):
 
     def load_from_dict(self, data):
         super().load_from_dict(data)
-        self.input_buffer = data.get('buffer', [])
+        if not isinstance(data, dict):
+            return
+        buffer = data.get('buffer', [])
+        # В буфере могут лежать только типы предметов (строки); мусор
+        # иначе ломает логику сплиттера и отрисовку ленты.
+        self.input_buffer = [item for item in buffer
+                             if isinstance(item, str)] \
+            if isinstance(buffer, list) else []

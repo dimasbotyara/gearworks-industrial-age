@@ -192,7 +192,14 @@ class GameServer:
 
     async def _process_message(self, websocket, raw):
         """Обработать сообщение от клиента."""
-        msg_type, data, ts = decode(raw)
+        try:
+            msg_type, data, ts = decode(raw)
+        except Exception as exc:
+            # Один битый пакет (обрыв, глюк клиента, чужой трафик) не должен
+            # отключать игрока: раньше исключение улетало в обработчик
+            # подключения и закрывало сессию целиком.
+            logger.warning("Dropping malformed multiplayer message: %s", exc)
+            return
         client = self.clients.get(websocket, {})
         client_id = client.get('id', '')
 

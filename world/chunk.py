@@ -913,10 +913,20 @@ class Chunk:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> 'Chunk':
-        chunk = cls(data['cx'], data['cy'])
-        for td in data.get('tiles', []):
-            tile = Tile.from_dict(td)
+    def from_dict(cls, data: dict, cx=None, cy=None) -> 'Chunk':
+        if not isinstance(data, dict):
+            data = {}
+        from utils import safe_int
+        chunk = cls(safe_int(data.get('cx', cx), 0),
+                    safe_int(data.get('cy', cy), 0))
+        tiles = data.get('tiles', [])
+        for td in tiles if isinstance(tiles, list) else []:
+            if not isinstance(td, dict):
+                continue
+            try:
+                tile = Tile.from_dict(td)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
             lx = tile.tx - chunk.cx * CHUNK_SIZE
             ly = tile.ty - chunk.cy * CHUNK_SIZE
             if 0 <= lx < CHUNK_SIZE and 0 <= ly < CHUNK_SIZE:

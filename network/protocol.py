@@ -68,9 +68,30 @@ def encode(msg_type: int, data: dict) -> bytes:
 
 
 def decode(raw: bytes) -> tuple:
-    """Распаковать сообщение. Возвращает (msg_type, data, timestamp)."""
+    """Распаковать сообщение. Возвращает (msg_type, data, timestamp).
+
+    Структура проверяется: битый/неполный пакет (не словарь, нет ``t``/``d``,
+    тип не число, полезная нагрузка не словарь) превращается в ``ValueError``,
+    а не в ``KeyError``/``TypeError`` где-нибудь внутри обработчика.
+    Вызывающие стороны решают, что делать с плохим пакетом (клиент —
+    предупреждение в логе, сервер — отбросить пакет, не отключая игрока).
+    """
     message = msgpack.unpackb(raw, raw=False)
-    return message['t'], message['d'], message.get('ts', 0)
+    if not isinstance(message, dict):
+        raise ValueError("network message must be an object")
+    if 't' not in message or 'd' not in message:
+        raise ValueError("network message must contain 't' and 'd'")
+    msg_type = message['t']
+    if isinstance(msg_type, bool) or not isinstance(msg_type, int):
+        raise ValueError("network message type must be an integer")
+    data = message['d']
+    if not isinstance(data, dict):
+        raise ValueError("network message payload must be an object")
+    timestamp = message.get('ts', 0)
+    if isinstance(timestamp, bool) \
+            or not isinstance(timestamp, (int, float)):
+        timestamp = 0
+    return msg_type, data, timestamp
 
 
 def make_player_update(player_id: str, x: float, y: float,

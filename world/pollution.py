@@ -121,6 +121,12 @@ class PollutionSystem:
         }
 
     def load_from_dict(self, data: dict):
-        self.evolution = data.get('evolution', 0.0)
-        self.game_time = data.get('game_time', 0.0)
-        self.total_pollution = data.get('total_pollution', 0.0)
+        if not isinstance(data, dict):
+            data = {}
+        from utils import safe_float
+        self.evolution = clamp(
+            safe_float(data.get('evolution', 0.0), 0.0), 0.0, 1.0)
+        self.game_time = max(
+            0.0, safe_float(data.get('game_time', 0.0), 0.0))
+        self.total_pollution = max(
+            0.0, safe_float(data.get('total_pollution', 0.0), 0.0))

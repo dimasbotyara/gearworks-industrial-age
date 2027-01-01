@@ -312,10 +312,17 @@ class MenuBackgroundTests(unittest.TestCase):
         menu = MainMenu(SimpleNamespace(
             settings={'language': 'ru', 'first_launch': False},
         ))
+        # Стартовая сцена и колода случайны: раньше тест требовал
+        # ``_bg_current != 0`` после двух интервалов, хотя 0 мог честно
+        # выпасть вторым в колоде (и тест падал примерно в 1 запуске из 10).
+        # Задаём сцену и колоду явно, чтобы проверять именно расписание.
+        menu._bg_current = 0
+        menu._bg_previous = None
+        menu._bg_deck = [5, 9, 2, 3]
         menu.update(SWITCH_INTERVAL * 2)
         self.assertEqual(menu._bg_switch_timer, 0.0)
-        self.assertNotEqual(menu._bg_current, 0)
-        self.assertIsNotNone(menu._bg_from)
+        self.assertEqual(menu._bg_current, 9)
+        self.assertEqual(menu._bg_from, 5)
         self.assertEqual(menu._bg_transition_elapsed, 0.0)
 
     def test_backgrounds_cannot_be_switched_by_input(self):

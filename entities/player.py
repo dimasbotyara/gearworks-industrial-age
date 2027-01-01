@@ -1390,17 +1390,30 @@ class Player:
         }
 
     def load_from_dict(self, data: dict):
-        self.x = data.get('x', self.x)
-        self.y = data.get('y', self.y)
-        self.health = data.get('health', PLAYER_HEALTH)
-        self.nickname = data.get('nickname', 'Engineer')
-        self.weapon = data.get('weapon')
-        self.armor = data.get('armor')
+        if not isinstance(data, dict):
+            return
+        from utils import safe_float
+        # Координаты/здоровье из сейва проверяются: строка или inf там
+        # роняли движение, камеру и рендер уже после загрузки.
+        self.x = safe_float(data.get('x', self.x), self.x)
+        self.y = safe_float(data.get('y', self.y), self.y)
+        self.health = max(0.0, min(
+            float(self.max_health),
+            safe_float(data.get('health', PLAYER_HEALTH), PLAYER_HEALTH)))
+        nickname = data.get('nickname', 'Engineer')
+        self.nickname = nickname if isinstance(nickname, str) else 'Engineer'
+        weapon = data.get('weapon')
+        self.weapon = weapon if isinstance(weapon, str) else None
+        armor = data.get('armor')
+        self.armor = armor if isinstance(armor, str) else None
         # Saves written before separate tool slots were introduced receive the
         # standard starting tools. An explicit null in a newer save stays empty.
-        self.axe = data.get('axe', ItemType.AXE)
-        self.pickaxe = data.get('pickaxe', ItemType.PICKAXE)
-        self.alive = data.get('alive', True)
+        axe = data.get('axe', ItemType.AXE)
+        self.axe = axe if isinstance(axe, str) or axe is None else None
+        pickaxe = data.get('pickaxe', ItemType.PICKAXE)
+        self.pickaxe = pickaxe \
+            if isinstance(pickaxe, str) or pickaxe is None else None
+        self.alive = bool(data.get('alive', True))
         inv_data = data.get('inventory')
         if inv_data is not None:
             self.inventory.load_from_dict(inv_data)

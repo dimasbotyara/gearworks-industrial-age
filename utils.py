@@ -129,6 +129,56 @@ def clamp(value, min_val, max_val):
     return max(min_val, min(max_val, value))
 
 
+def safe_float(value, default=0.0):
+    """Число с fallback: bool/мусор/NaN/inf превращаются в ``default``.
+
+    Используется загрузчиками сейвов и сетевых снимков: JSON и msgpack
+    могут принести строки, ``NaN``/``Infinity`` (их пропускает обычный
+    ``json.load``) или значения чужого типа, и игра не должна падать на них.
+    """
+    fallback = default
+    if isinstance(fallback, bool) or not isinstance(fallback, (int, float)):
+        fallback = 0.0
+    elif isinstance(fallback, float) and not math.isfinite(fallback):
+        fallback = 0.0
+    if isinstance(value, bool):
+        return float(fallback)
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(fallback)
+    return result if math.isfinite(result) else float(fallback)
+
+
+def safe_int(value, default=0):
+    """Целое с fallback: bool/мусор/NaN/inf превращаются в ``default``.
+
+    Строки с числом и дробные числа (``"5"``, ``5.0``) принимаются —
+    ручная правка сейва не должна ронять загрузку.
+    """
+    if isinstance(default, bool):
+        fallback = 0
+    elif isinstance(default, int):
+        fallback = default
+    elif isinstance(default, float) and math.isfinite(default):
+        fallback = int(default)
+    else:
+        fallback = 0
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else fallback
+    if isinstance(value, str):
+        try:
+            return int(value.strip(), 10)
+        except ValueError:
+            number = safe_float(value, fallback)
+            return int(number)
+    return fallback
+
+
 def lerp(a, b, t):
     """Линейная интерполяция."""
     return a + (b - a) * t

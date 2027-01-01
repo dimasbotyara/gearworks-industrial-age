@@ -1497,6 +1497,18 @@ WORLD_GEN = {
 # ============================================================
 # UI МАСШТАБИРОВАНИЕ
 # ============================================================
+def _positive_dimension(value, fallback):
+    """Положительное конечное число или ``fallback`` (для размеров экрана)."""
+    if isinstance(value, bool):
+        return float(fallback)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(fallback)
+    # NaN не проходит ``number > 0``; inf отсекаем сравнением с inf.
+    return number if 0 < number < float('inf') else float(fallback)
+
+
 def calculate_ui_scale(screen_width, screen_height):
     """
     Автоматический расчёт UI scale от разрешения экрана.
@@ -1504,16 +1516,22 @@ def calculate_ui_scale(screen_width, screen_height):
     720p  (1280x720)  = 0.67
     1440p (2560x1440) = 1.33
     4K    (3840x2160) = 2.0
+
+    Битые размеры из файла настроек (строка, 0, inf) дают масштаб
+    базового разрешения вместо падения на старте.
     """
     # Базовое разрешение
     base_w, base_h = 1920, 1080
+    width = _positive_dimension(screen_width, base_w)
+    height = _positive_dimension(screen_height, base_h)
     # Используем минимум из двух осей для консервативного скейла
-    scale_w = screen_width / base_w
-    scale_h = screen_height / base_h
+    scale_w = width / base_w
+    scale_h = height / base_h
     scale = min(scale_w, scale_h)
+    multiplier = _positive_dimension(UI_SCALE_MULT, 1.0)
     # Ограничиваем разумными пределами, затем применяем пользовательский
     # множитель из настроек (ui_scale_pref).
-    scale = max(0.5, min(3.0, scale)) * UI_SCALE_MULT
+    scale = max(0.5, min(3.0, scale)) * multiplier
     return max(0.4, min(4.0, scale))
 
 # Глобальная переменная (будет установлена в main.py)
@@ -1531,7 +1549,4 @@ def ui_scale_multiplier(pref) -> float:
     "auto" и любые некорректные значения дают 1.0 (базовый масштаб
     зависит только от разрешения экрана).
     """
-    try:
-        return max(0.5, min(2.0, float(pref)))
-    except (TypeError, ValueError):
-        return 1.0
+    return max(0.5, min(2.0, _positive_dimension(pref, 1.0)))

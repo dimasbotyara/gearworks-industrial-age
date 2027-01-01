@@ -678,6 +678,8 @@ class Grid:
 
     def load_from_dict(self, data: dict):
         """Загрузить состояние сетки из словаря."""
+        if not isinstance(data, dict):
+            data = {}
         self.chunks.clear()
         self._render_cache_lru.clear()
         self._render_cache_bytes = 0
@@ -690,9 +692,21 @@ class Grid:
         self.clear_parasite_structures()
         self.biomass_tiles.clear()
         self._neighbor_dirty = True
-        for key_str, chunk_data in data.get('chunks', {}).items():
-            cx, cy = map(int, key_str.split(','))
-            chunk = Chunk.from_dict(chunk_data)
+        chunks = data.get('chunks', {})
+        if not isinstance(chunks, dict):
+            chunks = {}
+        for key_str, chunk_data in chunks.items():
+            if not isinstance(chunk_data, dict):
+                continue
+            try:
+                cx, cy = map(int, str(key_str).split(','))
+            except (TypeError, ValueError):
+                # Битый ключ чанка не должен ронять загрузку остальных.
+                continue
+            try:
+                chunk = Chunk.from_dict(chunk_data, cx=cx, cy=cy)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
             self.chunks[(cx, cy)] = chunk
             for row in chunk.tiles:
                 for tile in row:

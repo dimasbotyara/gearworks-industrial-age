@@ -421,15 +421,21 @@ class Vehicle:
         }
 
     def load_from_dict(self, data: dict):
+        if not isinstance(data, dict):
+            return
+        from utils import safe_float
         self.vid = str(data.get('vid') or self.vid)
-        self.turret_angle = data.get('turret_angle', data.get('angle', 0.0))
-        self.x = data.get('x', self.x)
-        self.y = data.get('y', self.y)
-        self.angle = data.get('angle', 0.0)
-        self.velocity = data.get('velocity', 0.0)
-        self.health = data.get('health', self.max_health)
-        self.fuel = data.get('fuel', 0.0)
-        self.alive = data.get('alive', True)
+        self.turret_angle = safe_float(
+            data.get('turret_angle', data.get('angle', 0.0)), 0.0)
+        self.x = safe_float(data.get('x', self.x), self.x)
+        self.y = safe_float(data.get('y', self.y), self.y)
+        self.angle = safe_float(data.get('angle', 0.0), 0.0)
+        self.velocity = safe_float(data.get('velocity', 0.0), 0.0)
+        self.health = max(0.0, min(
+            float(self.max_health),
+            safe_float(data.get('health', self.max_health), self.max_health)))
+        self.fuel = max(0.0, safe_float(data.get('fuel', 0.0), 0.0))
+        self.alive = bool(data.get('alive', True))
         inv = data.get('inventory')
         if inv is not None:
             self.inventory.load_from_dict(inv)
@@ -674,10 +680,16 @@ class VehicleManager:
 
     def load_from_dict(self, data: list):
         self.vehicles.clear()
+        if not isinstance(data, (list, tuple)):
+            return
+        from utils import safe_float
         for vd in data:
+            if not isinstance(vd, dict):
+                continue
             vtype = vd.get('type')
             if vtype not in VEHICLE_CLASSES:
                 continue
-            v = VEHICLE_CLASSES[vtype](vd.get('x', 0), vd.get('y', 0))
+            v = VEHICLE_CLASSES[vtype](safe_float(vd.get('x', 0), 0.0),
+                                       safe_float(vd.get('y', 0), 0.0))
             v.load_from_dict(vd)
             self.vehicles.append(v)
