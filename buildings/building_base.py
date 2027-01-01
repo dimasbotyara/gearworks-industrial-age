@@ -253,12 +253,25 @@ class Building:
         }
 
     def load_from_dict(self, data: dict):
-        """Базовая десериализация."""
-        self.tx = data.get('tx', self.tx)
-        self.ty = data.get('ty', self.ty)
-        self.rotation = data.get('rotation', Direction.NORTH)
-        self.health = data.get('health', self.max_health)
-        self.is_working = data.get('is_working', False)
+        """Базовая десериализация.
+
+        Значения из сейва/сети проверяются: строка или NaN в ``health``,
+        ``rotation`` вне 0..3 и дробный ``tx`` иначе ломают грид и рендер
+        (например, стрелка направления берёт ``Direction.DELTA[rotation]``).
+        """
+        if not isinstance(data, dict):
+            return
+        from utils import safe_float, safe_int
+        self.tx = safe_int(data.get('tx', self.tx), self.tx)
+        self.ty = safe_int(data.get('ty', self.ty), self.ty)
+        rotation = safe_int(data.get('rotation', Direction.NORTH),
+                            Direction.NORTH)
+        self.rotation = rotation if rotation in Direction.DELTA \
+            else Direction.NORTH
+        health = safe_float(data.get('health', self.max_health),
+                            self.max_health)
+        self.health = max(0.0, min(float(self.max_health), health))
+        self.is_working = bool(data.get('is_working', False))
         self.alive = self.health > 0
 
     def __repr__(self):

@@ -277,17 +277,30 @@ class ResearchSystem:
         }
 
     def load_from_dict(self, data: dict):
+        if not isinstance(data, dict):
+            data = {}
+        from utils import safe_float, safe_int
         for s in self.research_state.values():
             s['completed'] = False
             s['progress'] = 0.0
             s['packs_consumed'] = {}
             s['unlocked'] = False
-        for key, state_data in data.get('states', {}).items():
-            if key in self.research_state:
-                s = self.research_state[key]
-                s['completed'] = state_data.get('completed', False)
-                s['progress'] = state_data.get('progress', 0.0)
-                s['packs_consumed'] = state_data.get('packs', {})
+        states = data.get('states', {})
+        if isinstance(states, dict):
+            for key, state_data in states.items():
+                if key in self.research_state and isinstance(state_data, dict):
+                    s = self.research_state[key]
+                    s['completed'] = bool(state_data.get('completed', False))
+                    duration = float(RESEARCH_TREE[key].get('time', 0.0) or 0.0)
+                    s['progress'] = max(0.0, min(
+                        duration,
+                        safe_float(state_data.get('progress', 0.0), 0.0)))
+                    packs = state_data.get('packs', {})
+                    s['packs_consumed'] = {
+                        pack: max(0, safe_int(count, 0))
+                        for pack, count in packs.items()
+                        if isinstance(pack, str)
+                    } if isinstance(packs, dict) else {}
 
         self.current_research = data.get('current')
         if self.current_research and self.current_research in RESEARCH_TREE:
@@ -296,10 +309,20 @@ class ResearchSystem:
             self.current_research = None
             self.current_data = None
 
+        # Только список строк: строка здесь раньше превращалась в множество
+        # её букв ('a', 'u', ...) и засоряла разблокированные предметы.
         unlocked = data.get('unlocked', [])
-        self.unlocked_items = set(unlocked)
+        self.unlocked_items = {
+            item for item in unlocked
+            if isinstance(item, str)
+        } if isinstance(unlocked, (list, tuple, set)) else set()
         self.unlocked_items.update(self._initial_unlocks)
 
-        self.total_packs_consumed = data.get('total_packs', {})
+        total_packs = data.get('total_packs', {})
+        self.total_packs_consumed = {
+            pack: max(0, safe_int(count, 0))
+            for pack, count in total_packs.items()
+            if isinstance(pack, str)
+        } if isinstance(total_packs, dict) else {}
 
         self._update_availability()

@@ -221,11 +221,15 @@ class FurnaceStone(Building):
 
     def load_from_dict(self, data):
         super().load_from_dict(data)
-        self.fuel = data.get('fuel', 0.0)
+        if not isinstance(data, dict):
+            return
+        from utils import safe_float
+        self.fuel = max(0.0, safe_float(data.get('fuel', 0.0), 0.0))
         self.fuel_buffer = data.get('fuel_buffer', [])
-        self.burning_fuel_type = data.get(
-            'burning_fuel_type', ItemType.COAL if self.fuel > 0 else None
-        )
+        burning = data.get('burning_fuel_type')
+        self.burning_fuel_type = burning \
+            if isinstance(burning, str) else (
+                ItemType.COAL if self.fuel > 0 else None)
         self.input_buffer = data.get('input', [])
         self.output_buffer = data.get('output', [])
         recipe = data.get('recipe')

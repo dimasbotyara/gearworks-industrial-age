@@ -103,6 +103,12 @@ class SaveSystem:
             with open(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
 
+            # Структурную проверку делаем ДО любой мутации игры: раньше
+            # битый сейв (например, ``"trees": "junk"``) падал посреди
+            # загрузки, оставляя текущий мир очищенным/половинным.
+            if not self._validate_save_data(data, filepath):
+                return False
+
             # Инициализируем мир заново
             from world.grid import Grid
             from world.trees import TreeManager
@@ -134,8 +140,12 @@ class SaveSystem:
 
             # Игрок
             pd = data.get('player', {})
-            game.player = Player(pd.get('x', 512), pd.get('y', 512),
-                                 pd.get('nickname', 'Engineer'))
+            from utils import safe_float
+            nickname = pd.get('nickname', 'Engineer')
+            game.player = Player(
+                safe_float(pd.get('x', 512), 512),
+                safe_float(pd.get('y', 512), 512),
+                nickname if isinstance(nickname, str) else 'Engineer')
             game.player.load_from_dict(pd)
 
             # Системы
@@ -156,10 +166,11 @@ class SaveSystem:
             game.combat = CombatSystem()
             combat_stats = data.get('combat_stats')
             if isinstance(combat_stats, dict):
-                game.combat.total_kills = int(combat_stats.get('total_kills', 0))
-                game.combat.total_buildings_lost = int(
-                    combat_stats.get('buildings_lost', 0)
-                )
+                from utils import safe_int
+                game.combat.total_kills = max(
+                    0, safe_int(combat_stats.get('total_kills', 0), 0))
+                game.combat.total_buildings_lost = max(0, safe_int(
+                    combat_stats.get('buildings_lost', 0), 0))
             game.biters = ParasiteManager(game.grid, game.pollution)
             game.biters.load_from_dict(data.get('biters', {}))
             game.research = ResearchSystem()
@@ -169,7 +180,8 @@ class SaveSystem:
             game.vehicles = VehicleManager()
             game.vehicles.load_from_dict(data.get('vehicles', []))
 
-            if int(data.get('version', 0) or 0) < 5:
+            from utils import safe_int as _safe_int
+            if _safe_int(data.get('version', 0), 0) < 5:
                 self._add_stone_to_old_world(data, game)
 
             game.dropped_items = DroppedItemManager()
@@ -185,9 +197,9 @@ class SaveSystem:
 
             game.camera.snap_to(game.player.x, game.player.y)
             game.world_meta = {
-                'seed': data.get('seed', 0),
-                'spawn_tx': data.get('spawn_tx', 512),
-                'spawn_ty': data.get('spawn_ty', 512),
+                'seed': _safe_int(data.get('seed', 0), 0),
+                'spawn_tx': _safe_int(data.get('spawn_tx', 512), 512),
+                'spawn_ty': _safe_int(data.get('spawn_ty', 512), 512),
             }
             game.world_name = str(data.get('world_name') or 'World')
             game.world_save_filename = self._world_filename(filename, data)
@@ -208,14 +220,68 @@ class SaveSystem:
             return False
 
     @staticmethod
+    def _validate_save_data(data, filepath) -> bool:
+        """Проверить типы верхнего уровня сейва, не трогая игру.
+
+        Поля отсутствуют в старых сейвах — это нормально; плохо только
+        когда поле есть, но у него чужой тип (битая/ручная правка файла,
+        чужой формат). Такой сейв отклоняем целиком и сразу.
+        """
+        if not isinstance(data, dict):
+            logger.warning(
+                "Save file '%s' is not a JSON object; refusing to load it.",
+                filepath)
+            return False
+        expected = {
+            'player': dict,
+            'grid': dict,
+            'pollution': dict,
+            'power': dict,
+            'research': dict,
+            'biters': dict,
+            'buildings': list,
+            'trees': list,
+            'vehicles': list,
+            'dropped_items': list,
+            'craft_queue': list,
+        }
+        for field, field_type in expected.items():
+            if field in data and not isinstance(data[field], field_type):
+                logger.warning(
+                    "Save file '%s' has invalid '%s' (expected %s); "
+                    "refusing to load it.",
+                    filepath, field, field_type.__name__)
+                return False
+        if 'combat_stats' in data and data['combat_stats'] is not None \
+                and not isinstance(data['combat_stats'], dict):
+            logger.warning(
+                "Save file '%s' has invalid 'combat_stats'; "
+                "refusing to load it.", filepath)
+            return False
+        if 'multiplayer_inventories' in data \
+                and not isinstance(data['multiplayer_inventories'], dict):
+            logger.warning(
+                "Save file '%s' has invalid 'multiplayer_inventories'; "
+                "refusing to load it.", filepath)
+            return False
+        buildings = data.get('buildings', [])
+        if any(not isinstance(entry, dict) for entry in buildings):
+            logger.warning(
+                "Save file '%s' has non-object building entries; "
+                "refusing to load it.", filepath)
+            return False
+        return True
+
+    @staticmethod
     def _add_stone_to_old_world(data: dict, game):
         """Миры до пятой версии созданы без камня — разложить его сейчас."""
         from config import TILE_SIZE
         from world.world_gen import WorldGenerator
 
-        generator = WorldGenerator(seed=data.get('seed', 0))
-        generator.spawn_x = int(data.get('spawn_tx', 512))
-        generator.spawn_y = int(data.get('spawn_ty', 512))
+        from utils import safe_int
+        generator = WorldGenerator(seed=safe_int(data.get('seed', 0), 0))
+        generator.spawn_x = safe_int(data.get('spawn_tx', 512), 512)
+        generator.spawn_y = safe_int(data.get('spawn_ty', 512), 512)
         generator.generate_stone(
             game.grid,
             [(int(tree.wx // TILE_SIZE), int(tree.wy // TILE_SIZE))
@@ -243,17 +309,27 @@ class SaveSystem:
         """Восстановить здания из сохранения."""
         from core.game import BUILDING_CLASSES
         from config import Direction
+        from utils import safe_int
 
+        if not isinstance(buildings_data, (list, tuple)):
+            return
         for bd in buildings_data:
+            if not isinstance(bd, dict):
+                continue
             item_type = bd.get('type')
-            tx = bd.get('tx', 0)
-            ty = bd.get('ty', 0)
-            rotation = bd.get('rotation', Direction.NORTH)
+            tx = safe_int(bd.get('tx', 0), 0)
+            ty = safe_int(bd.get('ty', 0), 0)
+            rotation = safe_int(bd.get('rotation', Direction.NORTH),
+                                Direction.NORTH)
+            if rotation not in Direction.DELTA:
+                rotation = Direction.NORTH
 
             if item_type in BUILDING_CLASSES:
                 building = BUILDING_CLASSES[item_type](tx, ty, rotation)
                 building.load_from_dict(bd)
-                game.grid.place_building(building, tx, ty)
+                # load_from_dict мог поправить tx/ty/rotation — кладём
+                # здание туда, где оно теперь считает себя находящимся.
+                game.grid.place_building(building, building.tx, building.ty)
 
                 if hasattr(building, 'pollution_rate') and building.pollution_rate > 0:
                     game.pollution.register_source(building)

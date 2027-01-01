@@ -555,9 +555,40 @@ class PowerGrid:
         for pole in self.poles:
             pole_map[(pole.tx, pole.ty)] = pole
 
-        for conn in data.get('connections', []):
-            from_pos = tuple(conn['from'])
-            to_pos = tuple(conn['to'])
+        if not isinstance(data, dict):
+            self._dirty = True
+            return
+        connections = data.get('connections', [])
+        if not isinstance(connections, (list, tuple)):
+            self._dirty = True
+            return
+        def _pos(value):
+            if not isinstance(value, (list, tuple)) or len(value) != 2:
+                return None
+            coords = []
+            for component in value:
+                if isinstance(component, bool):
+                    return None
+                if isinstance(component, int):
+                    coords.append(component)
+                elif isinstance(component, float) and component.is_integer():
+                    coords.append(int(component))
+                elif isinstance(component, str):
+                    try:
+                        coords.append(int(component.strip(), 10))
+                    except ValueError:
+                        return None
+                else:
+                    return None
+            return tuple(coords)
+
+        for conn in connections:
+            if not isinstance(conn, dict):
+                continue
+            from_pos = _pos(conn.get('from'))
+            to_pos = _pos(conn.get('to'))
+            if from_pos is None or to_pos is None:
+                continue
             p1 = pole_map.get(from_pos)
             p2 = pole_map.get(to_pos)
             if p1 and p2:

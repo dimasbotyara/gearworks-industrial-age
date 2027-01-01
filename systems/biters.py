@@ -23,7 +23,7 @@ from config import (
     COLONY_BIOMASS_RECLAIM_INTERVAL, COLONY_BIOMASS_RECLAIM_FADE_SECONDS,
     COLONY_STARTING_DEFENDERS_MIN, COLONY_STARTING_DEFENDERS_MAX,
 )
-from utils import distance_sq, draw_progress_bar
+from utils import distance_sq, draw_progress_bar, safe_float, safe_int
 
 
 # Kept module-local so balancing colony bodies does not need to leak into all
@@ -693,45 +693,58 @@ class ParasiteColony:
     }
 
     def __init__(self, tx: int, ty: int, data: dict | None = None):
-        data = data or {}
-        self.tx, self.ty = int(tx), int(ty)
+        data = data if isinstance(data, dict) else {}
+        # Числа из сейва/сети могут быть мусором — safe_* дают дефолты,
+        # а не роняют загрузку колонии (и всего мира) посреди загрузки.
+        self.tx, self.ty = safe_int(tx, 0), safe_int(ty, 0)
         self.x = self.tx * TILE_SIZE + TILE_SIZE / 2
         self.y = self.ty * TILE_SIZE + TILE_SIZE / 2
         self.colony_id = str(data.get("id", f"colony:{self.tx}:{self.ty}"))
-        self.seed = int(data.get(
+        self.seed = safe_int(data.get(
             "seed", (self.tx * 73856093 ^ self.ty * 19349663 ^ 0x5E771E) & 0x7FFFFFFF
-        ))
+        ), (self.tx * 73856093 ^ self.ty * 19349663 ^ 0x5E771E) & 0x7FFFFFFF)
         default_defenders = random.Random(self.seed ^ 0xD3F3).randint(
             COLONY_STARTING_DEFENDERS_MIN, COLONY_STARTING_DEFENDERS_MAX
         )
         self.starting_defenders = max(
             COLONY_STARTING_DEFENDERS_MIN,
             min(COLONY_STARTING_DEFENDERS_MAX,
-                int(data.get("starting_defenders", default_defenders))),
+                safe_int(data.get("starting_defenders", default_defenders),
+                         default_defenders)),
         )
         raw_supports = data.get("support_kinds", [])
         self.support_kinds = {
             str(kind) for kind in raw_supports
             if kind in ("brood_sac", "spore_spire")
         } if isinstance(raw_supports, (tuple, list, set)) else set()
-        self.level = max(1, min(4, int(data.get("level", 1))))
-        self.growth = max(0.0, float(data.get("growth", 0.0)))
-        self.age = max(0.0, float(data.get("age", 0.0)))
+        self.level = max(1, min(4, safe_int(data.get("level", 1), 1)))
+        self.growth = max(0.0, safe_float(data.get("growth", 0.0), 0.0))
+        self.age = max(0.0, safe_float(data.get("age", 0.0), 0.0))
         self.alive = bool(data.get("alive", True))
         self.max_health = _COLONY_HEALTH[self.level]
-        self.health = max(0.0, min(self.max_health, float(data.get("health", self.max_health))))
+        self.health = max(0.0, min(self.max_health, safe_float(
+            data.get("health", self.max_health), self.max_health)))
         if self.health <= 0:
             self.alive = False
 
-        self.spawn_timer = max(0.0, float(data.get("spawn_timer", random.Random(self.seed).uniform(0.0, 5.0))))
-        self.pollution_absorbed = max(0.0, float(data.get("absorbed", 0.0)))
+        self.spawn_timer = max(0.0, safe_float(data.get(
+            "spawn_timer", random.Random(self.seed).uniform(0.0, 5.0)),
+            random.Random(self.seed).uniform(0.0, 5.0)))
+        self.pollution_absorbed = max(
+            0.0, safe_float(data.get("absorbed", 0.0), 0.0))
         self._pulse_timer = random.Random(self.seed ^ 0xF00D).uniform(0, math.tau)
         self._territory_timer = 0.0
-        self._territory_cursor = max(0, int(data.get("territory_cursor", 0)))
+        self._territory_cursor = max(
+            0, safe_int(data.get("territory_cursor", 0), 0))
+        raw_territory = data.get("territory", [])
         self.territory: set[tuple[int, int]] = {
-            (int(item[0]), int(item[1]))
-            for item in data.get("territory", [])
+            (safe_int(item[0], 0), safe_int(item[1], 0))
+            for item in (raw_territory
+                         if isinstance(raw_territory, (list, tuple)) else [])
             if isinstance(item, (tuple, list)) and len(item) == 2
+            and not isinstance(item[0], bool) and not isinstance(item[1], bool)
+            and (isinstance(item[0], (int, float, str))
+                 and isinstance(item[1], (int, float, str)))
         }
         self._registered_tiles: set[tuple[int, int]] = set()
         self._candidate_tiles = self._make_territory_candidates()
@@ -1044,20 +1057,23 @@ class ParasiteColonyStructure:
 
     def __init__(self, tx: int, ty: int, kind: str, colony_id: str,
                  data: dict | None = None):
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         if kind not in _STRUCTURE_STATS:
             kind = "brood_sac"
         stats = _STRUCTURE_STATS[kind]
-        self.tx, self.ty = int(tx), int(ty)
+        self.tx, self.ty = safe_int(tx, 0), safe_int(ty, 0)
         self.x = self.tx * TILE_SIZE + TILE_SIZE / 2
         self.y = self.ty * TILE_SIZE + TILE_SIZE / 2
         self.kind = kind
         self.colony_id = str(colony_id)
         self.entity_id = str(data.get("id", f"{self.colony_id}:{kind}"))
         self.alive = bool(data.get("alive", True))
-        stored_max_health = max(1.0, float(data.get("max_health", stats["hp"])))
+        stored_max_health = max(1.0, safe_float(
+            data.get("max_health", stats["hp"]), stats["hp"]))
         stored_health = max(0.0, min(
-            stored_max_health, float(data.get("health", stored_max_health))
+            stored_max_health,
+            safe_float(data.get("health", stored_max_health),
+                       stored_max_health)
         ))
         if stored_max_health < stats["hp"]:
             # Bring old saves up to the new support-building balance while
@@ -1071,7 +1087,8 @@ class ParasiteColonyStructure:
         self.manual_mine_time = float(stats["mine_time"])
         self.hit_radius = TILE_SIZE * .46
         self.radius = TILE_SIZE * .38
-        self.spawn_timer = max(0.0, float(data.get("spawn_timer", 0.0)))
+        self.spawn_timer = max(
+            0.0, safe_float(data.get("spawn_timer", 0.0), 0.0))
         self._pulse_timer = random.uniform(0.0, math.tau)
         self._registered_tiles: set[tuple[int, int]] = set()
         if self.health <= 0:
@@ -1198,25 +1215,30 @@ class ParasiteLarva:
 
     def __init__(self, tx: int, ty: int, species: str, colony_id: str | None,
                  data: dict | None = None):
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         species = _LEGACY_SPECIES.get(species, species)
         if species not in PARASITE_STATS:
             species = "sporeling"
-        self.tx, self.ty = int(tx), int(ty)
+        self.tx, self.ty = safe_int(tx, 0), safe_int(ty, 0)
         self.x = self.tx * TILE_SIZE + TILE_SIZE / 2
         self.y = self.ty * TILE_SIZE + TILE_SIZE / 2
         self.species = species
         self.colony_id = colony_id
         self.entity_id = str(data.get("id", uuid.uuid4().hex))
-        self.hatch_duration = max(.1, float(data.get(
-            "hatch_duration", _LARVA_HATCH_SECONDS[species]
-        )))
+        self.hatch_duration = max(.1, safe_float(data.get(
+            "hatch_duration", _LARVA_HATCH_SECONDS[species]),
+            _LARVA_HATCH_SECONDS[species]))
         self.hatch_elapsed = max(0.0, min(self.hatch_duration,
-                                          float(data.get("hatch_elapsed", 0.0))))
+                                          safe_float(
+                                              data.get("hatch_elapsed", 0.0),
+                                              0.0)))
         default_health = max(5.0, PARASITE_STATS[species]["hp"] * _LARVA_HEALTH_FACTOR)
-        stored_max_health = max(1.0, float(data.get("max_health", default_health)))
+        stored_max_health = max(1.0, safe_float(
+            data.get("max_health", default_health), default_health))
         stored_health = max(0.0, min(
-            stored_max_health, float(data.get("health", stored_max_health))
+            stored_max_health,
+            safe_float(data.get("health", stored_max_health),
+                       stored_max_health)
         ))
         if stored_max_health > default_health:
             # Existing incubating eggs inherit the reduced larval health too,
@@ -1230,7 +1252,8 @@ class ParasiteLarva:
         self.manual_mine_time = max(1.0, self.max_health / 12.0)
         self.alive = bool(data.get("alive", True)) and self.health > 0.0
         self.orphaned = bool(data.get("orphaned", False))
-        self.orphan_elapsed = max(0.0, float(data.get("orphan_elapsed", 0.0)))
+        self.orphan_elapsed = max(
+            0.0, safe_float(data.get("orphan_elapsed", 0.0), 0.0))
         self.body_radius = max(4.0, PARASITE_STATS[species]["radius"] * .8)
         self.hit_radius = self.body_radius + 5.0
         self._pulse_timer = random.uniform(0.0, math.tau)
@@ -1471,21 +1494,35 @@ class ParasiteManager:
                 self.nests.append(colony)
                 colony.activate(self.grid)
             else:
-                level = max(1, min(4, int(data.get('level', colony.level))))
+                level = max(1, min(4, safe_int(
+                    data.get('level', colony.level), colony.level)))
                 colony._set_level(level, self.grid)
-                colony.growth = float(data.get('growth', colony.growth))
-                colony.age = float(data.get('age', colony.age))
+                colony.growth = safe_float(
+                    data.get('growth', colony.growth), colony.growth)
+                colony.age = safe_float(
+                    data.get('age', colony.age), colony.age)
                 colony.health = max(0.0, min(colony.max_health,
-                                             float(data.get('health', colony.health))))
+                                             safe_float(
+                                                 data.get('health',
+                                                          colony.health),
+                                                 colony.health)))
                 colony.alive = bool(data.get('alive', colony.alive)) and colony.health > 0
                 if 'support_kinds' in data:
                     colony.support_kinds = {
                         str(kind) for kind in data.get('support_kinds', [])
                         if kind in _STRUCTURE_STATS
                     }
+                raw_territory = data.get('territory', [])
                 remote_territory = {
-                    (int(cell[0]), int(cell[1])) for cell in data.get('territory', [])
+                    (safe_int(cell[0], 0), safe_int(cell[1], 0))
+                    for cell in (raw_territory
+                                 if isinstance(raw_territory, (list, tuple))
+                                 else [])
                     if isinstance(cell, (tuple, list)) and len(cell) == 2
+                    and not isinstance(cell[0], bool)
+                    and not isinstance(cell[1], bool)
+                    and isinstance(cell[0], (int, float, str))
+                    and isinstance(cell[1], (int, float, str))
                 }
                 if remote_territory:
                     colony.territory = remote_territory
@@ -1507,19 +1544,23 @@ class ParasiteManager:
             parasite = existing.get(entity_id)
             if parasite is None or parasite.species != species:
                 parasite = Parasite(
-                    data.get('x', 0.0), data.get('y', 0.0), species=species,
+                    safe_float(data.get('x', 0.0), 0.0),
+                    safe_float(data.get('y', 0.0), 0.0), species=species,
                     colony_id=data.get('colony_id'), entity_id=entity_id,
                 )
-            parasite.x = float(data.get('x', parasite.x))
-            parasite.y = float(data.get('y', parasite.y))
+            parasite.x = safe_float(data.get('x', parasite.x), parasite.x)
+            parasite.y = safe_float(data.get('y', parasite.y), parasite.y)
             parasite.health = max(0.0, min(
-                parasite.max_health, float(data.get('hp', data.get('health', parasite.health)))
+                parasite.max_health,
+                safe_float(data.get('hp', data.get('health', parasite.health)),
+                           parasite.health)
             ))
             parasite.alive = bool(data.get('alive', True)) and parasite.health > 0.0
             parasite.colony_id = data.get('colony_id', parasite.colony_id)
             incoming_orphaned = bool(data.get('orphaned', parasite.orphaned))
-            incoming_elapsed = max(0.0, float(
-                data.get('orphan_elapsed', parasite.orphan_elapsed)
+            incoming_elapsed = max(0.0, safe_float(
+                data.get('orphan_elapsed', parasite.orphan_elapsed),
+                parasite.orphan_elapsed
             ))
             if incoming_orphaned:
                 if not parasite.orphaned:
@@ -1562,11 +1603,14 @@ class ParasiteManager:
                 )
                 structure.activate(self.grid)
             else:
-                incoming_max = max(1.0, float(
-                    data.get('max_health', structure.max_health)
+                incoming_max = max(1.0, safe_float(
+                    data.get('max_health', structure.max_health),
+                    structure.max_health
                 ))
                 incoming_health = max(0.0, min(
-                    incoming_max, float(data.get('health', structure.health))
+                    incoming_max,
+                    safe_float(data.get('health', structure.health),
+                               structure.health)
                 ))
                 if incoming_max < structure.max_health:
                     health_fraction = incoming_health / incoming_max
@@ -1574,8 +1618,9 @@ class ParasiteManager:
                 else:
                     structure.max_health = incoming_max
                     structure.health = incoming_health
-                structure.spawn_timer = max(0.0, float(
-                    data.get('spawn_timer', structure.spawn_timer)
+                structure.spawn_timer = max(0.0, safe_float(
+                    data.get('spawn_timer', structure.spawn_timer),
+                    structure.spawn_timer
                 ))
                 structure.alive = structure.health > 0.0
             synced.append(structure)
@@ -1605,15 +1650,18 @@ class ParasiteManager:
                 self.grid.register_parasite_structure(larva)
             else:
                 larva.health = max(0.0, min(
-                    larva.max_health, float(data.get('health', larva.health))
+                    larva.max_health,
+                    safe_float(data.get('health', larva.health), larva.health)
                 ))
                 larva.hatch_elapsed = max(0.0, min(
                     larva.hatch_duration,
-                    float(data.get('hatch_elapsed', larva.hatch_elapsed)),
+                    safe_float(data.get('hatch_elapsed', larva.hatch_elapsed),
+                               larva.hatch_elapsed),
                 ))
                 larva.orphaned = bool(data.get('orphaned', larva.orphaned))
-                larva.orphan_elapsed = max(0.0, float(
-                    data.get('orphan_elapsed', larva.orphan_elapsed)
+                larva.orphan_elapsed = max(0.0, safe_float(
+                    data.get('orphan_elapsed', larva.orphan_elapsed),
+                    larva.orphan_elapsed
                 ))
                 larva.alive = larva.health > 0.0
             synced.append(larva)
@@ -2207,15 +2255,22 @@ class ParasiteManager:
         for raw in data.get("reclaiming", []) if isinstance(data, dict) else []:
             if not isinstance(raw, dict):
                 continue
+            raw_pending = raw.get("pending", [])
             pending = [
-                (int(cell[0]), int(cell[1])) for cell in raw.get("pending", [])
+                (safe_int(cell[0], 0), safe_int(cell[1], 0))
+                for cell in (raw_pending
+                             if isinstance(raw_pending, (list, tuple)) else [])
                 if isinstance(cell, (list, tuple)) and len(cell) == 2
+                and not isinstance(cell[0], bool)
+                and not isinstance(cell[1], bool)
+                and isinstance(cell[0], (int, float, str))
+                and isinstance(cell[1], (int, float, str))
             ]
             raw_active = raw.get("active", {})
             raw_active = raw_active if isinstance(raw_active, dict) else {}
             raw_originals = raw.get("originals", {})
             raw_originals = raw_originals if isinstance(raw_originals, dict) else {}
-            schedule_version = int(raw.get("schedule_version", 0))
+            schedule_version = safe_int(raw.get("schedule_version", 0), 0)
 
             if schedule_version < 1:
                 # Older saves faded every active cell in parallel. Restart only
@@ -2240,7 +2295,7 @@ class ParasiteManager:
                 cursor = elapsed = timer = 0.0
             else:
                 originals = {
-                    str(key): max(0.0, float(amount))
+                    str(key): max(0.0, safe_float(amount, 0.0))
                     for key, amount in raw_originals.items()
                     if isinstance(key, str)
                 }
@@ -2249,13 +2304,14 @@ class ParasiteManager:
                         f"{tx},{ty}", self.grid.get_biomass_at(tx, ty)
                     )
                 active = {
-                    str(key): max(0.0, float(amount))
+                    str(key): max(0.0, safe_float(amount, 0.0))
                     for key, amount in raw_active.items()
                     if isinstance(key, str)
                 }
-                cursor = max(0, min(len(pending), int(raw.get("cursor", 0))))
-                elapsed = max(0.0, float(raw.get("elapsed", 0.0)))
-                timer = max(0.0, float(raw.get("timer", 0.0)))
+                cursor = max(0, min(len(pending),
+                                    safe_int(raw.get("cursor", 0), 0)))
+                elapsed = max(0.0, safe_float(raw.get("elapsed", 0.0), 0.0))
+                timer = max(0.0, safe_float(raw.get("timer", 0.0), 0.0))
 
             if pending:
                 self._reclaiming.append({

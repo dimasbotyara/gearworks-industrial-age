@@ -75,10 +75,25 @@ class ItemStack:
 
     @classmethod
     def from_dict(cls, data) -> 'ItemStack':
-        if data is None:
+        """Собрать стек из сейва/сети, не падая на битых данных.
+
+        Битый слот (не словарь, тип не строка, количество — строка,
+        bool, NaN/inf или за пределами стека) превращается в пустой слот:
+        один плохой слот не должен ронять загрузку мира или чужой
+        инвентарь в мультиплеере, а огромный ``count`` — плодить предметы
+        сверх ``MAX_STACK_SIZE``.
+        """
+        if not isinstance(data, dict):
             return cls()
         item_type = data.get('type')
-        return cls(item_type, data.get('count', 0), max_stack_for(item_type))
+        if not isinstance(item_type, str) or not item_type:
+            return cls()
+        from utils import safe_int
+        max_stack = max_stack_for(item_type)
+        count = max(0, min(max_stack, safe_int(data.get('count', 0), 0)))
+        if count <= 0:
+            return cls()
+        return cls(item_type, count, max_stack)
 
     def __repr__(self):
         if self.is_empty():
@@ -227,11 +242,14 @@ class Inventory:
         inventory (or an empty list), and retaining the old tail would duplicate
         items when loading into an existing inventory.
         """
+        # Сначала собираем все новые стеки и только потом меняем слоты:
+        # битый элемент не должен оставлять инвентарь очищенным/половинным.
+        loaded = [ItemStack.from_dict(slot_data)
+                  for slot_data in (data or [])[:self.size]] \
+            if isinstance(data, (list, tuple)) else []
         self.clear()
-        if not isinstance(data, list):
-            return
-        for i, slot_data in enumerate(data[:self.size]):
-            self.slots[i] = ItemStack.from_dict(slot_data)
+        for i, stack in enumerate(loaded):
+            self.slots[i] = stack
 
     def __repr__(self):
         items = self.get_all_items()

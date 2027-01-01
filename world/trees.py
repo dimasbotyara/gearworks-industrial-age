@@ -771,24 +771,48 @@ class Tree:
     @classmethod
     def from_dict(cls, data: dict) -> 'Tree':
         # Every new field has a safe default so older saves remain loadable.
-        t = cls(data.get('wx', 0), data.get('wy', 0),
-                data.get('radius', 12), data.get('green_var', 0))
-        t.state = data.get('state', TreeState.HEALTHY)
-        t.health = data.get('health', 50.0)
-        t.max_health = data.get('max_health', t.health)
-        t.pollution_absorbed = data.get('pollution', 0.0)
-        t.alive = data.get('alive', True)
-        t.burn_timer = data.get('burn_timer', 0.0)
-        t.burn_duration = data.get('burn_duration', t.burn_duration)
-        t.stump_radius = data.get('stump_radius', max(7, int(t.radius * 0.5)))
-        t.stump_variant = data.get('stump_variant', t.stump_variant)
-        t.stump_burning = data.get('stump_burning', False)
-        t.stump_burn_timer = data.get('stump_burn_timer', 0.0)
-        t.stump_burn_duration = data.get(
-            'stump_burn_duration', TREE_STUMP_BURN_DURATION
-        )
-        t.roots_duration = data.get('roots_duration', TREE_ROOTS_DURATION)
-        t.roots_timer = data.get('roots_timer', 0.0)
+        # Битые значения (строки, NaN, состояние вне 0..5) заменяются
+        # дефолтами: иначе дерево падало ещё в конструкторе или навсегда
+        # замирало в несуществующем состоянии.
+        if not isinstance(data, dict):
+            data = {}
+        from utils import safe_float, safe_int
+        radius = max(1, safe_int(data.get('radius', 12), 12))
+        t = cls(safe_float(data.get('wx', 0), 0.0),
+                safe_float(data.get('wy', 0), 0.0),
+                radius, safe_int(data.get('green_var', 0), 0))
+        state = safe_int(data.get('state', TreeState.HEALTHY),
+                         TreeState.HEALTHY)
+        t.state = state if TreeState.HEALTHY <= state <= TreeState.ROOTS \
+            else TreeState.HEALTHY
+        t.health = safe_float(data.get('health', 50.0), 50.0)
+        t.max_health = safe_float(data.get('max_health', t.health), t.health)
+        if t.max_health <= 0:
+            t.max_health = 50.0
+        t.health = max(0.0, min(t.max_health, t.health))
+        t.pollution_absorbed = max(
+            0.0, safe_float(data.get('pollution', 0.0), 0.0))
+        t.alive = bool(data.get('alive', True))
+        t.burn_timer = max(0.0, safe_float(data.get('burn_timer', 0.0), 0.0))
+        t.burn_duration = max(
+            0.0, safe_float(data.get('burn_duration', t.burn_duration),
+                            t.burn_duration))
+        t.stump_radius = max(1, safe_int(
+            data.get('stump_radius', max(7, int(t.radius * 0.5))),
+            max(7, int(t.radius * 0.5))))
+        t.stump_variant = safe_int(data.get('stump_variant', t.stump_variant),
+                                   t.stump_variant)
+        t.stump_burning = bool(data.get('stump_burning', False))
+        t.stump_burn_timer = max(
+            0.0, safe_float(data.get('stump_burn_timer', 0.0), 0.0))
+        t.stump_burn_duration = max(0.0, safe_float(data.get(
+            'stump_burn_duration', TREE_STUMP_BURN_DURATION),
+            TREE_STUMP_BURN_DURATION))
+        t.roots_duration = max(0.0, safe_float(
+            data.get('roots_duration', TREE_ROOTS_DURATION),
+            TREE_ROOTS_DURATION))
+        t.roots_timer = max(
+            0.0, safe_float(data.get('roots_timer', 0.0), 0.0))
         t._update_colors()
         return t
 
@@ -972,7 +996,11 @@ class TreeManager:
         self.trees.clear()
         self._chunk_trees.clear()
         self._roots.clear()
-        for td in data or []:
+        if not isinstance(data, (list, tuple)):
+            return
+        for td in data:
+            if not isinstance(td, dict):
+                continue
             tree = Tree.from_dict(td)
             if tree.alive:
                 self.add_tree(tree)
